@@ -306,6 +306,39 @@ check("proc stat parsing is identity-aware and fails closed") do
   assert(BenchM8::LinuxCollector.parse_stat(42, "broken").nil?, "malformed stat accepted")
   fields[19] = "unknown"
   assert(BenchM8::LinuxCollector.parse_stat(42, "42 (ruby) #{fields.join(' ')}").nil?, "nonnumeric starttime accepted")
+
+  collector = BenchM8::LinuxCollector.allocate
+  original_read = File.method(:read)
+  original_glob = Dir.method(:glob)
+  File.define_singleton_method(:read) do |path, *args, **kwargs|
+    case path
+    when "/proc/404/stat"
+      raise Errno::ESRCH, path
+    when "/proc/405/stat"
+      raise ArgumentError, "non-system read failure"
+    when "/proc/9/task/1/children"
+      raise Errno::ESRCH, path
+    else
+      original_read.call(path, *args, **kwargs)
+    end
+  end
+  Dir.define_singleton_method(:glob) do |pattern, *args, **kwargs|
+    pattern == "/proc/9/task/*/children" ? ["/proc/9/task/1/children"] : original_glob.call(pattern, *args, **kwargs)
+  end
+  begin
+    assert(collector.send(:read_stat, 404).nil?, "/proc ESRCH did not degrade to a missing root stat")
+    assert(collector.send(:discover_root, 9).nil?, "/proc ESRCH did not degrade to an undiscovered root")
+    raised = begin
+      collector.send(:read_stat, 405)
+      nil
+    rescue ArgumentError => error
+      error
+    end
+    assert(raised && raised.message == "non-system read failure", "collector swallowed a non-system read error")
+  ensure
+    File.define_singleton_method(:read, original_read)
+    Dir.define_singleton_method(:glob, original_glob)
+  end
 end
 
 check("tree sampler sums identities and marks missing child IO incomplete") do
@@ -332,6 +365,50 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
   incomplete.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
   assert(incomplete.tree_io.nil?, "missing child IO was silently replaced with root-only IO")
   assert(!incomplete.complete?, "missing child IO was marked complete")
+
+  proc_sampler = BenchM8::LinuxCollector::TreeSampler.new(clock_ticks: 100, page_size: 4096)
+  proc_sampler.root_identity = [1, 100]
+  root_io_lines = fixture_io.map { |key, value| "#{key}: #{value}\n" }
+  original_glob = Dir.method(:glob)
+  original_read = File.method(:read)
+  original_foreach = File.method(:foreach)
+  Dir.define_singleton_method(:glob) do |pattern, *args, **kwargs|
+    pattern == "/proc/1/task/*/children" ? ["/proc/1/task/1/children"] : original_glob.call(pattern, *args, **kwargs)
+  end
+  File.define_singleton_method(:read) do |path, *args, **kwargs|
+    case path
+    when "/proc/1/task/1/children"
+      "2\n"
+    when "/proc/2/stat"
+      raise Errno::ESRCH, path
+    else
+      original_read.call(path, *args, **kwargs)
+    end
+  end
+  File.define_singleton_method(:foreach) do |path, *args, **kwargs, &block|
+    case path
+    when "/proc/2/io"
+      raise Errno::ESRCH, path
+    when "/proc/1/io"
+      root_io_lines.each { |line| block.call(line) }
+    else
+      original_foreach.call(path, *args, **kwargs, &block)
+    end
+  end
+  begin
+    assert(proc_sampler.send(:read_stat, 2).nil?, "child /proc stat ESRCH did not degrade to nil")
+    assert(proc_sampler.send(:read_io, 2).nil?, "child /proc IO ESRCH did not degrade to nil")
+    proc_sampler.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
+    assert(proc_sampler.instance_variable_get(:@tree_incomplete), "unseen disappearing child did not mark the tree incomplete")
+    assert(!proc_sampler.complete?, "unseen disappearing child left the collector complete")
+    assert(proc_sampler.tree_cpu_user.nil? && proc_sampler.tree_cpu_system.nil? &&
+      proc_sampler.tree_rss_peak_kb.nil? && proc_sampler.tree_io.nil?,
+      "unseen disappearing child fabricated tree metrics")
+  ensure
+    Dir.define_singleton_method(:glob, original_glob)
+    File.define_singleton_method(:read, original_read)
+    File.define_singleton_method(:foreach, original_foreach)
+  end
 
   root_io = fixture_io
   sampled_io = root_io.transform_values { 0 }
