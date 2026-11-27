@@ -10,7 +10,9 @@ module BenchM8
 
   # Linux-only process-tree collector. Root CPU/RSS come from GNU time's wait4
   # rusage for the measured command; tree values are sampled from /proc using
-  # pid + stat starttime identities. Missing observations stay nil.
+  # pid + stat starttime identities. Missing observations stay nil. Only the
+  # expected /proc disappearance/permission errors are degraded; malformed data
+  # and other exceptions remain visible.
   class LinuxCollector
     Stat = Struct.new(:pid, :starttime, :state, :utime, :stime, :rss_pages, keyword_init: true)
     IO_KEYS = %i[rchar wchar syscr syscw read_bytes write_bytes cancelled_write_bytes].freeze
@@ -275,17 +277,17 @@ module BenchM8
       children = []
       Dir.glob("/proc/#{time_pid}/task/*/children").each do |path|
         children.concat(File.read(path).split.map(&:to_i))
-      rescue Errno::ENOENT, Errno::EACCES
+      rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
         nil
       end
       children.find { |child| File.directory?("/proc/#{child}") }
-    rescue Errno::ENOENT, Errno::EACCES
+    rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
       nil
     end
 
     def read_stat(pid)
       self.class.parse_stat(pid, File.read("/proc/#{pid}/stat"))
-    rescue Errno::ENOENT, Errno::EACCES
+    rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
       nil
     end
 
@@ -378,7 +380,7 @@ module BenchM8
       end
 
       def tree_io
-        return nil if @io_incomplete || @io.empty?
+        return nil if @tree_incomplete || @io_incomplete || @io.empty?
 
         IO_KEYS.each_with_object({}) do |key, result|
           values = @io.values.filter_map { |io| io[key] }
@@ -392,7 +394,7 @@ module BenchM8
         children = []
         Dir.glob("/proc/#{pid}/task/*/children").each do |path|
           children.concat(File.read(path).split.map(&:to_i))
-        rescue Errno::ENOENT, Errno::EACCES
+        rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
           @tree_incomplete = true unless @seen_pids.key?(pid)
         end
         children.filter_map do |child|
@@ -405,14 +407,14 @@ module BenchM8
             nil
           end
         end
-      rescue Errno::ENOENT, Errno::EACCES
+      rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
         @tree_incomplete = true unless @seen_pids.key?(pid)
         []
       end
 
       def read_stat(pid)
         LinuxCollector.parse_stat(pid, File.read("/proc/#{pid}/stat"))
-      rescue Errno::ENOENT, Errno::EACCES
+      rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
         nil
       end
 
@@ -428,7 +430,7 @@ module BenchM8
           values[key.to_sym] = raw.to_i
         end
         values if IO_KEYS.all? { |key| values.key?(key) }
-      rescue Errno::ENOENT, Errno::EACCES
+      rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
         nil
       end
 
