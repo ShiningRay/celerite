@@ -1,6 +1,6 @@
 require "./spec_helper"
 
-# M8 (roadmap:166, first half, task-248): the read-only commands reuse a
+# M8 (roadmap:166, task-248/task-296-C): the read-only commands reuse a
 # disk-only index of the installed gems (`Celerite::InstalledIndex`) instead of
 # asking the Ruby bridge "which gems are installed?" (`installed_specs`,
 # `default_gem_spec`). RubyGems stores name/version/platform in the *file name*
@@ -8,13 +8,12 @@ require "./spec_helper"
 #
 # What these specs pin:
 #   1. the index derives identity from those file names (`parse_full_name`,
-#      `load`), including `specifications/default/` and multi-part platforms;
-#   2. resolving a locked default gem from the index costs zero processes and
-#      zero RPC (`BridgeStats.procs`/`rpc`), which is the point of the slice;
-#   3. `check`/`info` now agree with the reference for a default gem without a
-#      bridge (`bundle check` exits 0, `bundle info date` prints the block),
-#      while a gem the index cannot see is still reported missing — the safety
-#      gate that keeps `check` from turning into a permanent exit 0.
+#      `load`), including `specifications/default/`, versions and platforms;
+#   2. default gems and exact non-default full names resolve with zero processes
+#      and zero RPC from the index (`BridgeStats.procs`/`rpc`);
+#   3. `check`/`info` agree with the reference for a default gem without a
+#      bridge, while an index miss still uses the old direct/bridge fallback and
+#      a genuinely missing gem is never reported as satisfied.
 #
 # The in-process tests point `GEM_HOME` at a synthetic RubyGems root, so they
 # do not depend on which gems this machine has installed. `RuntimeFacts` reads
@@ -50,6 +49,25 @@ PLATFORMS
   ruby
 
 DEPENDENCIES
+
+BUNDLED WITH
+   4.0.24
+LOCK
+
+PLAIN_GEM     = "plainprobe"
+PLAIN_VERSION = "2.0.0"
+
+private PLAIN_LOCKFILE = <<-LOCK
+GEM
+  remote: https://rubygems.org/
+  specs:
+    #{PLAIN_GEM} (#{PLAIN_VERSION})
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  #{PLAIN_GEM}
 
 BUNDLED WITH
    4.0.24
@@ -113,6 +131,24 @@ private def mi_project_files(lockfile : String, gemfile : String) : Hash(String,
   }
 end
 
+private def mi_bundle_abi : String
+  facts = Celerite::RuntimeFacts.detect.not_nil!
+  Celerite::InstallPaths.ruby_abi_for(facts.ruby_version.value.not_nil!)
+end
+
+private def mi_write_bundle_gem(project_root : String, full_name : String) : String
+  abi_root = File.join(project_root, "vendor", "bundle", "ruby", mi_bundle_abi)
+  spec_path = File.join(abi_root, "specifications", "#{full_name}.gemspec")
+  Dir.mkdir_p(File.dirname(spec_path))
+  Dir.mkdir_p(File.join(abi_root, "gems", full_name))
+  File.write(spec_path, "Gem::Specification.new\n")
+  spec_path
+end
+
+private def mi_plain_gemfile : String
+  "source \"https://rubygems.org\"\n\ngem \"#{PLAIN_GEM}\"\n"
+end
+
 # A project that installs into the system gem dir (`GEM_HOME` in these tests),
 # so the locked gem is present and only the *queried* name needs the
 # default-gem fallback.
@@ -166,6 +202,19 @@ describe Celerite::InstalledIndex do
       end
     end
 
+    it "treats malformed specification names as safe misses" do
+      root = File.tempname("celerite-m8-malformed", "gemhome")
+      Dir.mkdir_p(File.join(root, "specifications"))
+      begin
+        File.write(File.join(root, "specifications", "not-a-version.gemspec"), "Gem::Specification.new\n")
+        index = Celerite::InstalledIndex.load([root])
+        index.empty?.should be_true
+        index.find_full_name("not-a-version").should be_nil
+      ensure
+        FileUtils.rm_rf(root)
+      end
+    end
+
     it "treats a missing root as an empty index instead of failing" do
       index = Celerite::InstalledIndex.load([File.join(File.tempname("celerite-m8-absent", "root"), "none")])
       index.empty?.should be_true
@@ -195,6 +244,38 @@ describe Celerite::InstalledIndex do
         Celerite::InstalledIndex.load([root]).find("both").not_nil!.platform.should be_nil
       ensure
         FileUtils.rm_rf(root)
+      end
+    end
+
+    it "keeps exact full names across versions and platforms" do
+      root = File.tempname("celerite-m8-exact", "gemhome")
+      Dir.mkdir_p(File.join(root, "specifications"))
+      begin
+        %w(1.0.0 2.0.0 2.0.0-x86_64-linux-gnu).each do |suffix|
+          File.write(File.join(root, "specifications", "exactprobe-#{suffix}.gemspec"), "Gem::Specification.new\n")
+        end
+        index = Celerite::InstalledIndex.load([root])
+        index.find_full_name("exactprobe-1.0.0").not_nil!.version.should eq("1.0.0")
+        index.find_full_name("exactprobe-2.0.0").not_nil!.platform.should be_nil
+        index.find_full_name("exactprobe-2.0.0-x86_64-linux-gnu").not_nil!.platform.should eq("x86_64-linux-gnu")
+        index.find_full_name("exactprobe-2.0.0-java").should be_nil
+      ensure
+        FileUtils.rm_rf(root)
+      end
+    end
+    it "keeps first-root precedence for duplicate exact full names" do
+      first = File.tempname("celerite-m8-first", "gemhome")
+      second = File.tempname("celerite-m8-second", "gemhome")
+      Dir.mkdir_p(File.join(first, "specifications"))
+      Dir.mkdir_p(File.join(second, "specifications"))
+      begin
+        File.write(File.join(first, "specifications", "shared-1.0.0.gemspec"), "Gem::Specification.new\n")
+        File.write(File.join(second, "specifications", "shared-1.0.0.gemspec"), "Gem::Specification.new\n")
+        entry = Celerite::InstalledIndex.load([first, second]).find_full_name("shared-1.0.0").not_nil!
+        entry.gem_dir.gsub('\\', "/").should start_with(first.gsub('\\', "/"))
+      ensure
+        FileUtils.rm_rf(first)
+        FileUtils.rm_rf(second)
       end
     end
   end
@@ -242,6 +323,179 @@ describe "M8 installed gem index" do
           end
         end
       end
+    end
+  end
+
+  it "keys the production index cache by roots and RubyGems environment" do
+    root = File.tempname("celerite-m8-cache", "gemhome")
+    other = File.tempname("celerite-m8-cache-other", "gemhome")
+    Dir.mkdir_p(File.join(root, "specifications"))
+    Dir.mkdir_p(File.join(other, "specifications"))
+    begin
+      File.write(File.join(root, "specifications", "cacheprobe-1.0.0.gemspec"), "Gem::Specification.new\n")
+      File.write(File.join(other, "specifications", "cacheprobe-1.0.0.gemspec"), "Gem::Specification.new\n")
+      mi_with_gem_home(root) do
+        Celerite::Commands.installed_index([root]).size.should eq(1)
+        File.write(File.join(root, "specifications", "cacheprobe-2.0.0.gemspec"), "Gem::Specification.new\n")
+        Celerite::Commands.installed_index([root]).size.should eq(1)
+        ENV["GEM_HOME"] = File.join(root, "changed")
+        Celerite::Commands.installed_index([root]).size.should eq(2)
+        Celerite::Commands.installed_index([other]).find_full_name("cacheprobe-1.0.0").not_nil!.gem_dir.gsub('\\', "/").should contain(other.gsub('\\', "/"))
+      end
+    ensure
+      FileUtils.rm_rf(root)
+      FileUtils.rm_rf(other)
+    end
+  end
+
+  it "resolves a non-default bundle spec from the cached disk index" do
+    pending!("needs a reachable Ruby for RuntimeFacts") unless mi_index_usable?
+    full_name = "#{PLAIN_GEM}-#{PLAIN_VERSION}"
+    with_project(mi_project_files(PLAIN_LOCKFILE, mi_plain_gemfile)) do |project_root|
+      spec_path = mi_write_bundle_gem(project_root, full_name)
+      abi_root = File.dirname(File.dirname(spec_path))
+      definition = Celerite::Definition.build
+      lockfile = definition.lockfile!
+      spec = lockfile.specs.find(&.name.==(PLAIN_GEM)).not_nil!
+      ENV["CELERITE_BRIDGE_STATS"] = "1"
+      begin
+        index = Celerite::Commands.installed_index([abi_root])
+        index.find_full_name(full_name).not_nil!.default_gem.should be_false
+        # The direct fallback can no longer answer after this removal. The
+        # production call must therefore be consuming the primed index entry.
+        File.delete(spec_path)
+        Celerite::Bridge::BridgeStats.begin_run
+        gem_dir = Celerite::Commands.installed_gem_dir(definition, spec, lockfile)
+        gem_dir.should eq(File.join(abi_root, "gems", full_name))
+        Celerite::Commands.installed_spec_dir?(definition, spec, lockfile).should be_true
+        Celerite::Bridge::BridgeStats.procs.should eq(0)
+        Celerite::Bridge::BridgeStats.rpc.should eq(0)
+      ensure
+        ENV.delete("CELERITE_BRIDGE_STATS")
+      end
+    end
+  end
+
+  it "does not discover system roots before a default bundle path index hit" do
+    pending!("needs a reachable Ruby for RuntimeFacts") unless mi_index_usable?
+    full_name = "#{PLAIN_GEM}-#{PLAIN_VERSION}"
+    server = File.expand_path("../assets/bridge/server.rb", __DIR__)
+    with_project({"Gemfile" => mi_plain_gemfile, "Gemfile.lock" => PLAIN_LOCKFILE}) do |project_root|
+      saved = {"HOME" => ENV["HOME"]?, "USERPROFILE" => ENV["USERPROFILE"]?,
+               "CELERITE_BRIDGE_SERVER" => ENV["CELERITE_BRIDGE_SERVER"]?,
+               "CELERITE_BRIDGE_STATS" => ENV["CELERITE_BRIDGE_STATS"]?}
+      begin
+        ENV["HOME"] = File.join(project_root, "home")
+        ENV["USERPROFILE"] = ENV["HOME"]
+        abi_root = File.join(ENV["HOME"], ".bundle", "ruby", mi_bundle_abi)
+        spec_path = File.join(abi_root, "specifications", "#{full_name}.gemspec")
+        Dir.mkdir_p(File.dirname(spec_path))
+        Dir.mkdir_p(File.join(abi_root, "gems", full_name))
+        File.write(spec_path, "Gem::Specification.new\n")
+        ENV["CELERITE_BRIDGE_SERVER"] = server
+        ENV["CELERITE_BRIDGE_STATS"] = "1"
+        definition = Celerite::Definition.build
+        lockfile = definition.lockfile!
+        spec = lockfile.specs.find(&.name.==(PLAIN_GEM)).not_nil!
+        Celerite::Bridge::BridgeStats.begin_run
+        gem_dir = Celerite::Commands.installed_gem_dir(definition, spec, lockfile)
+        gem_dir.should eq(File.join(abi_root, "gems", full_name))
+        Celerite::Bridge::BridgeStats.procs.should eq(0)
+        Celerite::Bridge::BridgeStats.rpc.should eq(0)
+      ensure
+        saved.each do |name, value|
+          if value
+            ENV[name] = value
+          else
+            ENV.delete(name)
+          end
+        end
+      end
+    end
+  end
+
+  it "keeps a stale bundle index miss on the direct path before system discovery" do
+    pending!("needs a reachable Ruby for RuntimeFacts") unless mi_index_usable?
+    full_name = "#{PLAIN_GEM}-#{PLAIN_VERSION}"
+    server = File.expand_path("../assets/bridge/server.rb", __DIR__)
+    with_project({"Gemfile" => mi_plain_gemfile, "Gemfile.lock" => PLAIN_LOCKFILE}) do |project_root|
+      saved = {"HOME" => ENV["HOME"]?, "USERPROFILE" => ENV["USERPROFILE"]?,
+               "CELERITE_BRIDGE_SERVER" => ENV["CELERITE_BRIDGE_SERVER"]?,
+               "CELERITE_BRIDGE_STATS" => ENV["CELERITE_BRIDGE_STATS"]?}
+      begin
+        ENV["HOME"] = File.join(project_root, "home")
+        ENV["USERPROFILE"] = ENV["HOME"]
+        abi_root = File.join(ENV["HOME"], ".bundle", "ruby", mi_bundle_abi)
+        Dir.mkdir_p(abi_root)
+        Celerite::Commands.installed_index([abi_root]).empty?.should be_true
+        spec_path = File.join(abi_root, "specifications", "#{full_name}.gemspec")
+        Dir.mkdir_p(File.dirname(spec_path))
+        Dir.mkdir_p(File.join(abi_root, "gems", full_name))
+        File.write(spec_path, "Gem::Specification.new\n")
+        ENV["CELERITE_BRIDGE_SERVER"] = server
+        ENV["CELERITE_BRIDGE_STATS"] = "1"
+        definition = Celerite::Definition.build
+        lockfile = definition.lockfile!
+        spec = lockfile.specs.find(&.name.==(PLAIN_GEM)).not_nil!
+        Celerite::Bridge::BridgeStats.begin_run
+        gem_dir = Celerite::Commands.installed_gem_dir(definition, spec, lockfile)
+        gem_dir.should eq(File.join(abi_root, "gems", full_name))
+        Celerite::Bridge::BridgeStats.procs.should eq(0)
+        Celerite::Bridge::BridgeStats.rpc.should eq(0)
+      ensure
+        saved.each do |name, value|
+          if value
+            ENV[name] = value
+          else
+            ENV.delete(name)
+          end
+        end
+      end
+    end
+  end
+
+  it "falls back to the direct bundle path when the cached index misses" do
+    pending!("needs a reachable Ruby for RuntimeFacts") unless mi_index_usable?
+    full_name = "#{PLAIN_GEM}-#{PLAIN_VERSION}"
+    with_project(mi_project_files(PLAIN_LOCKFILE, mi_plain_gemfile)) do |project_root|
+      abi_root = File.join(project_root, "vendor", "bundle", "ruby", mi_bundle_abi)
+      Dir.mkdir_p(abi_root)
+      Celerite::Commands.installed_index([abi_root]).empty?.should be_true
+      spec_path = mi_write_bundle_gem(project_root, full_name)
+      definition = Celerite::Definition.build
+      lockfile = definition.lockfile!
+      spec = lockfile.specs.find(&.name.==(PLAIN_GEM)).not_nil!
+      gem_dir = Celerite::Commands.installed_gem_dir(definition, spec, lockfile)
+      gem_dir.should eq(File.join(abi_root, "gems", full_name))
+      File.file?(spec_path).should be_true
+    end
+  end
+
+  it "resolves an ordinary installed system gem through the index" do
+    pending!("needs a reachable Ruby for RuntimeFacts") unless mi_index_usable?
+    mi_gem_home do |root|
+      mi_with_gem_home(root) do
+        with_project(mi_system_project_files(PLAIN_LOCKFILE, mi_plain_gemfile)) do
+          definition = Celerite::Definition.build
+          lockfile = definition.lockfile!
+          spec = lockfile.specs.find(&.name.==(PLAIN_GEM)).not_nil!
+          gem_dir = Celerite::Commands.installed_gem_dir(definition, spec, lockfile)
+          gem_dir.not_nil!.gsub('\\', "/").should end_with("/gems/#{PLAIN_GEM}-#{PLAIN_VERSION}")
+        end
+      end
+    end
+  end
+
+  it "keeps an ordinary missing gem failing without changing the lockfile" do
+    with_project(mi_project_files(PLAIN_LOCKFILE, mi_plain_gemfile)) do |project_root|
+      lock_path = File.join(project_root, "Gemfile.lock")
+      before = File.read(lock_path)
+      code, out, err = mi_capture { |o, e| Celerite::Commands.check(o, e, [] of String) }
+      code.should eq(1)
+      out.should be_empty
+      err.should contain("The following gems are missing")
+      err.should contain("#{PLAIN_GEM} (#{PLAIN_VERSION})")
+      File.read(lock_path).should eq(before)
     end
   end
 
