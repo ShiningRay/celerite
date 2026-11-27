@@ -1725,6 +1725,22 @@ module Celerite
         end
       end
 
+      # Non-default RubyGems specs can be answered directly from the installed
+      # specification file names. Keep the lookup exact: `find(name)` prefers
+      # plain Ruby and would change multi-version/platform selection. A normal
+      # bundle lookup stays bundle-only until the direct bundle fallback misses,
+      # so an index hit or stale-index fallback cannot start system discovery.
+      if source.nil? || source.type == "GEM"
+        roots = if InstallPaths.system_gems?(definition.config)
+                  installed_gem_index_roots(definition)
+                else
+                  installed_bundle_gem_index_roots(definition)
+                end
+        if entry = installed_non_default_index_entry(roots, spec)
+          return installed_index_gem_dir(entry)
+        end
+      end
+
       # `path.system` puts gems directly in `Gem.dir` (`<Gem.dir>/gems`), with no
       # `ruby/<abi>` scope. Discover them explicitly instead of relying on the
       # fallback search below (which used to make this order-dependent).
@@ -1763,6 +1779,11 @@ module Celerite
       # like the reference (`bundle show` with `BUNDLE_PATH=.bundle` reports a
       # gem that only exists in `Gem.dir` as missing).
       if (source.nil? || source.type == "GEM") && system_gem_fallback_allowed?(definition)
+        unless InstallPaths.system_gems?(definition.config)
+          if entry = installed_non_default_index_entry(installed_index_system_roots, spec)
+            return installed_index_gem_dir(entry)
+          end
+        end
         system_gem_search_dirs.each do |base|
           if installed_spec_file?(File.join(base, "specifications"), spec.full_name)
             return File.join(base, "gems", spec.full_name)
@@ -1873,24 +1894,69 @@ module Celerite
     @@installed_index : InstalledIndex? = nil
     @@installed_index_signature : String? = nil
 
-    # Disk-only view of the specification files under `system_gem_search_dirs`
-    # (`Celerite::InstalledIndex`), cached under the same environment signature
-    # as the directory list so a process that changes GEM_HOME/GEM_PATH
-    # recomputes instead of reusing a stale index.
-    #
-    # This is the "installed gem index" the read-only commands reuse: the
-    # bridge ops that used to answer "which gems are installed, at which paths"
-    # (`installed_specs`, `default_gem_spec`) read exactly these files
-    # (`assets/bridge/server.rb:718-785`), so the answer is available on disk.
+    # Disk-only view of the specification files under the supplied roots,
+    # cached by both the roots and the environment that can change RubyGems'
+    # search paths. Different bundle install paths must never share entries.
     #
     # When the bridge cannot report the RubyGems directories, the interpreter's
     # own default gem directory is recovered from `rbconfig.rb`
     # (`RuntimeFacts`, task-236) — still without starting a Ruby process.
     def self.installed_index : InstalledIndex
-      signature = system_gem_environment_signature
+      installed_index(installed_index_system_roots)
+    end
+
+    def self.installed_index(roots : Enumerable(String)) : InstalledIndex
+      root_list = roots.to_a.uniq
+      signature = "roots=#{root_list.join('\u0000')}\u0000env=#{system_gem_environment_signature}"
       if index = @@installed_index
         return index if @@installed_index_signature == signature
       end
+      index = InstalledIndex.load(root_list)
+      @@installed_index = index
+      @@installed_index_signature = signature
+      index
+    end
+
+    # `path.system` keeps its historical system-first order. Normal bundle
+    # lookups use only bundle roots here; system roots are queried later, after
+    # the direct bundle fallback, so neither an index hit nor a stale-index
+    # fallback can start the bridge earlier than before.
+    private def self.installed_non_default_index_entry(roots : Enumerable(String), spec : Lockfile::Spec) : InstalledIndex::Entry?
+      entry = installed_index(roots).find_full_name(spec.full_name)
+      entry unless entry.try(&.default_gem)
+    end
+
+    private def self.installed_bundle_gem_index_roots(definition : Definition) : Array(String)
+      roots = [] of String
+      ruby_root = File.join(InstallPaths.install_path(definition.config), "ruby")
+      if Dir.exists?(ruby_root)
+        Dir.each_child(ruby_root) do |abi|
+          roots << File.join(ruby_root, abi)
+        end
+      end
+      roots
+    rescue
+      [] of String
+    end
+
+    # Roots used for a locked RubyGems spec, in the same visibility order as the
+    # direct-path fallback below: `path.system`'s first root, then every bundle
+    # ABI, then all allowed system roots. A custom bundle path never widens to
+    # system.
+    private def self.installed_gem_index_roots(definition : Definition) : Array(String)
+      roots = [] of String
+      system_gems = InstallPaths.system_gems?(definition.config)
+      # `path.system` historically checks only Gem.dir before the bundle path;
+      # the remaining GEM_PATH roots come after it via the fallback loop.
+      roots.concat(installed_index_system_roots.first(1)) if system_gems
+      roots.concat(installed_bundle_gem_index_roots(definition))
+      roots.concat(installed_index_system_roots) if system_gem_fallback_allowed?(definition)
+      roots.uniq
+    rescue
+      [] of String
+    end
+
+    private def self.installed_index_system_roots : Array(String)
       roots = system_gem_search_dirs
       if roots.empty?
         if facts = RuntimeFacts.detect
@@ -1899,10 +1965,18 @@ module Celerite
           end
         end
       end
-      index = InstalledIndex.load(roots)
-      @@installed_index = index
-      @@installed_index_signature = signature
-      index
+      roots
+    end
+
+    # InstalledIndex normalizes roots to `/` for de-duplication. Non-default
+    # lookups previously returned native File.join paths, so preserve that
+    # observable path spelling on Windows while keeping the default-gem path.
+    private def self.installed_index_gem_dir(entry : InstalledIndex::Entry) : String
+      {% if flag?(:windows) %}
+        entry.gem_dir.gsub('/', '\\')
+      {% else %}
+        entry.gem_dir
+      {% end %}
     end
 
     private def self.installed_git_checkout(definition : Definition, name : String, remote : String, revision : String) : String?
