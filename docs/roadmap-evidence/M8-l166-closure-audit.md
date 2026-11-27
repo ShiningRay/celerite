@@ -1,0 +1,219 @@
+# M8 L166 只读闭合审计（task-294）
+
+## 结论
+
+**L166 仍不可勾。** `InstalledIndex` 已进入生产调用链，不是仅缓存或清理代码；但当前只消费默认 gem 的定位、元数据与标记，通用 `find`/`find_full_name` 未被 check/list/show 使用。普通 `check`、`show`/`info` 仍会启动 Ruby 桥；`list` 只在无组过滤、有锁且 bundle path 已完整的特定场景可零 spawn。
+
+task-282 最终矩阵装具已落地，但 C-M8-1-034 仍为“未验证”。run `46018256927` 的失败是 collector 在 seed 阶段读取已退出子进程 `/proc/<pid>/stat` 触发 `Errno::ESRCH`，属于装具采样竞态，不是 celerite 产品失败。该 run 没有最终矩阵、性能或 parity 结论。
+
+本审计未运行 Crystal build/spec、Ruby harness、Rails、differential、collector 或 workflow；只读源码、claims、装具和远端 run/artifact 元数据。
+
+## 审计基线
+
+- 工作树：`C:/temp/celerite-t294`
+- HEAD：`825da59b8090362550bfe69d2c28c139fcbad116`
+- 起始 `git status --short`：空
+- 判据：`docs/roadmap.md:166`、`docs/roadmap.md:168`
+- 基准口径：`docs/roadmap-evidence/M8-rails-bench.md:15-37`
+- 前案：`docs/roadmap-evidence/M8-l165-closure-audit.md`（只引用其标题与结论，不引用主报告行号）
+- claims：C-M8-1-005、C-M8-1-016、C-M8-1-034、C-M8-1-038
+
+## InstalledIndex 是否真实生产/消费
+
+**是，但消费面窄。**
+
+- `C:/temp/celerite-t294/src/celerite/installed_index.cr:25-162` 定义 `struct InstalledIndex` 与 `self.load(roots : Enumerable(String)) : InstalledIndex`，读取 `specifications/*.gemspec` 和 `specifications/default/*.gemspec`；Entry 保存 name/version/platform/full_name/spec_path/gem_dir/default_gem。
+- 生产代码确实调用 `InstalledIndex.load` 与 `installed_index.default_gem`：
+  - `C:/temp/celerite-t294/src/celerite/cli/commands_surface.cr:1784`：默认 gem 安装定位。
+  - `C:/temp/celerite-t294/src/celerite/cli/commands.cr:1983-2023`：`lookup_default_gem`。
+  - `C:/temp/celerite-t294/src/celerite/cli/commands.cr:2726-2751`：`default_gem?`。
+- 生产 grep 未发现 `installed_index.find` 或 `find_full_name` 调用。非默认 gem 的已安装判断仍走 `<install_path>/ruby/<abi>/specifications/<full_name>.gemspec` 或 system 目录直接查文件，见 `C:/temp/celerite-t294/src/celerite/cli/commands_surface.cr:1695-1809`。
+- 因此不能写成“三命令已普遍复用通用 installed index”；准确表述是“默认 gem 子路径已真实复用索引，非默认 installed 判定仍为直接路径”。
+
+C-M8-1-016（`docs/compat-claims/M8-batch-bridge.md:172-186`）记录 12/0、索引窗口 `procs=0 rpc=0`、默认 gem check/show/info 端到端与安全 miss；同条边界明确 plain check 仍 `procs=1`。
+
+## 三命令 spawn 判定
+
+| 命令 | 当前生产路径 | 仍 spawn 的条件 | 判定 |
+|---|---|---|---|
+| `check` | `C:/temp/celerite-t294/src/celerite/cli/commands.cr:1520-1570`：有锁即 `GemfileEvaluator.evaluation(..., Bridge::Client.shared)`，随后 `validate_runtime!`；`:1623-1627` 只选择当前最佳平台变体 | 普通有锁项目仍起桥；组过滤也可走桥。C-M8-1-038 修的是多平台变体，不是零 spawn | **仍 spawn** |
+| `list` | `C:/temp/celerite-t294/src/celerite/cli/commands.cr:1819-1898`：无 group flags/config 时跳过组桥；有锁且所有 gem 已在 bundle path 时 `installed_gem_dir` 先返回 | 无锁物化、组过滤、system/default fallback、`system_gem_search_dirs` 的 `ruby_environment` 或 bridge default fallback 仍可 spawn | **特定 plain 场景可零 spawn，不是普遍零 spawn** |
+| `show` / `info` | `C:/temp/celerite-t294/src/celerite/cli/commands.cr:2058-2161`：`:2115` 无条件 `validate_runtime!`，`:2147-2154` 发现/过滤组，`:2161` 逐 locked spec 查 installed path | 普通 show/info 必起桥；`show/info bundler` 仍经 `installed_bundler_dir`→`bridge.installed_specs`（`:2025-2045`、`:2331`）；metadata 可经 `bridge.load_installed_spec`（`:2702-2721`） | **仍 spawn** |
+
+补充：`C:/temp/celerite-t294/src/celerite/cli/commands_surface.cr:1833-1867` 的 `system_gem_search_dirs` 首次尝试桥取 Ruby 环境；`:1889-1906` 的索引 roots 为空时才用 `RuntimeFacts.detect.default_gem_dir`。所以“索引本身零 spawn”不等于“整条命令零 spawn”。
+
+C-M8-1-005（`docs/compat-claims/M8-batch-bridge.md:47-55`）只证明 plain `list`/`list --paths`/`--name-only`/`--format=json` 为 `procs=0 rpc=0`，`list --only-group default` 为 `procs=1`。不能外推为 check/show 已零 spawn。
+
+## task-282 最终矩阵与 run46018256927
+
+### 装具现状
+
+- workflow：`C:/temp/celerite-t294/.github/workflows/m8-rails-final.yml`
+- driver：`C:/temp/celerite-t294/script/bench_m8.rb`
+- collector：`C:/temp/celerite-t294/script/bench_m8_collector.rb`
+- validator：`C:/temp/celerite-t294/script/bench_m8_validator.rb`
+- 测试：`C:/temp/celerite-t294/test/bench_m8_final_test.rb`
+
+矩阵约束：
+
+- smoke：2 sides × hot/noop × YJIT off/on，runs=1，共 8 单元；warmup=1。
+- full：2 sides × cold/hot/noop × YJIT off/on，runs=5，共 12 单元；每单元 n=5。
+- 偶数 round celerite→bundle，奇数反向；cold 每轮独立工作树，hot/noop 先 seed。
+- 命令：hot 用 `check`，cold/noop 用 `install`；bundle 固定 `_4.0.24_`。
+- 证据字段：lock SHA、raw/normalized gemspec count 与 manifest、root/tree CPU、root/tree RSS、root/tree IO、RPC procs/count/req/resp、YJIT requested/compiled/enabled、collector_complete。
+- validator 要求 celerite/bundle 的 lock SHA、normalized gemspec count、normalized manifest SHA 相同；零 error 才生成 `summary.json`/`summary.tsv`。
+
+实现依据：`C:/temp/celerite-t294/script/bench_m8.rb:137-152`、`:561-576`、`:661-675`、`:716-724`；`C:/temp/celerite-t294/script/bench_m8_validator.rb:147-256`、`:334-348`；workflow `C:/temp/celerite-t294/.github/workflows/m8-rails-final.yml:126-169`。
+
+### run46018256927 只读核验
+
+- workflow：`M8 Rails final benchmark`，`workflow_dispatch`，conclusion `failure`。
+- headSha：`825da59b8090362550bfe69d2c28c139fcbad116`，与本审计基线精确一致。
+- job：`rails-final`，id `140570890553`。
+- YJIT off/on probe、GNU time、collector self-test、current build 均 success。
+- step 13 `Run validated Rails matrix` failure；step 14 checksum seal 与 step 15 upload success。
+- artifact：id `15207650852`，name `m8-rails-final-46018256927-1-825da59b8090362550bfe69d2c28c139fcbad116`，18347 bytes，未过期。
+- run：<https://github.com/ShiningRay/celerite/actions/runs/46018256927>
+- job：<https://github.com/ShiningRay/celerite/actions/runs/46018256927/job/140570890553>
+
+精确失败：
+
+```text
+Errno::ESRCH: No such process @ io_fread - /proc/3949/stat
+```
+
+栈顶为 `C:/temp/celerite-t294/script/bench_m8_collector.rb:414` 的 `File.read`，经 `child_stats`（`:399`）、`sample`（`:349`）、`run`（:148）进入；driver 调用点为 `C:/temp/celerite-t294/script/bench_m8.rb:703` 的 `run_unmeasured` 与 `:586` 的 `prepare_seed`。
+
+### 根因与归属
+
+`C:/temp/celerite-t294/script/bench_m8_collector.rb:391-416` 先读 `/proc/<pid>/task/*/children`，再对每个 child 调 `read_stat`；`read_stat` 只 rescue `Errno::ENOENT, Errno::EACCES`，未 rescue `Errno::ESRCH`。seed 子进程已退出但 collector 仍读取其 stat，触发竞态。
+
+**归属：装具竞态，不是产品失败。** 不得据此判 celerite check/install 回归，也不得把该 run 记为矩阵通过。run 使用 smoke 参数 `runs=1 tiers=hot,noop --ruby-mode off --ruby-mode on --warmup 1 --jobs 4`，连 smoke 都未完成；没有 cold/hot/noop × YJIT 的最终 validated summary。
+
+## 必要证据清单
+
+L166 最终验收必须同时具备：
+
+1. **cold/hot/noop × YJIT off/on × celerite/bundle**：full 12 单元，每单元 warmup 1、n=5；不得用 task-255 历史样本或 Windows 本机结果替代。
+2. **锁 parity**：每对 celerite/bundle 的 lock SHA 与固定参考锁一致。
+3. **gemspec parity**：raw count 记录差异；normalized count/manifest 一致，且只允许显式排除 `bundler-4.0.24.gemspec`。
+4. **CPU**：root 与 tree user/system；tree 采样低于 GNU time root 时按保守下界归一，但 collector incomplete 不得补成成功。
+5. **RSS**：root/tree peak，单位 KB，缺失即失败。
+6. **RPC**：celerite `procs/count/req_bytes/resp_bytes`；bundle 明确 N/A；不得把 generic RPC 数当 solve_batch 正例。
+7. **I/O**：root/tree read_bytes、write_bytes、syscr、syscw；任一缺失或 collector incomplete 即失败。
+8. **YJIT**：off 必须 `requested=false enabled=false`；on 必须 compiled/enabled 为 true。
+9. **原始证据**：`samples.jsonl`、raw stdout/stderr/exit/metrics/lock/gemspecs、`validator.json`、`summary.json`、`summary.tsv`、`checksums.sha256`。
+
+历史基准只作背景：`docs/roadmap-evidence/M8-rails-bench.md:176-185` 的 task-255 已有 cold/hot/noop exit0 与锁 SHA 一致，但 I/O TSV 被覆盖、YJIT 本机不可用、最终安静矩阵未完成，不能用于勾 L166。
+
+## 最小剩余切片与任务书
+
+### task-296-A：修复 collector ESRCH 竞态
+
+**目标**：seed/正常采样期间子进程退出不再让整个 benchmark 失败，同时保持“样本不完整不可总结”的 fail-closed 语义。
+
+**写入范围**：
+
+- `C:/temp/celerite-t294/script/bench_m8_collector.rb`
+- `C:/temp/celerite-t294/test/bench_m8_final_test.rb`
+- 仅本任务相关证据文档。
+
+**实现要求**：
+
+1. 在已观察 pid 的竞态窗口把 `Errno::ESRCH` 视为该 child 样本缺失；若该 pid/identity 从未完整观察，则维持 `@tree_incomplete`。
+2. 或者采用 pid+starttime 快照，避免对已退出 pid 再读；不得用宽泛 rescue 把真实 collector 错误吞掉。
+3. 回归必须覆盖“已完整观察后子进程退出”与“从未观察到子进程即退出”两种语义。
+
+**精确命令**：
+
+```bash
+ruby -c script/bench_m8.rb
+ruby -c script/bench_m8_collector.rb
+ruby -c script/bench_m8_validator.rb
+ruby -c test/bench_m8_final_test.rb
+ruby test/bench_m8_final_test.rb
+ruby script/bench_m8.rb --self-test --baseline-sha "$(git rev-parse HEAD)"
+git diff --check
+```
+
+**验收**：新增 ESRCH 回归通过；既有 9 checks 不减少（新增后应至少 10 checks/0 failures）；collector self-test 通过；不完整样本仍使 validator 失败并删除 stale summary。
+
+**停止条件**：出现宽泛吞错、把 incomplete 标成 complete、为避免竞态而跳过 CPU/RSS/IO 校验，立即停止。
+
+### task-296-B：重跑 smoke 与 full 矩阵
+
+**前置**：task-296-A 通过，fix commit 已推到远端且工作树干净。
+
+**目标**：得到 C-M8-1-034 的最终 validated artifact。
+
+**精确命令**：
+
+```bash
+HEAD_SHA=$(git rev-parse HEAD)
+gh workflow run m8-rails-final.yml --repo ShiningRay/celerite --ref <REMOTE_REF> -f baseline_sha="$HEAD_SHA" -f mode=smoke
+gh run watch <SMOKE_RUN_ID> --repo ShiningRay/celerite --exit-status
+gh run download <SMOKE_RUN_ID> --repo ShiningRay/celerite --name "m8-rails-final-<SMOKE_RUN_ID>-1-$HEAD_SHA" -D <SMOKE_ARTIFACT_DIR>
+ruby script/bench_m8.rb --validate-only --out <SMOKE_ARTIFACT_DIR> --scratch <SMOKE_SCRATCH_DIR>
+
+gh workflow run m8-rails-final.yml --repo ShiningRay/celerite --ref <REMOTE_REF> -f baseline_sha="$HEAD_SHA" -f mode=full
+gh run watch <FULL_RUN_ID> --repo ShiningRay/celerite --exit-status
+gh run download <FULL_RUN_ID> --repo ShiningRay/celerite --name "m8-rails-final-<FULL_RUN_ID>-1-$HEAD_SHA" -D <FULL_ARTIFACT_DIR>
+ruby script/bench_m8.rb --validate-only --out <FULL_ARTIFACT_DIR> --scratch <FULL_SCRATCH_DIR>
+```
+
+**验收**：
+
+- smoke：8 单元、n=1，validator PASS，summary 存在。
+- full：12 单元、n=5，validator PASS，summary 存在。
+- 所有样本 identity 精确匹配 run/attempt/baseline；无重复、顺序与交错正确。
+- lock/gemspec parity、YJIT、CPU/RSS/RPC/IO、collector_complete 全部通过。
+- artifact 有 checksums，raw 样本可逐行复核。
+
+**停止条件**：smoke 未过不得启动 full；full 缺单元、collector incomplete、parity 不一致、无 summary 或 checksum 不可复核，即判未验证。
+
+### task-296-C：扩大 InstalledIndex 的生产消费面并固定 spawn 矩阵
+
+**目标**：让 L166 的“复用已安装 gem 索引”不仅覆盖默认 gem，也对非默认 installed 解析有真实、可审计的生产消费；固定 check/list/show 的 spawn 边界。
+
+**写入范围**：
+
+- `C:/temp/celerite-t294/src/celerite/installed_index.cr`
+- `C:/temp/celerite-t294/src/celerite/cli/commands_surface.cr`
+- `C:/temp/celerite-t294/src/celerite/cli/commands.cr`
+- `C:/temp/celerite-t294/spec/m8_installed_index_spec.cr`
+- 相关 check/list/show focused specs。
+
+**验收标准**：
+
+1. 生产路径调用 `InstalledIndex.find` 或 `find_full_name` 解析非默认 installed spec；安全 miss 仍回退到既有直接路径/桥，不得误报满足。
+2. 默认 gem、普通 bundle gem、system gem、bundler 自身、缺 gem、多版本、多平台各有用例；stdout/stderr/exit/lock 与旧行为一致。
+3. 明确矩阵：plain list 零 spawn；有组/无锁/system fallback 的 spawn；普通 check/show 的 evaluation/runtime spawn；索引命中本身不新增 spawn。
+4. 不把 `check`/`show` 的整命令零 spawn 作为 L166 的隐含要求；L166 要求的是 installed 复用与结果一致，L168 的零 Ruby 明确针对 lock/install。
+
+**精确命令**：
+
+```bash
+crystal tool format --check src spec
+shards build
+crystal spec spec/m8_installed_index_spec.cr spec/m8_list_no_group_zero_spawn_spec.cr spec/m8_bridge_stats_spec.cr spec/m8_check_platform_variants_spec.cr spec/m7_check_rewrite_spec.cr spec/m7_check_missing_dependency_spec.cr spec/m7_list_format_spec.cr spec/m7_show_listing_spec.cr
+crystal spec spec/m8_installed_index_spec.cr -e "non-default"
+git diff --check
+```
+
+**停止条件**：非默认索引未被生产调用、安全 miss 被误判为已安装、输出/exit/lock 与基线不一致、spawn 矩阵含糊或仍用默认 gem 单例外推三命令，立即停止。
+
+## 串并行建议
+
+- task-296-A 与 task-295-A 可并行；两者修改范围不重叠。
+- task-296-B 必须等待 task-296-A；smoke 通过后才串行启动 full。
+- task-296-C 可与 benchmark 修复并行，但最终 L166 验收必须等 A/B/C 全部完成。
+- full benchmark 可与 L161 S4 共用同一不可变 commit/artifact，但 L161 的 solver-specific 正例仍需单独满足。
+
+## 未验证项汇总
+
+- 非默认 installed gem 的通用 index 生产消费。
+- check/list/show 在无锁、组过滤、system/default fallback、bundler 自身等边界的完整 spawn/输出矩阵。
+- collector ESRCH 修复与真实 Linux self-test。
+- task-282 smoke 8 单元与 full 12 单元 validated summary。
+- cold/hot/noop × YJIT off/on 的锁/gemspec parity、CPU/RSS/RPC/IO 最终值。
+- macOS、第二 Ruby ABI 与真实并发/ACL 边界。
