@@ -143,8 +143,8 @@ module Celerite
       end
     end
 
-    it "silently falls back for protocol, schema, identity and closure mismatches" do
-      %w[unknown_op bad_schema bad_edge bad_identity bad_closure bad_digest].each do |mode|
+    it "silently falls back for timeout, request/response limits, UnknownOp and protocol mismatches" do
+      %w[timeout solve_timeout request_too_large response_too_large unknown_op bad_schema bad_edge bad_identity bad_closure bad_digest].each do |mode|
         with_resolution_batch_project do |_dir, definition, batch|
           with_resolution_batch_server(mode) do |client, log|
             resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
@@ -152,7 +152,35 @@ module Celerite
             entries = resolution_batch_log(log)
             entries.count { |entry| entry["op"] == "solve_batch" }.should eq(1)
             entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+
+            output = resolution.progress.as(IO::Memory).to_s
+            output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
+            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
+            resolution.resolved_specs.map(&.name).should eq(["alpha"])
+            resolution.build_base_requirements(Set(String).new).keys.sort.should eq(["alpha"])
           end
+        end
+      end
+    end
+
+    it "keeps the same bridge process usable after a failed solve when a later request succeeds" do
+      with_resolution_batch_project do |_dir, definition, batch|
+        with_resolution_batch_server("recover") do |client, log|
+          first = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          first.resolve!.map(&.name).should eq(["alpha"])
+          first_output = first.progress.as(IO::Memory).to_s
+          first_output.index("Fetching source index from").not_nil!.should be < first_output.index("Resolving dependencies...").not_nil!
+
+          payload = resolution_batch_log(log).find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
+          response = client.solve_batch(Celerite::Bridge::SolveBatch::Request.parse(payload))
+          response.ok?.should be_true
+          response.chosen.map(&.name).should eq(["alpha"])
+
+          entries = resolution_batch_log(log)
+          solves = entries.select { |entry| entry["op"] == "solve_batch" }
+          solves.size.should eq(2)
+          entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+          solves.map { |entry| entry["pid"].as_i }.uniq.size.should eq(1)
         end
       end
     end
@@ -346,6 +374,7 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
     require "rubygems"
     mode = #{mode.inspect}
     log = #{log.inspect}
+    solve_count = 0
     environment = {
       "ruby_version" => "3.3.0", "ruby_description" => "ruby 3.3.0",
       "ruby_env_line" => "ruby 3.3.0", "engine" => "ruby",
@@ -360,10 +389,28 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
     end
     STDIN.each_line do |line|
       envelope = JSON.parse(line)
-      File.open(log, "a") { |io| io.puts JSON.generate("op" => envelope["op"], "payload" => envelope["payload"]) }
-      if mode == "unknown_op" && envelope["op"] == "solve_batch"
+      File.open(log, "a") { |io| io.puts JSON.generate("op" => envelope["op"], "payload" => envelope["payload"], "pid" => Process.pid) }
+      if envelope["op"] == "solve_batch" && %w[solve_timeout response_too_large].include?(mode)
+        payload = envelope["payload"]
+        category = mode == "solve_timeout" ? "timeout" : "internal"
+        error_class = mode == "solve_timeout" ? "Timeout::Error" : "response_too_large"
+        message = mode == "solve_timeout" ? "solve_batch exceeded timeout" : "solve_batch response exceeds 8388608 bytes"
+        result = {"schema" => payload["schema"], "ok" => false, "result" => {"chosen" => [], "edges" => [],
+          "variants" => {}, "failure" => {"class" => error_class, "message" => message,
+          "category" => category, "incompatibilities" => []}, "stats" => {}}}
+        STDOUT.puts JSON.generate("proto" => envelope["proto"], "id" => envelope["id"], "ok" => true, "result" => result)
+        STDOUT.flush
+        next
+      end
+      if envelope["op"] == "solve_batch" && %w[timeout request_too_large unknown_op].include?(mode)
+        error_class = mode == "timeout" ? "Timeout" : (mode == "unknown_op" ? "UnknownOp" : "BatchTooLarge")
+        message = case mode
+        when "timeout" then "bridge request timed out"
+        when "request_too_large" then "solve_batch request exceeds 33554432 bytes"
+        else "unsupported op"
+        end
         STDOUT.puts JSON.generate("proto" => envelope["proto"], "id" => envelope["id"], "ok" => false,
-          "error" => {"class" => "UnknownOp", "message" => "unsupported op"})
+          "error" => {"class" => error_class, "message" => message})
         STDOUT.flush
         next
       end
@@ -373,6 +420,13 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
       when "installed_specs"
         []
       when "solve_batch"
+        solve_count += 1
+        if mode == "recover" && solve_count == 1
+          STDOUT.puts JSON.generate("proto" => envelope["proto"], "id" => envelope["id"], "ok" => false,
+            "error" => {"class" => "UnknownOp", "message" => "unsupported op"})
+          STDOUT.flush
+          next
+        end
         payload = envelope["payload"]
         candidates = []
         payload["candidates_by_source"].each do |source_id, values|

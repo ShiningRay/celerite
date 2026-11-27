@@ -172,19 +172,26 @@ private def solve_batch_ruby_available? : Bool
 end
 
 private def with_solve_batch_server(response : JSON::Any, & : Celerite::Bridge::Client, String -> Nil) : Nil
+  with_solve_batch_server([response]) { |client, marker| yield client, marker }
+end
+
+private def with_solve_batch_server(responses : Array(JSON::Any), & : Celerite::Bridge::Client, String -> Nil) : Nil
   pending! "ruby not available" unless solve_batch_ruby_available?
   dir = File.join(Dir.tempdir, "celerite-solve-batch-#{Process.pid}-#{Random.rand(1_000_000)}")
   FileUtils.mkdir_p(dir)
   marker = File.join(dir, "received")
   server = File.join(dir, "server.rb")
-  encoded = Base64.strict_encode(response.to_json)
+  encoded = responses.map { |response| Base64.strict_encode(response.to_json) }
   File.write(server, <<-RUBY)
     require "json"
     require "base64"
+    responses = #{encoded.inspect}
+    index = 0
     STDIN.each_line do |line|
       envelope = JSON.parse(line)
-      File.write(#{marker.inspect}, "received")
-      result = JSON.parse(Base64.decode64(#{encoded.inspect}))
+      File.open(#{marker.inspect}, "a") { |io| io.puts envelope["op"] }
+      result = JSON.parse(Base64.decode64(responses.fetch(index)))
+      index += 1
       STDOUT.puts JSON.generate({"proto" => envelope["proto"], "id" => envelope["id"], "ok" => true, "result" => result})
       STDOUT.flush
     end
@@ -468,22 +475,29 @@ module Celerite
       end
     end
 
-    it "does not send a request above the 32 MiB preflight limit" do
+    it "does not send a request above the 32 MiB preflight limit and keeps the connection usable" do
       request = solve_batch_request
       request.payload.as_h["padding"] = JSON::Any.new("x" * SolveBatch::MAX_REQUEST_BYTES)
-      response = solve_batch_response(solve_batch_request)
-      with_solve_batch_server(response) do |client, marker|
+      next_request = solve_batch_request
+      next_response = solve_batch_response(next_request)
+      with_solve_batch_server(next_response) do |client, marker|
         expect_raises(SolveBatch::TooLargeError) { client.solve_batch(request) }
         File.exists?(marker).should be_false
+        client.solve_batch(next_request).ok?.should be_true
+        File.read(marker).lines.map(&.chomp).should eq(["solve_batch"])
       end
     end
 
-    it "rejects an 8 MiB response overflow in the client transport" do
+    it "rejects an 8 MiB response overflow and realigns the next JSONL response" do
       request = solve_batch_request
-      response = solve_batch_response(request)
-      set_solve_batch_field(response, "result.stats.fallback_reason", JSON::Any.new("x" * SolveBatch::MAX_RESPONSE_BYTES))
-      with_solve_batch_server(response) do |client, _marker|
+      oversized = solve_batch_response(request)
+      set_solve_batch_field(oversized, "result.stats.fallback_reason", JSON::Any.new("x" * SolveBatch::MAX_RESPONSE_BYTES))
+      next_request = solve_batch_request
+      next_response = solve_batch_response(next_request)
+      with_solve_batch_server([oversized, next_response]) do |client, marker|
         expect_raises(Celerite::Bridge::BatchTooLargeError, "solve_batch response is") { client.solve_batch(request) }
+        client.solve_batch(next_request).ok?.should be_true
+        File.read(marker).lines.map(&.chomp).should eq(["solve_batch", "solve_batch"])
       end
     end
 
