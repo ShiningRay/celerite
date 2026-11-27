@@ -1835,7 +1835,9 @@ module Celerite
         return @resolved_specs
       end
 
-      return @resolved_specs if try_solve_batch(deps)
+      # A compatible locked reuse is already a complete resolution. Let the
+      # locked path materialize it silently instead of announcing a batch solve.
+      return @resolved_specs if !reuse && try_solve_batch(deps)
 
       # `source/git.rb:76-81`: a source change makes the locked spec ineligible;
       # drop it from the locked index so the solver would otherwise keep the
@@ -2589,19 +2591,14 @@ module Celerite
       unlocked = Set(String).new
       prerelease_exceptions = Set(String).new
 
-      # Announce before index construction: a cold root-gem index fetch logs
-      # "Fetching source index..." from build_index, and the reference reports
-      # the resolve announcement first. Local-only resolution still announces
-      # only after a successful solve below.
-      announce_resolution = @show_resolving && !@local_only
-      @progress.puts "Resolving dependencies..." if announce_resolution
-
       base_requirements = build_base_requirements(unlocked)
       index = build_index(deps)
       locked_index = build_locked_index
       remember_relaxation_state(base_requirements, index)
 
-      # GEM specs fetch lazily from the compact index during resolution.
+      # GEM specs fetch lazily from the compact index during resolution
+      # (pinned: the index fetch lands relative to "Resolving dependencies..."
+      # depending on whether root deps need it).
       fetcher = Proc(String, Array(Resolver::IndexSpec)).new do |name|
         index_specs_for(name)
       end
@@ -2616,9 +2613,10 @@ module Celerite
         # and do not print it (pinned oracle behavior).
         # `--local` never announces a resolve: the reference materializes from the
         # installed specs only (`sources.local_only!`) and reports not-found.
-        @progress.puts "Resolving dependencies..." if @show_resolving && !@local_only && !announce_resolution
+        @progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
         raise ex
       end
+      @progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
       decisions = solve_with_relaxation(source, deps, prerelease_exceptions, unlocked, orchestrator)
       specs = decisions_to_specs(decisions, index, locked_index)
       @progress.puts "Resolving dependencies..." if @show_resolving && @local_only
