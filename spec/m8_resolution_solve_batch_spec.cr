@@ -57,6 +57,19 @@ module Celerite
       end
     end
 
+    it "does not announce Resolving before an index fetch failure" do
+      with_resolution_batch_project do |dir, definition, batch|
+        File.delete(File.join(dir, "index", "specs.4.8.gz"))
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          expect_raises(Celerite::SourceIndexFetchError) { resolution.resolve! }
+          output = resolution.progress.as(IO::Memory).to_s
+          output.should_not contain("Resolving dependencies...")
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+        end
+      end
+    end
+
     it "keeps the accepted batch path silent when show_resolving is false" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("success") do |client, log|
