@@ -5,6 +5,7 @@ require "../gem/platform"
 require "../lockfile/parser"
 require "../lockfile/writer"
 require "../definition"
+require "../filesystem_errors"
 require "../resolution"
 require "../plan_cache"
 require "../mirror"
@@ -40,9 +41,10 @@ module Celerite
       InstallPaths.downloader_cache_root
     end
 
-    # Port of `Bundler::ProcessLock`: a process-wide exclusive lock on
-    # `<bundle_path>/bundler.lock`, acquired during install/update/pristine
-    # runs (multi-process competition serializes rather than corrupts).
+    # Port of `Bundler::ProcessLock`: a process-wide exclusive lock acquired
+    # during install/update/pristine runs. The lock file lives in Celerite's
+    # cache rather than beside the installed gems: unlinking a lock after close
+    # lets a waiter keep the old inode while a new process locks a replacement.
     class ProcessLock
       getter file : File
       getter path : String
@@ -63,24 +65,61 @@ module Celerite
             "already exists at that path. Either remove or rename the file so the directory " \
             "can be created.")
         end
-        path = File.join(bundle_path, "bundler.lock")
-        io = File.open(path, "a+")
-        io.flock_exclusive
+
+        path = lock_path(bundle_path)
+        io = open_lock_file(path)
+        begin
+          io.flock_exclusive
+        rescue ex
+          io.close
+          raise ex
+        end
         new(io, path)
       end
 
       def initialize(@file : File, @path : String)
       end
 
-      # The reference leaves no lock file behind once the run finishes, so the
-      # file is removed after the handle is closed (Windows refuses to unlink an
-      # open file, so this must happen in that order).
+      # The stable cache file is deliberately retained. Every process opens the
+      # same inode, including processes that arrived before an earlier holder
+      # released it. Closing twice is harmless; close failures are not success.
       def close : Nil
-        @file.flock_unlock
-        @file.close
-        File.delete(@path) if File.file?(@path)
-      rescue
-        nil
+        return if @file.closed?
+        begin
+          @file.flock_unlock
+        ensure
+          @file.close
+        end
+      end
+
+      private def self.lock_path(bundle_path : String) : String
+        root = FastPathStore.root
+        unless root
+          raise GenericSystemCallError.new(
+            "Could not create the install lock because no cache directory is available.",
+            Exception.new("Neither CELERITE_CACHE_DIR nor HOME is set"))
+        end
+
+        normalized_root = File.realpath(File.expand_path(bundle_path)).tr("\\", "/")
+        {% if flag?(:windows) %}
+          normalized_root = normalized_root.downcase
+        {% end %}
+        digest = Digest::SHA256.hexdigest("celerite-process-lock/v1\n#{normalized_root}")
+        File.join(root, "process-locks", "#{digest}.lock")
+      end
+
+      private def self.open_lock_file(path : String) : File
+        begin
+          Dir.mkdir_p(File.dirname(path))
+          File.open(path, "a+")
+        rescue ex : File::Error
+          # Keep the same PermissionError/read-only/no-space/generic mapping as
+          # other install writes. EEXIST/ENOENT retain their original error.
+          target = ex.target
+          mapped = FilesystemErrors.map(ex, :create, target.nil? || target.empty? ? path : target)
+          raise mapped if mapped
+          raise ex
+        end
       end
     end
 
