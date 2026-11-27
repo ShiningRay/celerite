@@ -371,7 +371,7 @@
 | C-M8-1-013 | 无 Ruby 的运行时事实来源：由 rbconfig 重建 Runtime 七字段（L164 S8a） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_runtime_facts_spec.cr' = '11 examples, 0 failure…` |
 | C-M8-1-014 | 求值指纹纳入求值配置与 Ruby ABI：任一变化必须使缓存失效（M8 L162 收口） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'spec/m8_eval_fingerprint_config_abi_spec.cr'（6 例）——指纹文本含 'abi.*'/'con…` |
 | C-M8-1-015 | 原生扩展构建前的 MSYS2 PATH 前置：重放 RubyGems 的 Gem.pre_install 钩子（L166 / M7-9 收口） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_bridge_extension_msys2_path_spec.cr' = '2 exampl…` |
-| C-M8-1-016 | 只读命令复用磁盘上的已安装 gem 索引：默认 gem 不再依赖桥（L166 第一半） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_installed_index_spec.cr' = '12 examples, 0 failu…` |
+| C-M8-1-016 | 只读命令复用磁盘已安装 gem 索引：默认 gem 与非默认精确 full_name（L166） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `既有 task-248 'crystal spec spec/m8_installed_index_spec.cr' = '12 examp…` |
 | C-M8-1-017 | 无 Ruby 快路径的运行时事实记录与决策记录（M8 L164 S8b） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_fast_path_store_spec.cr' = '15 examples, 0 failu…` |
 | C-M8-1-018 | 无变化 `lock` 的无 Ruby 快路径（M8 L164 S8c） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_lock_fast_path_spec.cr' = '17 examples, 0 failur…` |
 | C-M8-1-019 | 无变化 `install` 的无 Ruby 快路径（M8 L164 S8d） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr' = '19 examples, 0 fai…` |
