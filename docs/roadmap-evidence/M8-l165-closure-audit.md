@@ -262,3 +262,74 @@ PlanCache 自身使用原子 rename，但安装证书与 P3 writer 都依赖 `Pr
 - **P3：已接线，但锁内信任复验不足（G1），且历史验证不能替代当前 HEAD 验收。**
 - **P4a：已实现；P4b：未实现且为可选，不得宣称 snapshot 抗篡改。**
 - **L165：不可勾。** 先修 G1/G2，并补 S1/S2/S4 的当前提交证据；并发声明还需 S3。L168 另需 S5 的差分与性能证据。
+
+## task-299：G1/G2/G3 修复后复审（2ebcebd）
+
+- 复审工作树：`C:\Temp\celerite-t299`；基线：`2ebcebd8df506c8d7b07e248f9e2fdbb19c68344`，起始工作树干净。
+- 复审方式：只读核对当前源码、既有回归与 task-285/292/295/296-C/297 证据；未运行 Crystal、build、spec、differential、Rails、CI 或二进制命令。历史 focused 结果只作背景，不作为本轮实测。
+- 结论：**G1/G2/G3 的产品缺口已在当前 HEAD 静态修复；P3 六成分与“缓存不授予命令信任”的静态门禁成立。L165 的产品实现面已闭合，但最新全量 spec、全量差分及平台/故障边界证据仍未闭合，因此当前仍不建议勾选。P4b 为可选非阻断项。**
+
+### 1. G1：P3 fresh batch、fingerprint、stale 清理与重取锁
+
+| 核对项 | 判定 | 当前证据 |
+| --- | --- | --- |
+| 先取 `ProcessLock`，再取 fresh batch | 已修复 | [src/celerite/cli/commands_install.cr:369-389](<src/celerite/cli/commands_install.cr#L369-L389>) |
+| deterministic fingerprint digest、fresh evaluation 全等、`Document.verify` 复验 Gemfile/gemspec/evalchain/runtime/ABI | 已修复 | [src/celerite/cli/commands_install.cr:1247-1264](<src/celerite/cli/commands_install.cr#L1247-L1264>) |
+| stale 时清空 trusted/plan/candidate/components，重建 Definition/config，使用 fresh evaluation | 已修复 | [src/celerite/cli/commands_install.cr:390-424](<src/celerite/cli/commands_install.cr#L390-L424>)、[src/celerite/cli/commands_install.cr:441-458](<src/celerite/cli/commands_install.cr#L441-L458>) |
+| BUNDLE_PATH/install root 变化时关闭旧锁、重取新锁并重建布局 | 已修复 | [src/celerite/cli/commands_install.cr:402-412](<src/celerite/cli/commands_install.cr#L402-L412>) |
+| P3 read/from_plan 使用 fresh evaluation；writer 前复验 fingerprint/evaluation、锁 SHA 与 plan rows | 已修复 | [src/celerite/cli/commands_install.cr:553-580](<src/celerite/cli/commands_install.cr#L553-L580>)、[src/celerite/cli/commands_install.cr:1169-1189](<src/celerite/cli/commands_install.cr#L1169-L1189>) |
+| 确定性回归 | 源码存在；本轮未跑 | [spec/m8_install_fast_path_spec.cr:677-759](<spec/m8_install_fast_path_spec.cr#L677-L759>) 覆盖 Gemfile 突变 stale 回落与 BUNDLE_PATH 突变后重取锁 |
+
+### 2. G2：PlanCache reader/writer 共享信任校验
+
+| 核对项 | 判定 | 当前证据 |
+| --- | --- | --- |
+| reader 在 digest 后执行共享 payload 校验，并递归扫描当前环境凭据值 | 已修复 | [src/celerite/plan_cache.cr:361-371](<src/celerite/plan_cache.cr#L361-L371>) |
+| writer 与 reader 共用 shape、portable、credential-key 校验 | 已修复 | [src/celerite/plan_cache.cr:406-436](<src/celerite/plan_cache.cr#L406-L436>)、[src/celerite/plan_cache.cr:532-614](<src/celerite/plan_cache.cr#L532-L614>) |
+| 校验失败按 corrupt 删除，不返回 Hit | 已修复 | [src/celerite/plan_cache.cr:797-808](<src/celerite/plan_cache.cr#L797-L808>) |
+| 合法 key/namespace/digest 的 root-dependent、credential key、非法 shape、active credential value reader 反例 | 源码存在；本轮未跑 | [spec/m8_plan_cache_spec.cr:299-341](<spec/m8_plan_cache_spec.cr#L299-L341>) |
+
+### 3. G3：稳定 hashed ProcessLock 与关闭语义
+
+| 核对项 | 判定 | 当前证据 |
+| --- | --- | --- |
+| 锁路径为规范化 install root 的稳定 `process-locks/<64-hex>.lock` | 已修复 | [src/celerite/cli/commands_install.cr:44-108](<src/celerite/cli/commands_install.cr#L44-L108>) |
+| close 幂等、只 unlock/close、不 unlink、不吞关闭错误 | 已修复 | [src/celerite/cli/commands_install.cr:83-93](<src/celerite/cli/commands_install.cr#L83-L93>)；mkdir/open/flock 错误继续抛出，见 [src/celerite/cli/commands_install.cr:69-76](<src/celerite/cli/commands_install.cr#L69-L76>)、[src/celerite/cli/commands_install.cr:111-122](<src/celerite/cli/commands_install.cr#L111-L122>) |
+| 三进程 open/acquire/release 显式握手串行 | 回归存在；历史 Windows 9/0 与额外 1/0，本轮未跑 | [spec/process_lock_spec.cr:211-280](<spec/process_lock_spec.cr#L211-L280>)、[docs/compat-evidence/2026-11-27.md:271-287](<docs/compat-evidence/2026-11-27.md#L271-L287>) |
+| 旧 close/unlink 协议反证 | 回归存在；Unix 分支未验证 | [spec/process_lock_spec.cr:282-329](<spec/process_lock_spec.cr#L282-L329>)、[docs/compat-evidence/2026-11-27.md:275-287](<docs/compat-evidence/2026-11-27.md#L275-L287>) |
+
+### 4. P3 六成分与信任边界
+
+| 成分/门 | 静态判定 | 证据 |
+| --- | --- | --- |
+| source | 具备；P3 只允许 remote GEM/Rubygems/Metadata，PATH/GIT/plugin 均 miss | [src/celerite/plan_cache.cr:198-284](<src/celerite/plan_cache.cr#L198-L284>)、[src/celerite/plan_cache.cr:287-337](<src/celerite/plan_cache.cr#L287-L337>)、[src/celerite/plan_cache.cr:625-631](<src/celerite/plan_cache.cr#L625-L631>) |
+| credential namespace | 具备 ENV 路径；reader/writer 同验 namespace 与凭据值 | [src/celerite/plan_cache.cr:129-143](<src/celerite/plan_cache.cr#L129-L143>)、[src/celerite/plan_cache.cr:358-369](<src/celerite/plan_cache.cr#L358-L369>)、[src/celerite/plan_cache.cr:594-614](<src/celerite/plan_cache.cr#L594-L614>) |
+| checksum | 具备；缺 checksum、refresh、锁 SHA 变化均 miss | [src/celerite/plan_cache.cr:233-252](<src/celerite/plan_cache.cr#L233-L252>)、[src/celerite/plan_cache.cr:644-653](<src/celerite/plan_cache.cr#L644-L653>) |
+| platform | 具备；本地/锁定/force-ruby 均入键，P3 拒绝 force-ruby 等不安全上下文 | [src/celerite/plan_cache.cr:230-268](<src/celerite/plan_cache.cr#L230-L268>)、[src/celerite/cli/commands_install.cr:1224-1245](<src/celerite/cli/commands_install.cr#L1224-L1245>) |
+| 三 ABI | 具备静态键；`ruby_api_version`、`extension_api_version`、`rbconfig_ruby_version` 全等才可构造 P3 components | [src/celerite/plan_cache.cr:269-273](<src/celerite/plan_cache.cr#L269-L273>)、[src/celerite/plan_cache.cr:650-653](<src/celerite/plan_cache.cr#L650-L653>) |
+| build args | 具备；每 spec 的 `build.<name>` 入 canonical components，未知类型 miss | [src/celerite/plan_cache.cr:257-262](<src/celerite/plan_cache.cr#L257-L262>)、[src/celerite/plan_cache.cr:876-887](<src/celerite/plan_cache.cr#L876-L887>) |
+| unknown/corrupt | 未知或畸形 components/payload miss/corrupt；不猜值 | [src/celerite/plan_cache.cr:339-382](<src/celerite/plan_cache.cr#L339-L382>)、[src/celerite/plan_cache.cr:816-873](<src/celerite/plan_cache.cr#L816-L873>) |
+| PlanCache 不授予命令信任 | 成立；fresh evaluation 不可用即清 trusted，P3 read 前仍受 context/provenance/trusted gate 约束 | [src/celerite/cli/commands_install.cr:441-452](<src/celerite/cli/commands_install.cr#L441-L452>)、[src/celerite/cli/commands_install.cr:553-574](<src/celerite/cli/commands_install.cr#L553-L574>)、[src/celerite/cli/commands_install.cr:1247-1264](<src/celerite/cli/commands_install.cr#L1247-L1264>) |
+
+### 5. P4b、task-296-C 与 task-297
+
+- **P4b：可选、非阻断。** 当前 `PAYLOAD_KEYS` 仍含 `installed_snapshot`，但只有三段形状检查；`write_locked` 不生产 snapshot，也没有 snapshot 内容摘要的消费/复验路径。见 [src/celerite/plan_cache.cr:32-36](<src/celerite/plan_cache.cr#L32-L36>)、[src/celerite/plan_cache.cr:543-549](<src/celerite/plan_cache.cr#L543-L549>)、[src/celerite/plan_cache.cr:692-705](<src/celerite/plan_cache.cr#L692-L705>)。因此不得宣称 PlanCache snapshot 抗篡改，但不得以“P4b 未实现”单独阻断 L165。
+- **task-296-C：不改变 P3 六门。** 其范围是 `InstalledIndex` 扩大 check/list/show 的已安装 spec 发现与零 spawn 边界，不重定义 PlanCache components、credential namespace、checksum、platform、ABI、build args 或 P3 trusted gate。证据背景见 [docs/compat-evidence/2026-11-27.md:303-309](<docs/compat-evidence/2026-11-27.md#L303-L309>)。
+- **task-297：不改变 P3 六门。** 其范围是恢复 Resolution 的 Resolving 输出顺序与 `reuse=true` 时跳过 batch 的兼容锁复用，并更新 ProcessLock layout 断言；不改变 PlanCache 六成分或 reader/writer 信任校验。证据背景见 [docs/compat-evidence/2026-11-27.md:310-316](<docs/compat-evidence/2026-11-27.md#L310-L316>)。focused 全绿只说明这些局部回归通过，不能替代当前 HEAD 全量。
+
+### 6. 仍开放的证据门与未验证边界
+
+1. **最新全量 spec 未复跑。** 主仓最近一次全量为 **1437 examples / 23 failures / 7 errors**；task-295/296-C/297 focused 已绿，但不能代替 `2ebcebd` 的最新全量结果。
+2. **全量 differential 未跑。** 双 profile 的 lock/install 输出、锁字节、安装树与退出码一致性未在当前 HEAD 验证。
+3. **平台/ABI 未验证。** Linux/macOS、第二 Ruby ABI、不同 extension API 未验证；G3 的 Unix 旧协议反证分支也未在本机执行。
+4. **凭据来源未穷尽。** `.bundle/config`、keychain、credential helper 及非 `BUNDLE_*` 凭据形态是否完整进入 namespace 未验证。
+5. **真实故障边界未验证。** 真 ACL、多进程真实安装并发、强杀/崩溃/断电、目录 fsync 与跨文件原子性未验证；现有三进程 spec 只证明正常释放路径。
+6. **symlink 目标内容未验证。** 当前计划摘要只覆盖普通文件/native marker 与 link target，不覆盖 symlink 指向内容变化或越界目标；P4b 也未实现。
+7. **当前性能未验证。** 当前 HEAD 的 wall/CPU/RSS/RPC/IO 未采集；历史 focused 与旧样本不能替代。
+8. **当前 CI 未验证。** 本轮未运行 CI，亦未取得绑定 `2ebcebd` 的全量 spec/differential/平台矩阵结果。
+
+### 7. L165 裁定
+
+- **可确认：** 当前 HEAD 已静态修复 task-278 的 G1/G2/G3；六成分、unknown/corrupt 回落、remote-only P3 上下文与“PlanCache 不授予命令信任”均有源码依据。
+- **仍不可确认：** 最新全量 spec、全量差分、第二 ABI、Unix/其它平台、真 ACL/崩溃/并发与当前性能均未验证。
+- **建议：当前 HEAD 暂不勾选 L165。** 先取得绑定 `2ebcebd` 或其后续 docs-only 提交的全量 spec 与差分绿灯，再补平台/故障边界证据；P4b 可继续作为可选增强，不构成阻断。本复审不自行修改 roadmap 复选框。
