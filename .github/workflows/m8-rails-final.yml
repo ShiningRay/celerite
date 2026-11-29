@@ -153,6 +153,28 @@ jobs:
           cat "$ARTIFACT_DIR/logs/driver.log"
           exit "$status"
 
+      - name: Prove real Rails solve_batch
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT_DIR/solver/logs" "$SCRATCH_DIR/solver"
+          set +e
+          ruby script/bench_m8.rb \
+            --baseline-sha "$BASELINE_SHA" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-ref "$GITHUB_WORKFLOW_REF" \
+            --solver-probe-only --ruby-mode off --ruby-mode on \
+            --celerite "$GITHUB_WORKSPACE/bin/celerite" \
+            --ruby "$(command -v ruby)" --bundle-exe "$(command -v bundle)" \
+            --scratch "$SCRATCH_DIR/solver" --out "$ARTIFACT_DIR/solver" \
+            --cold-timeout 1800 --poll-ms 20 \
+            > "$ARTIFACT_DIR/solver/logs/driver.log" 2>&1
+          status=$?
+          set -e
+          cat "$ARTIFACT_DIR/solver/logs/driver.log"
+          exit "$status"
+
       - name: Seal artifact checksums
         if: always()
         run: |

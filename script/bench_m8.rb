@@ -19,7 +19,7 @@ module BenchM8
     attr_accessor :repo_root, :celerite, :ruby, :bundle_exe, :scratch, :out, :gemfile, :reference_lock
     attr_accessor :baseline_sha, :run_id, :run_attempt, :workflow_ref, :mode, :runs, :warmup, :jobs
     attr_accessor :cold_timeout, :hot_timeout, :noop_timeout, :poll_ms, :oracle_spec
-    attr_accessor :sides, :ruby_modes, :tiers, :self_test, :probe_only, :validate_only, :help
+    attr_accessor :sides, :ruby_modes, :tiers, :self_test, :probe_only, :solver_probe_only, :validate_only, :help
     attr_reader :requested
 
     def initialize
@@ -46,6 +46,7 @@ module BenchM8
       @tiers = []
       @self_test = false
       @probe_only = false
+      @solver_probe_only = false
       @validate_only = false
       @help = false
       @requested = []
@@ -70,12 +71,13 @@ module BenchM8
           return options
         end
         name, inline = argument.split("=", 2)
-        if %w[--self-test --probe-only --validate-only].include?(name)
+        if %w[--self-test --probe-only --solver-probe-only --validate-only].include?(name)
           raise Error, "#{name} does not take a value" unless inline.nil?
 
           case name
           when "--self-test" then options.self_test = true
           when "--probe-only" then options.probe_only = true
+          when "--solver-probe-only" then options.solver_probe_only = true
           when "--validate-only" then options.validate_only = true
           end
           index += 1
@@ -138,18 +140,24 @@ module BenchM8
       options.tiers = options.mode == "smoke" ? %w[hot noop] : %w[cold hot noop] if options.tiers.empty?
       options.ruby_modes = %w[off on] if options.ruby_modes.empty?
       options.runs ||= options.mode == "smoke" ? 1 : 5
-      if options.mode == "smoke"
-        raise Error, "smoke mode requires --runs 1" unless options.runs == 1
-        raise Error, "smoke mode requires --tiers hot,noop" unless options.tiers == %w[hot noop]
+      unless options.solver_probe_only
+        if options.mode == "smoke"
+          raise Error, "smoke mode requires --runs 1" unless options.runs == 1
+          raise Error, "smoke mode requires --tiers hot,noop" unless options.tiers == %w[hot noop]
+        end
+        if options.mode == "full"
+          raise Error, "full mode requires --runs 5" unless options.runs == 5
+          raise Error, "full mode requires --warmup 1" unless options.warmup == 1
+          raise Error, "full mode requires --tiers cold,hot,noop" unless options.tiers == %w[cold hot noop]
+        end
+        raise Error, "final matrix requires --side celerite,bundle" unless options.sides == %w[celerite bundle]
+        raise Error, "final matrix requires --ruby-mode off --ruby-mode on" unless options.ruby_modes == %w[off on]
+        raise Error, "--warmup must be at least 1 for the final matrix" if options.warmup < 1
       end
-      if options.mode == "full"
-        raise Error, "full mode requires --runs 5" unless options.runs == 5
-        raise Error, "full mode requires --warmup 1" unless options.warmup == 1
-        raise Error, "full mode requires --tiers cold,hot,noop" unless options.tiers == %w[cold hot noop]
+      if options.solver_probe_only && (options.probe_only || options.self_test || options.validate_only)
+        raise Error, "--solver-probe-only cannot be combined with another operation-only option"
       end
-      raise Error, "final matrix requires --side celerite,bundle" unless options.sides == %w[celerite bundle]
-      raise Error, "final matrix requires --ruby-mode off --ruby-mode on" unless options.ruby_modes == %w[off on]
-      raise Error, "--warmup must be at least 1 for the final matrix" if options.warmup < 1
+      raise Error, "solver probe requires --ruby-mode off --ruby-mode on" if options.solver_probe_only && options.ruby_modes != %w[off on]
       raise Error, "--baseline-sha must be a full 40-character commit" if options.baseline_sha && !options.baseline_sha.match?(/\A[0-9a-f]{40}\z/)
       options
     end
@@ -209,6 +217,7 @@ module BenchM8
 
         Operations:
           --probe-only                Record YJIT compiled/requested/enabled
+          --solver-probe-only        Prove real Rails evaluate_batch + solve_batch
           --self-test                 Run Linux collector self-test only
           --validate-only             Validate existing artifact and summarize
           --help                      Show this help
@@ -229,6 +238,12 @@ module BenchM8
       rpc_resp_bytes yjit_compiled yjit_requested yjit_enabled collector_complete
       missing_metrics raw_dir
     ].freeze
+    SOLVER_TRACE_KEYS = %w[
+      error_category id op request_bytes request_sha256 response_bytes response_sha256 schema ok
+    ].freeze
+    SOLVER_OP = "solve_batch"
+    EVALUATE_OP = "evaluate_batch"
+    SOLVER_SCHEMA = "celerite.solve_batch/3"
 
     def initialize(options)
       @options = options
@@ -279,6 +294,11 @@ module BenchM8
 
       verify_toolchain!
       prepare_reference!
+      if @options.solver_probe_only
+        execute_solver_probe!
+        return true
+      end
+
       @manifest = base_manifest(status: "running")
       write_manifest
       execute_matrix!
@@ -451,6 +471,185 @@ module BenchM8
       }
       FileUtils.cp(gemfile, File.join(@out, "Gemfile"))
       FileUtils.cp(lock, File.join(@out, "Gemfile.lock"))
+    end
+
+    def execute_solver_probe!
+      @manifest = base_manifest(status: "solver-probe-running")
+      @manifest["solver_probe"] = { "sidecars" => [] }
+      write_manifest
+      @options.ruby_modes.each do |mode|
+        sidecar = execute_solver_probe_mode(mode)
+        @manifest.fetch("solver_probe")["sidecars"] << relative_to_out(sidecar).tr("\\", "/")
+      end
+      @manifest["status"] = "solver-probe-passed"
+      @manifest["finished_at_utc"] = Time.now.utc.iso8601
+      write_manifest
+    end
+
+    def execute_solver_probe_mode(mode)
+      raise Error, "unknown solver probe Ruby mode: #{mode}" unless %w[off on].include?(mode)
+
+      work = File.join(@scratch, "solver", mode)
+      FileUtils.rm_rf(work)
+      prepare_work(work)
+      project = File.join(work, "project")
+      FileUtils.rm_f(File.join(project, "Gemfile.lock"))
+
+      relative_raw = File.join("raw", "solver", mode, "lock")
+      raw = File.join(@out, relative_raw)
+      FileUtils.rm_rf(raw)
+      FileUtils.mkdir_p([raw, File.join(raw, "lock")])
+      trace_path = File.join(raw, "solver-trace.jsonl")
+      FileUtils.rm_f(trace_path)
+      command = command_for("celerite", "lock")
+      env = solver_probe_environment(work, mode, side: "celerite", trace_path: trace_path)
+      append_command("solver probe #{mode}", command)
+      metrics = LinuxCollector.new(poll_ms: @options.poll_ms).run(
+        command, env: env, chdir: project,
+        stdout_path: File.join(raw, "stdout.txt"), stderr_path: File.join(raw, "stderr.txt"),
+        timeout_s: @options.cold_timeout
+      )
+      File.binwrite(File.join(raw, "metrics.json"), JSON.pretty_generate(metrics) + "\n")
+      File.binwrite(File.join(raw, "exit.txt"),
+        "exit_status=#{metrics[:exit_status].inspect}\nsignal=#{metrics[:signal].inspect}\ntimed_out=#{metrics[:timed_out]}\n")
+      copy_lock(project, raw)
+      sidecar, errors = solver_probe_report(
+        mode: mode, metrics: metrics, trace_path: trace_path,
+        lock_sha256: lock_sha(File.join(raw, "lock", "Gemfile.lock"))
+      )
+      sidecar_path = File.join(@out, mode, "solver-sidecar.json")
+      FileUtils.mkdir_p(File.dirname(sidecar_path))
+      File.binwrite(sidecar_path, JSON.pretty_generate(sidecar) + "\n")
+      raise Error, "solver probe #{mode} failed closed: #{errors.join('; ')}" unless errors.empty?
+
+      sidecar_path
+    end
+
+    def solver_probe_environment(work, mode, side:, trace_path:)
+      env = sample_environment(work, mode)
+      case side
+      when "bundle"
+        env
+      when "celerite"
+        real_server = ENV["CELERITE_BRIDGE_SERVER"]
+        real_server = File.join(@options.repo_root, "assets", "bridge", "server.rb") if real_server.nil? || real_server.empty?
+        env["CELERITE_BRIDGE_SERVER"] = File.join(@options.repo_root, "script", "bench_m8_bridge_probe.rb")
+        env["M8_BRIDGE_PROBE_REAL_SERVER"] = real_server
+        env["M8_SOLVER_TRACE"] = trace_path
+        env
+      else
+        raise Error, "unknown solver probe side: #{side}"
+      end
+    end
+
+    def solver_probe_report(mode:, metrics:, trace_path:, lock_sha256:)
+      trace_present = File.file?(trace_path)
+      trace, trace_errors = if trace_present
+                              summarize_solver_trace(trace_path)
+                            else
+                              [empty_solver_trace_summary, ["solver trace missing"]]
+                            end
+      errors = []
+      errors << "lock timed out" if metrics[:timed_out]
+      errors << "lock exited nonzero" unless metrics[:exit_status] == 0
+      errors << "lock file missing" if lock_sha256.nil?
+      errors.concat(trace_errors)
+      errors << "no successful solve_batch" unless trace.fetch("solve_count").positive?
+      errors << "no successful evaluate_batch" unless trace.fetch("eval_count").positive?
+      unless trace.fetch("failed_categories").empty?
+        errors << "failed bridge ops: #{trace.fetch('failed_categories').keys.sort.join(',')}"
+      end
+      sidecar = {
+        "mode" => mode,
+        "exit" => metrics[:exit_status],
+        "signal" => metrics[:signal],
+        "timed_out" => metrics[:timed_out],
+        "trace_present" => trace_present,
+        "op_counts" => trace.fetch("op_counts"),
+        "solve_count" => trace.fetch("solve_count"),
+        "eval_count" => trace.fetch("eval_count"),
+        "request_bytes" => trace.fetch("request_bytes"),
+        "response_bytes" => trace.fetch("response_bytes"),
+        "failed_categories" => trace.fetch("failed_categories"),
+        "lock_sha256" => lock_sha256,
+        "errors" => errors
+      }
+      [sidecar, errors]
+    end
+
+    def empty_solver_trace_summary
+      {
+        "op_counts" => {}, "solve_count" => 0, "eval_count" => 0,
+        "request_bytes" => 0, "response_bytes" => 0, "failed_categories" => {}
+      }
+    end
+
+    def summarize_solver_trace(path)
+      summary = empty_solver_trace_summary
+      text = File.binread(path)
+      text.force_encoding(Encoding::UTF_8)
+      return [summary, ["solver trace is not valid UTF-8"]] unless text.valid_encoding?
+
+      errors = []
+      lines = text.lines
+      errors << "solver trace is empty" if lines.empty?
+      lines.each_with_index do |line, index|
+        row = begin
+          JSON.parse(line)
+        rescue JSON::ParserError, EncodingError, ArgumentError
+          nil
+        end
+        unless valid_solver_trace_row?(row)
+          errors << "solver trace line #{index + 1} has invalid metadata"
+          next
+        end
+
+        op = row.fetch("op")
+        summary["op_counts"][op] = summary["op_counts"].fetch(op, 0) + 1
+        summary["request_bytes"] += row.fetch("request_bytes")
+        summary["response_bytes"] += row.fetch("response_bytes")
+        if row["ok"]
+          summary["solve_count"] += 1 if op == SOLVER_OP && row["schema"] == SOLVER_SCHEMA
+          summary["eval_count"] += 1 if op == EVALUATE_OP
+        else
+          category = row.fetch("error_category")
+          summary["failed_categories"][category] = summary["failed_categories"].fetch(category, 0) + 1
+        end
+      end
+      summary["op_counts"] = summary["op_counts"].sort.to_h
+      summary["failed_categories"] = summary["failed_categories"].sort.to_h
+      [summary, errors]
+    rescue SystemCallError
+      [summary, ["solver trace unreadable"]]
+    end
+
+    def valid_solver_trace_row?(row)
+      return false unless row.is_a?(Hash) && row.keys.sort == SOLVER_TRACE_KEYS.sort
+      return false unless row["id"].is_a?(Integer) && row["id"].between?(-2_147_483_648, 2_147_483_647)
+      return false unless solver_safe_token?(row["op"])
+      return false unless nonnegative_integer?(row["request_bytes"]) && nonnegative_integer?(row["response_bytes"])
+      return false unless row["request_sha256"].is_a?(String) && row["request_sha256"].match?(/\A[0-9a-f]{64}\z/)
+      return false unless row["response_sha256"].is_a?(String) && row["response_sha256"].match?(/\A[0-9a-f]{64}\z/)
+      return false unless row["ok"] == true || row["ok"] == false
+      return false unless row["schema"].nil? || solver_safe_schema?(row["schema"])
+      return false unless row["error_category"].nil? || solver_safe_token?(row["error_category"])
+      return false if row["ok"] && !row["error_category"].nil?
+      return false if !row["ok"] && row["error_category"].nil?
+      return false if row["ok"] && row["op"] == SOLVER_OP && row["schema"] != SOLVER_SCHEMA
+
+      true
+    end
+
+    def solver_safe_token?(value)
+      value.is_a?(String) && value.valid_encoding? && value.match?(/\A[A-Za-z][A-Za-z0-9_.:-]{0,79}\z/)
+    end
+
+    def solver_safe_schema?(value)
+      value.is_a?(String) && value.valid_encoding? && value.match?(/\Acelerite\.[A-Za-z0-9_.:\/-]{0,79}\z/)
+    end
+
+    def nonnegative_integer?(value)
+      value.is_a?(Integer) && value >= 0
     end
 
     def reference_environment(dir)
@@ -715,6 +914,7 @@ module BenchM8
       arguments = case tier
       when "cold", "noop", "install" then ["install"]
       when "hot" then ["check"]
+      when "lock" then ["lock"]
       else raise Error, "unknown tier: #{tier}"
       end
       if side == "bundle"
