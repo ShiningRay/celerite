@@ -1468,6 +1468,7 @@ module Celerite
       # does `Path#validate!` (settings.rb:287-297) raise; the reference
       # therefore prints both notices before the conflict report.
       doctor_settings_notices(stdout, stderr, definition)
+      InstallPaths.validate!(definition.config)
       # `doctor` resolves like `check` (cli/doctor.rb): it may fetch the index,
       # unlike the local-only read commands.
       lockfile = materialize_lockfile(definition, stdout)
