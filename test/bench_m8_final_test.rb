@@ -316,19 +316,65 @@ check("RPC parsing fails closed for missing, malformed and duplicate counters") 
   assert(driver.send(:tsv_value, row, "rpc_procs") == "", "nil RPC was fabricated as zero")
 end
 
-check("gemspec normalization excludes only the configured oracle spec") do
+check("gemspec manifest keys and TSV cover populated and empty specification trees") do
+  options = BenchM8::Options.parse(["--baseline-sha", "a" * 40])
+  driver = BenchM8::Driver.new(options)
+  manifest_keys = %i[normalized_count normalized_sha256 raw_count raw_sha256 rows].sort
+  header = "relative_path\tbasename\tsha256\tbytes\tnormalized_excluded"
+
   Dir.mktmpdir("m8-gemspecs") do |directory|
     bundle = File.join(directory, "bundle")
     specifications = File.join(bundle, "ruby", "4.0.0", "specifications")
     FileUtils.mkdir_p(specifications)
-    %w[bundler-4.0.24.gemspec example-1.0.gemspec].each do |name|
-      File.write(File.join(specifications, name), name)
+    contents = {
+      "example-1.0.gemspec" => "example payload\n",
+      "bundler-4.0.24.gemspec" => "oracle payload\n"
+    }
+    contents.each { |name, content| File.binwrite(File.join(specifications, name), content) }
+    expected_rows = contents.keys.sort.map do |name|
+      {
+        "relative_path" => "ruby/4.0.0/specifications/#{name}",
+        "basename" => name,
+        "sha256" => sha256(contents.fetch(name)),
+        "bytes" => contents.fetch(name).bytesize
+      }
     end
-    driver = BenchM8::Driver.new(BenchM8::Options.parse(["--baseline-sha", "a" * 40]))
+    normalized_rows = expected_rows.reject { |row| row["basename"] == options.oracle_spec }
+
     result = driver.send(:collect_gemspecs, bundle)
-    assert(result["raw_count"] == 2, "raw gemspec count mismatch: #{result.inspect}")
-    assert(result["normalized_count"] == 1, "normalization excluded the wrong entry")
-    assert(result["normalized_sha256"] != result["raw_sha256"], "normalized digest did not change")
+    assert(result.keys.sort == manifest_keys, "gemspec manifest keys are not symbol-readable: #{result.inspect}")
+    assert(result.fetch(:rows) == expected_rows, "gemspec rows changed ordering or content: #{result.inspect}")
+    assert(result.fetch(:raw_count) == 2, "raw gemspec count mismatch: #{result.inspect}")
+    assert(result.fetch(:raw_sha256) == manifest_digest(expected_rows), "raw gemspec digest mismatch")
+    assert(result.fetch(:normalized_count) == 1, "normalization excluded the wrong entry")
+    assert(result.fetch(:normalized_sha256) == manifest_digest(normalized_rows), "normalized gemspec digest mismatch")
+
+    tsv_path = File.join(directory, "gemspecs.tsv")
+    driver.send(:write_gemspecs, tsv_path, result)
+    expected_tsv = ([header] + expected_rows.map do |row|
+      excluded = row["basename"] == options.oracle_spec ? "true" : "false"
+      [row["relative_path"], row["basename"], row["sha256"], row["bytes"], excluded].join("\t")
+    end).join("\n") + "\n"
+    assert(File.binread(tsv_path) == expected_tsv, "gemspec TSV header, rows, or exclusion markers differ")
+    assert(File.readlines(tsv_path, chomp: true).length == 3, "gemspec TSV row count mismatch")
+  end
+
+  Dir.mktmpdir("m8-gemspecs-empty") do |directory|
+    bundle = File.join(directory, "bundle")
+    FileUtils.mkdir_p(File.join(bundle, "ruby", "4.0.0", "specifications"))
+    result = driver.send(:collect_gemspecs, bundle)
+    empty_digest = sha256("")
+    assert(result.keys.sort == manifest_keys, "empty gemspec manifest keys are not symbol-readable: #{result.inspect}")
+    assert(result.fetch(:rows) == [], "empty specifications tree produced gemspec rows")
+    assert(result.fetch(:raw_count) == 0 && result.fetch(:normalized_count) == 0,
+      "empty specifications tree produced nonzero counts")
+    assert(result.fetch(:raw_sha256) == empty_digest && result.fetch(:normalized_sha256) == empty_digest,
+      "empty specifications tree produced the wrong digest")
+
+    tsv_path = File.join(directory, "gemspecs.tsv")
+    driver.send(:write_gemspecs, tsv_path, result)
+    assert(File.binread(tsv_path) == header + "\n", "empty gemspec TSV is not header-only")
+    assert(File.readlines(tsv_path, chomp: true) == [header], "empty gemspec TSV row count mismatch")
   end
 end
 
