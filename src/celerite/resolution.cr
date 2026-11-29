@@ -388,6 +388,20 @@ module Celerite
       @resolved = false
     end
 
+    # Reference `Bundler::Definition#current_platform_locked?`
+    # (vendor/reference/v4.0.24/definition.rb:844-847): the local platform is
+    # matched against each locked bundle platform, with the generic `ruby`
+    # platform accepted only where Bundler collapses the host to it.
+    def self.current_platform_locked?(local : Gem::Platform, platforms : Enumerable(String)) : Bool
+      local_string = local.to_s
+      generic_local_is_ruby = !(local_string =~ /mingw|mswin|java/)
+      platforms.any? do |entry|
+        entry == local_string ||
+          (entry == "ruby" && generic_local_is_ruby) ||
+          local.match?(Gem::Platform.new(entry))
+      end
+    end
+
     private def initialize(@definition : Definition, @unlock : Bool | Array(String),
                            @bridge : Bridge::Client,
                            @evaluation : Bridge::GemfileEvaluation,
@@ -3262,15 +3276,15 @@ module Celerite
     # reference serializes the already-locked definition without resolving.
     # Materialize the locked specs directly so the rewrite keeps the locked
     # resolution while still refreshing PLATFORMS/CHECKSUMS/BUNDLED WITH.
-    def lockfile_rewrite_text : String
+    def lockfile_rewrite_text(local_platform : Gem::Platform = Gem::Platform.local) : String
       if !@resolved && @definition.lockfile_exists?
         @resolved_specs = materialize_locked
         @resolved = true
       end
-      generated_lockfile.to_lock
+      generated_lockfile(local_platform).to_lock
     end
 
-    def generated_lockfile : Lockfile::Data
+    def generated_lockfile(local_platform : Gem::Platform = Gem::Platform.local) : Lockfile::Data
       resolve! unless @resolved
 
       sections = [] of Lockfile::Section
@@ -3354,7 +3368,7 @@ module Celerite
       # `BUNDLE_FORCE_RUBY_PLATFORM` records the generic platform instead of the
       # local one (measured: `PLATFORMS\n  ruby`, and a pre-existing native row
       # is kept next to it).
-      platforms << Gem::Platform.local.to_s unless force_ruby_platform? || platforms.includes?(Gem::Platform.local.to_s)
+      platforms << local_platform.to_s unless force_ruby_platform? || Resolution.current_platform_locked?(local_platform, platforms)
       platforms << "ruby" if force_ruby_platform?
       # Reference `should_add_extra_platforms?`: a fresh resolution on a host
       # whose generic local platform is `ruby` records the ruby platform too
