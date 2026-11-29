@@ -61,6 +61,28 @@ def manifest_digest(rows)
   sha256(text)
 end
 
+FakeProbeStatus = Struct.new(:exitstatus) do
+  def success?
+    exitstatus.zero?
+  end
+end
+
+def with_probe_capture3(results, calls = [])
+  original_capture3 = Open3.method(:capture3)
+  Open3.define_singleton_method(:capture3) do |env, *command, **_kwargs|
+    calls << [env, command]
+    key = if env.key?("LC_ALL")
+      env["RUBY_YJIT_ENABLE"] == "1" ? "on" : "off"
+    else
+      "compiled"
+    end
+    results.fetch(key)
+  end
+  yield
+ensure
+  Open3.define_singleton_method(:capture3, original_capture3)
+end
+
 class FakeTreeSampler < BenchM8::LinuxCollector::TreeSampler
   attr_accessor :io_fixture, :children_fixture
 
@@ -288,6 +310,133 @@ check("seed preparation installs with cold timeout and checks with hot timeout")
   ]
   assert(work == expected_work, "seed work path changed: #{work.inspect}")
   assert(calls == expected_calls, "seed calls mismatch:\n#{calls.inspect}")
+end
+
+check("YJIT probe state flows correctly into logs, manifest and sample metrics") do
+  Dir.mktmpdir("m8-yjit-state") do |directory|
+    options = BenchM8::Options.parse([
+      "--baseline-sha", "a" * 40,
+      "--scratch", File.join(directory, "scratch"), "--out", File.join(directory, "out")
+    ])
+    driver = BenchM8::Driver.new(options)
+    probe_calls = []
+    probe_results = {
+      "compiled" => ["compiled\n", "", FakeProbeStatus.new(0)],
+      "off" => ["disabled\n", "", FakeProbeStatus.new(0)],
+      "on" => ["enabled\n", "", FakeProbeStatus.new(0)]
+    }
+    with_probe_capture3(probe_results, probe_calls) { driver.send(:probe_yjit!) }
+
+    probes = driver.instance_variable_get(:@probes)
+    assert(probes.keys == %w[off on], "YJIT probe modes mismatch: #{probes.keys.inspect}")
+    assert(probes.fetch("off").values_at("probe_succeeded", "enabled") == [true, false],
+      "successful off probe did not retain actual disabled state")
+    assert(probes.fetch("on").values_at("probe_succeeded", "enabled") == [true, true],
+      "successful on probe did not retain actual enabled state")
+    assert(probe_calls.length == 3, "compiled/off/on probes were not all executed")
+    assert(probe_calls[1][0]["RUBY_YJIT_ENABLE"] == "0" && probe_calls[2][0]["RUBY_YJIT_ENABLE"] == "1",
+      "probe environment does not match requested modes")
+    assert(probe_calls[1][1].last.include?("RubyVM::YJIT.enabled? == false"),
+      "off probe no longer verifies actual disabled state")
+    assert(probe_calls[2][1].last.include?("RubyVM::YJIT.enabled?"),
+      "on probe no longer verifies actual enabled state")
+
+    FileUtils.mkdir_p(File.join(options.out, "logs"))
+    driver.send(:write_probe_log)
+    probe_log = JSON.parse(File.read(File.join(options.out, "logs", "yjit-probe.txt")))
+    assert(probe_log.fetch("off").values_at("probe_succeeded", "enabled") == [true, false],
+      "probe log lost off success/disabled distinction")
+    assert(probe_log.fetch("on").values_at("probe_succeeded", "enabled") == [true, true],
+      "probe log lost on success/enabled distinction")
+
+    driver.define_singleton_method(:ruby_manifest) { { "version" => "4.0.6" } }
+    driver.define_singleton_method(:crystal_manifest) { { "version_output" => "Crystal 1.22.1" } }
+    driver.define_singleton_method(:platform_manifest) { { "os" => "fixture" } }
+    driver.define_singleton_method(:relative_to) { |path, _root| File.basename(path) }
+    driver.instance_variable_set(:@manifest, driver.send(:base_manifest, status: "probe-passed"))
+    driver.send(:write_manifest)
+    manifest = JSON.parse(File.read(File.join(options.out, "manifest.json")))
+    assert(manifest.fetch("yjit_probes").fetch("off").values_at("probe_succeeded", "enabled") == [true, false],
+      "manifest lost off success/disabled distinction")
+    assert(manifest.fetch("yjit_probes").fetch("on").values_at("probe_succeeded", "enabled") == [true, true],
+      "manifest lost on success/enabled distinction")
+
+    work = File.join(options.scratch, "work")
+    project = File.join(work, "project")
+    FileUtils.mkdir_p([project, File.join(work, "bundle"), File.join(work, "home"),
+      File.join(work, "app-config"), File.join(work, "tmp")])
+    File.binwrite(File.join(project, "Gemfile"), "source 'https://rubygems.org'\n")
+    File.binwrite(File.join(project, "Gemfile.lock"), "GEM\n  specs:\n")
+    File.binwrite(File.join(options.out, "commands.txt"), "")
+    metrics = {
+      exit_status: 0, signal: nil, timed_out: false, wall_s: 1.0,
+      root_cpu_user_s: 0.1, root_cpu_system_s: 0.2,
+      tree_cpu_user_s: 0.3, tree_cpu_system_s: 0.4,
+      root_rss_peak_kb: 100, tree_rss_peak_kb: 200,
+      root_io: fixture_io, tree_io: fixture_io(2),
+      collector_complete: true, missing_metrics: []
+    }
+    fake_collector = Object.new
+    fake_collector.define_singleton_method(:run) do |_command, **kwargs|
+      File.binwrite(kwargs.fetch(:stdout_path), "bundle output\n")
+      File.binwrite(kwargs.fetch(:stderr_path), "")
+      metrics
+    end
+    original_new = BenchM8::LinuxCollector.method(:new)
+    BenchM8::LinuxCollector.define_singleton_method(:new) { |*_args, **_kwargs| fake_collector }
+    begin
+      driver.send(:execute_sample, side: "bundle", mode: "off", tier: "hot", round: 1, kind: "measured", work: work)
+      driver.send(:execute_sample, side: "bundle", mode: "on", tier: "hot", round: 1, kind: "measured", work: work)
+    ensure
+      BenchM8::LinuxCollector.define_singleton_method(:new, original_new)
+    end
+
+    rows = driver.instance_variable_get(:@samples)
+    assert(rows.map { |row| row["yjit_enabled"] } == [false, true],
+      "sample metrics conflated probe success with actual enabled state")
+    rows.each do |row|
+      expected_enabled = row["ruby_mode"] == "on"
+      assert(row["yjit_requested"] == row["ruby_mode"] && row["yjit_compiled"] == true,
+        "sample metrics lost requested/compiled YJIT state")
+      persisted = JSON.parse(File.read(File.join(options.out, row["raw_dir"], "metrics.json")))
+      assert(persisted.values_at("yjit_requested", "yjit_compiled", "yjit_enabled") ==
+        [row["ruby_mode"], true, expected_enabled], "persisted metrics lost actual YJIT state")
+    end
+  end
+end
+
+check("YJIT mode probes fail closed on errors and contradictory output") do
+  cases = [
+    ["off", 7, 0, "disabled\n", "off probe failed"],
+    ["on", 7, 0, "enabled\n", "on probe failed"],
+    ["off", 0, 0, "enabled\n", ""],
+    ["on", 0, 0, "disabled\n", ""],
+    ["off", 0, 2, "disabled\n", ""]
+  ]
+  cases.each do |mode, mode_exit, compiled_exit, stdout, stderr|
+    options = BenchM8::Options.new
+    options.ruby_modes = [mode]
+    driver = BenchM8::Driver.new(options)
+    results = {
+      "compiled" => ["compiled\n", "", FakeProbeStatus.new(compiled_exit)],
+      mode => [stdout, stderr, FakeProbeStatus.new(mode_exit)]
+    }
+    error = nil
+    with_probe_capture3(results) do
+      begin
+        driver.send(:probe_yjit!)
+      rescue BenchM8::Error => caught
+        error = caught
+      end
+    end
+    assert(error && error.message.include?("YJIT #{mode} probe failed closed"),
+      "failed #{mode} probe did not fail closed: #{error.inspect}")
+    probe = driver.instance_variable_get(:@probes).fetch(mode)
+    assert(probe["probe_succeeded"] == false && probe["enabled"] == false,
+      "failed #{mode} probe fabricated success or enabled state: #{probe.inspect}")
+    assert(probe["compiled"] == compiled_exit.zero? && probe["exit_status"] == mode_exit,
+      "failed #{mode} probe lost diagnostic status: #{probe.inspect}")
+  end
 end
 
 check("options enforce mode-specific matrix and required values") do
