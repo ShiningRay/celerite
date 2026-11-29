@@ -1356,6 +1356,10 @@ module Celerite
       return false_nil unless candidates
       return false_nil unless apply_locked_checksums(candidates, locked_rows)
       parsed_candidates = SolveBatch::Digest.candidates_by_source(JSON::Any.new(candidates.transform_values { |rows| JSON::Any.new(rows) }), source_ids)
+      # A missing same-source candidate is Bundler's GemNotFound case, not a
+      # joint solve conflict. Let the legacy resolver produce that failure; when
+      # candidates exist, keep genuine semantic failures on the batch path.
+      return false_nil unless solve_batch_requirements_have_candidates?(requirements, parsed_candidates)
       candidate_count = parsed_candidates.values.sum(&.size)
       return false_nil if candidate_count > SolveBatch::MAX_CANDIDATES
       name_count = parsed_candidates.values.flat_map(&.map(&.["name"].as_s)).uniq.size
@@ -1417,6 +1421,20 @@ module Celerite
 
     private def false_nil : Nil?
       nil
+    end
+
+    private def solve_batch_requirements_have_candidates?(requirements : Array(JSON::Any), candidates_by_source : Hash(String, Array(JSON::Any))) : Bool
+      requirements.all? do |requirement|
+        source_id = requirement["source_id"].as_s? || "default"
+        candidates = candidates_by_source[source_id]?
+        next false unless candidates
+
+        requested = Gem::Requirement.new(requirement["requirements"].as_a.map(&.as_s))
+        candidates.any? do |candidate|
+          candidate["name"].as_s == requirement["name"].as_s &&
+            requested.satisfied_by?(Gem::Version.new(candidate["version"].as_s))
+        end
+      end
     end
 
     private def solve_batch_sources : Array(JSON::Any)?
