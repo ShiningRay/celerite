@@ -241,3 +241,13 @@
 - 边界：新 spec 覆盖 current/latest checksum 不同、DEFAULT_SOURCE_DATE_EPOCH 空日期与 2.7.2 五列输出；未运行全量 spec、Rails、全量 differential 或 CI。任务给定的 `.upstream-specs/v4.0.24` 快照在本工作树缺件，参考行号由本机已安装 Bundler 4.0.24/2.7.2 源码核对；未改 resolution/benchmark/roadmap/compat-report，未 push。
 - 生效：task-322
 - 取代：无
+
+## C-M7-8-025 solve_batch 在同源候选缺失时回落旧 resolver，保留 no-matching-version 的 exit 7
+
+- 状态：已实现
+- 参考行为（4.0.24）：`vendor/reference/v4.0.24/resolver/resolver.rb:334-375` 在候选集合为空时构造 `Could not find gem ...` 并最终 `raise GemNotFound`；CLI 将该错误映射为 exit 7。候选存在但联合约束冲突仍属求解失败，不得一律降级成未找到。
+- 我方行为：`src/celerite/resolution.cr:1344-1351,1412-1423` 在 `parsed_candidates` 后、RPC 前逐个检查 top-level requirement；只使用与 requirement `source_id` 相同的候选桶（无显式 source 时为 `default`），且候选版本必须满足完整 `Gem::Requirement`。任一直接依赖无满足候选时 `build_solve_batch_request` 返回 nil，由旧 resolver 生成真实 `GemNotFoundError`/exit 7；候选存在时仍发送 batch，保留 `requirements_conflict` 等语义失败。
+- 判据：2026-11-29 在 `C:\Temp\celerite-t328` 补齐 MSYS2 PATH 后执行：`crystal tool format --check src spec` EXIT=0；`crystal build --no-codegen src/cli.cr` EXIT=0；`crystal build src/cli.cr -o .tmp-lead328/celerite.exe` EXIT=0；`crystal spec spec/m8_resolution_solve_batch_spec.cr --no-color` = **25 examples, 0 failures, 0 errors, 0 pending（1:24）**；`ruby test/solve_batch_harness_test.rb` = **35 checks, 0 failures**；`ruby script/compat-claims-index` 写入 302 claims，随后 `--check` = **302 claims, index up to date**；`git diff --check` EXIT=0。首轮目标 spec 暴露既有 mock 未响应 `bundler_cache_file`，已在该 focused spec 的 mock 中补真实初始化 op 后复跑全绿，未改产品凑绿。
+- 边界：只预检 top-level 版本 requirement 与 source identity，不提前判定平台、Ruby 或联合冲突；不改 bridge/server/schema、progress、benchmark/roadmap/compat-report，不运行完整 spec、Rails、全量 differential 或 CI，不勾选 L161/L165/L166。
+- 生效：task-323
+- 取代：无
