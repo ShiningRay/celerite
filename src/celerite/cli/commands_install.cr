@@ -640,13 +640,17 @@ module Celerite
         # Reference `setup_domain!` re-resolves whenever a gem still needs
         # installing, and only then can a locked spec's Ruby/RubyGems
         # requirement matter (`definition.rb:190-203`, `installer.rb:79-82`).
-        # Silent idempotent reruns keep the offline path and print nothing.
-        verify_locked_compat = reuse && definition.lockfile_exists? &&
-                               definition.lockfile!.sources.any? do |source|
-                                 source.type == "GEM" && source.specs.any? do |locked|
-                                   !installer.installed?(locked.name, locked.version, locked.platform)
-                                 end
-                               end
+        # Only the requested closure's best local variant can need installation;
+        # foreign rows in a multi-platform lock must not turn an idempotent
+        # rerun into a remote compatibility probe.
+        requested_groups = requested_group_names(definition, resolution)
+        locked_install_candidates = locked_install_candidates(definition, resolution, requested_groups)
+        force_reinstall = rest.any? { |a| a == "--force" || a == "--redownload" }
+        local_install_needed = force_reinstall || locked_install_candidates.any? do |locked|
+          !installer.installed?(locked.name, locked.version, locked.platform)
+        end
+        verify_locked_compat = reuse && local_install_needed
+        locked_reuse_noop = reuse && !local_install_needed && checksum_refresh != true && definition.config["frozen"] != true
         # `Installer.install` fires `gem_before_install_all` before it resolves
         # and installs (`installer.rb:12-20`); the hook receives
         # `definition.dependencies`.
@@ -672,21 +676,19 @@ module Celerite
             Commands.debug_local_server(stdout, resolution.primary_remote)
           end
         end
-        resolution.autoheal_locked_edges = true
+        resolution.autoheal_locked_edges = local_install_needed || definition.config["frozen"] == true
         specs = resolution.resolve!(reuse, verify_locked_compat: verify_locked_compat)
         installer.ensure_specs_are_compatible!(specs)
 
         previous_versions = definition.lockfile_exists? ? definition.lockfile!.specs.to_h { |s| {s.name, s.version} } : {} of String => String
         # --force reinstalls already-installed gems (no "Fetching" lines for
         # already-installed specs; the reference still installs them).
-        force_reinstall = rest.any? { |a| a == "--force" || a == "--redownload" }
         force_install = [] of Resolution::ResolvedSpec
         # `installer.rb:208` installs `definition.specs`, and `Definition` keeps
         # only dependencies with a group outside `without`
         # (`dependency.rb` `should_include?`), so an excluded group's specs sit
         # in the lockfile but are never installed. The lock stays complete.
         without_groups = without_group_names(definition)
-        requested_groups = requested_group_names(definition, resolution)
         installable = installable_specs(resolution, specs, requested_groups, closure_from_all_dependencies: true)
         pending = installable.sort_by(&.full_name).select(&.source_type.==("GEM"))
         if force_reinstall
@@ -1141,7 +1143,7 @@ module Celerite
           print_fund_summary(definition, resolution.evaluation, resolution.generated_lockfile, bridge, stdout)
         end
 
-        unless rest.includes?("--no-lock") || config.frozen?
+        unless rest.includes?("--no-lock") || config.frozen? || locked_reuse_noop
           text = resolution.generated_lockfile.to_lock
           existing = File.file?(definition.lockfile_path) ? File.read(definition.lockfile_path) : nil
           # Reference parity: install leaves the lockfile untouched when the
@@ -1485,6 +1487,42 @@ module Celerite
       when Array  then value.map(&.to_s)
       when String then value.split(":").reject(&.empty?)
       else             [] of String
+      end
+    end
+
+    # The locked counterpart of `installable_specs`: choose the best local
+    # variant first, then keep only GEM rows reached by the requested dependency
+    # closure. This mirrors `materialize_locked` without turning foreign lock
+    # variants into installation work.
+    private def self.locked_install_candidates(definition : Definition,
+                                               resolution : Resolution,
+                                               requested_groups : Array(String)?) : Array(Lockfile::Spec)
+      return [] of Lockfile::Spec unless definition.lockfile_exists?
+
+      lockfile = definition.lockfile!
+      local = Gem::Platform.local
+      gem_specs = lockfile.specs.select do |locked|
+        lockfile.source_for(locked).try(&.type) == "GEM"
+      end
+      selected = best_match_locked_specs(gem_specs, local).select do |locked|
+        locked.platform_ruby? || begin
+          Gem::Platform.new(locked.platform.not_nil!).match?(local)
+        rescue
+          false
+        end
+      end
+      included = if requested_groups.nil?
+                   resolution.evaluation.dependencies
+                 elsif requested_groups.empty?
+                   [] of Bridge::EvaluatedDependency
+                 else
+                   resolution.evaluation.dependencies.select do |dep|
+                     groups = dep.groups.empty? ? ["default"] : dep.groups
+                     groups.any? { |group| requested_groups.includes?(group) }
+                   end
+                 end
+      Commands.filter_locked_specs_by_dependency_closure(included.map(&.name), selected).select do |locked|
+        lockfile.source_for(locked).try(&.type) == "GEM"
       end
     end
 

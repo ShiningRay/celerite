@@ -4162,14 +4162,21 @@ module Celerite
       lockfile.sources.first?.try(&.remote)
     end
 
-    # Reference `current_platform_missing`: the lockfile names neither `ruby`
-    # (the generic platform for non-Windows hosts) nor the exact local
-    # platform, so the definition re-resolves and the resolver announces it.
+    # Reference `current_platform_missing`: use RubyGems platform matching,
+    # not string equality. In particular a GNU-specific Linux lock covers a
+    # generic `x86_64-linux` host, while a foreign musl variant does not.
     def self.platform_missing?(definition : Definition) : Bool
       return false unless definition.lockfile_exists?
       lockfile = definition.lockfile!
-      local = Gem::Platform.local.to_s
-      !lockfile.platforms.any? { |p| p == "ruby" || p == local }
+      local = Gem::Platform.local
+      !lockfile.platforms.any? do |entry|
+        entry == "ruby" || entry == local.to_s ||
+          begin
+            Gem::Platform.new(entry).match?(local)
+          rescue
+            false
+          end
+      end
     end
   end
 end

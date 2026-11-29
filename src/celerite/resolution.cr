@@ -1948,6 +1948,14 @@ module Celerite
         incompatible = verify_locked_compat ? incompatible_locked_spec_names : [] of String
         if incompatible.empty?
           @resolved_specs = @plan_loaded ? @resolved_specs : materialize_locked
+          # `definition.rb:190-203` opens the remote domain only for checksum
+          # refresh, frozen validation, or an actual install need. A plain locked
+          # reuse with no local work must not pay for a second silent stale probe;
+          # local missing-row healing remains available without remote access.
+          unless verify_locked_compat || @definition.config["frozen"] == true || @autoheal_locked_edges
+            heal_missing_locked_spec_rows
+            return @resolved_specs
+          end
           # `lazy_specification.rb:259-270` compares the lockfile's recorded
           # dependencies with the spec materialized from the index during a strict
           # (install) materialization; a mismatch means the lock is missing a
