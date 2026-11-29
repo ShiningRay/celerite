@@ -211,3 +211,13 @@
 - 边界：两条的「产品候选」定性撤销以 task-193 的 50 条逐条表为准；task-209 未重跑套件，`product:candidates` 计数未独立复核。`:1682` 的下游 CHECKSUMS digest 行为在离线 `file://` 形态下仍无 oracle（见 C-M7-8-017 边界）。
 - 生效：task-193
 - 取代：C-M7-8-017
+
+## C-M7-8-022 fresh-evaluation `install` 会重新发现 Bundler 4.x cache 并写入自摘要
+
+- 状态：已实现
+- 参考行为（4.0.24）：`vendor/reference/v4.0.24/lockfile_generator.rb:105-155` 的 `bundler_checksum` 在非 frozen、非 `.dev` 且未设 `SKIP_BUNDLER_CHECKSUM` 时，若 Bundler cache 文件存在便登记 `bundler (<version>) sha256=<digest>`；cache 缺失时才按 locked/bundled-with 变化回退或删除。
+- 我方行为：`src/celerite/resolution.cr:374-389` 的 fresh-evaluation 私有构造不再强制 `@bundler_cache_path = nil`，改为 `query_bundler_cache_path`；checksum refresh 的 `reuse=false` 路径因此仍能取得桥查询的 Bundler cache path，并由 `src/celerite/resolution.cr:3444-3463` 写入 Bundler 4.0.24 自摘要。`from_plan` 的显式 `bundler_cache_path` 构造保持不变。
+- 判据：`crystal tool format --check src spec`；`crystal build --no-codegen src/cli.cr`；`crystal build src/cli.cr -o bin/celerite.exe`；`crystal spec spec/m7_checksums_trigger_spec.cr spec/m8_eval_cache_store_spec.cr spec/m8_eval_single_entry_spec.cr --no-color`（22 examples, 0 failures）；`ruby script/compat-claims-index --check`；`git diff --check`。双 profile 定向差分 `install-after-lock-keeps-transitive`、`install-force-ruby-platform`、`install-keeps-lock-with-bundler-edge`、`install-noop-summary` 由首辅另行执行。
+- 边界：两条真实 CLI 回归分别覆盖 file:// 索引+预装 preset+空 Bundler CHECKSUMS 行，以及 lock→install 保留传递依赖；修前负例均只缺 Bundler 自摘要。format、no-codegen、binary build 与 targeted spec 已通过；双 profile 定向差分本阁臣未运行。本修复只针对 Bundler 4.x，不改变 Bundler 2.7.2 的 CHECKSUMS 删除逻辑，不硬编码 cache path 或 digest，不勾选路线图。
+- 生效：task-315
+- 取代：无
