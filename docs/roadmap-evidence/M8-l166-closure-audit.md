@@ -217,3 +217,48 @@ git diff --check
 - task-282 smoke 8 单元与 full 12 单元 validated summary。
 - cold/hot/noop × YJIT off/on 的锁/gemspec parity、CPU/RSS/RPC/IO 最终值。
 - macOS、第二 Ruby ABI 与真实并发/ACL 边界。
+
+## task-302：task-296-C 后 L166 独立只读复审（3588a24）
+
+**结论：L166 仍不可勾。** task-296-C 已补齐“非默认 installed spec 由生产路径消费磁盘索引”的代码缺口；本节取代上文“未验证项汇总”中前两项对当前 `3588a24` 的代码状态判断，但不改写历史记录。L166 的另一半——真实 Rails 规模 cold/hot/noop、Bundler + YJIT、wall/CPU/RSS/RPC/IO 的最终对照——仍只有未验证的判据和失败过程，没有 validated summary。当前也不把索引 helper 的零 spawn 外推为 `check`/`show`/`info` 整命令零 spawn。
+
+**复审边界**：只读核验 `3588a2416b79958f1991b6fced405db923c7e27b` 的源码、spec 与既有证据；未运行 Crystal、build/spec、harness、differential、Rails 或 CI。task-296-C 的 **83 examples, 0 failures, 0 errors, 0 pending（28.67s）** 是 `docs/compat-claims/M8-batch-bridge.md:180` 的既有记录，不是本轮复跑结果。
+
+### 1. InstalledIndex 生产消费与回退顺序
+
+- **roots + ENV 签名已实现。** `src/celerite/cli/commands_surface.cr:1890-1892` 的 `system_gem_environment_signature` 包含 `GEM_HOME`、`GEM_PATH`、`HOME`、`USERPROFILE`；`:1908-1918` 的 `installed_index(roots)` 将规范化去重后的 roots 与该 ENV 签名共同组成单进程缓存键。`src/celerite/installed_index.cr:86-117` 从每个 root 读 `specifications/*.gemspec` 与 `specifications/default/*.gemspec`，不可读/消失/ malformed 条目安全跳过。`spec/m8_installed_index_spec.cr:329-349` 实测 roots 变化与 `GEM_HOME` 变化会重建；其余三个 ENV 键只有源码证据，未逐键做缓存失效断言。
+- **普通 bundle 先查 bundle-only roots。** `src/celerite/resolution.cr:51-61` 的 `use_system_gems?`/`system_gems?` 在无显式 path/deployment、未传 `system_gem_dir` 时为 false；`src/celerite/cli/commands_surface.cr:1733-1742` 因而走 `installed_bundle_gem_index_roots`，后者在 `:1929-1940` 只返回 `<install_path>/ruby/<abi>`。索引命中或随后 bundle direct fallback 命中均发生在 `:1781-1792` 的 system roots 发现之前。显式 `path.system` 才走 `:1946-1957` 的 system-first 组合；custom path 不扩到 system。
+- **生产调用是精确 `find_full_name`，不是 `find(name)`。** `src/celerite/cli/commands_surface.cr:1924-1927` 对非默认 spec 调 `installed_index(roots).find_full_name(spec.full_name)`；default entry 返回 nil，留给 `:1805` 的 `default_gem(spec.name)` 最高版本/平台语义。`src/celerite/installed_index.cr:128-140` 的 `find_full_name` 精确匹配，`find(name)` 虽存在但当前生产源码未调用；这避免用偏好 plain Ruby 的 `find(name)` 重选多版本/多平台。`spec/m8_installed_index_spec.cr:250-283,351-377` 覆盖精确版本/平台、首 root 优先级，并在删除 bundle gemspec 后仍由 primed index 回答，直接证明生产消费而非仅单元缓存。
+- **miss 回退保持安全。** `src/celerite/cli/commands_surface.cr:1747-1792` 的顺序是 index → path.system direct system-first 或普通 bundle direct → 允许时的 system index/direct；`:1797-1828` 最后才走 default/bridge fallback。索引为空、不可读、解析失败或 cache miss 均不返回“已安装”。`spec/m8_installed_index_spec.cr:417-472` 覆盖陈旧 index miss 的 bundle direct fallback；`:489-500,516-532` 覆盖普通 missing 与空索引仍判 missing、lock 不变。system gem 索引命中有 `:474-487`，但该例不证明 system roots 发现零 spawn。
+
+### 2. 逐命令/场景 spawn 与 RPC 矩阵
+
+| 命令/场景 | 生产路径与已有证据 | 本轮判断 |
+| --- | --- | --- |
+| `check`，有锁、普通 bundle | `src/celerite/cli/commands.cr:1531-1538` 先 evaluation，`:1570` 再 `validate_runtime!`，`:1730` 才做 installed 判定 | 索引复用成立；整命令零 spawn **不成立**。既有 83/0 focused suite 未给出本例精确 procs/RPC 计数 |
+| `check`，default gem / missing | `spec/m8_installed_index_spec.cr:300-327,502-532` 覆盖 default helper 零进程/零 RPC、check satisfied 与 empty-index missing | 索引本身零新增 spawn 有实测；default 端到端例未断言 bridge stats，不能据此宣称所有 check 零 spawn |
+| `list`，plain、有锁、无组、四种输出 | `spec/m8_list_no_group_zero_spawn_spec.cr:77-96` 对 `list`、`--paths`、`--name-only`、`--format=json` 断言 `procs=0 rpc=0`，`:116` 断言 lock 不变 | **已有整命令零 spawn 证据**，范围仅 plain 环境 |
+| `list --only-group default` / 未知组 | 同 spec `:98-107`：default 组 `procs=1`；未知组 exit 15 与既有错误 | 组路径仍 spawn，行为有实测 |
+| 普通/default bundle path，index hit 或 stale-index direct hit | `spec/m8_installed_index_spec.cr:379-455` 在设置 bridge server 后直接调生产 `installed_gem_dir`，两例均 `procs=0 rpc=0` | **helper 窗口零 spawn 有实测**；不是整条 `list` 的统计 |
+| `show`/`info`，普通锁内 gem | `src/celerite/cli/commands.cr:2100-2115` 先 Definition/validate，`:2161` 才消费索引；`:2702-2722` 元数据仍可经 bridge RPC | 索引复用成立；整命令零 spawn **不成立**，精确矩阵仍缺 |
+| `show`/`info`，default gem fallback | `src/celerite/cli/commands.cr:1983-2023,2726-2752` 先 index.default_gem，miss 且桥可用才 bridge；spec `:534-566` 覆盖无桥输出 | default fallback 索引优先有源码与输出证据；未给精确 procs/RPC |
+| `show`/`info bundler` | `src/celerite/cli/commands.cr:2025-2045` 仍从 `bridge.installed_specs` 取 bundler，`:2331` 另有目录 fallback | 未复用 InstalledIndex；不能并入“普通 gem 索引命中零 spawn”结论 |
+| 无锁 / 组过滤 / system roots fallback | `commands.cr:1834-1844` 可物化 lock，`:1888-1896` 组过滤可起桥；`commands_surface.cr:1854-1888` system roots 首次发现调用 `ruby_environment` | 仍可能 spawn/RPC；当前没有覆盖全组合的精确计数表 |
+
+### 3. 已有证据与仍缺证据
+
+**已有**：非默认精确 full_name 的生产索引消费；roots + 四 ENV 键缓存签名；普通 bundle bundle-only 索引先行；index/direct miss 的安全回退；plain list 四种输出整命令零 spawn；default bundle helper 在桥可用时 index hit 与 stale-index direct hit 均零 spawn；task-296-C focused 83/0 的历史记录。
+
+**仍缺**：
+
+1. `check`/`show`/`info` 的整命令精确 procs/RPC 矩阵，至少覆盖 locked installed、missing、default gem、bundler、无锁、组过滤、system fallback；当前多为源码推导或 helper 级计数。
+2. `GEM_PATH`、`HOME`、`USERPROFILE` 各自变化的缓存失效断言；现有 spec 只逐项实测 roots 与 `GEM_HOME`。
+3. L166 性能半边的最终证据。`docs/compat-claims/M8-batch-bridge.md:399-407` 的 C-M8-1-034 仍为“未验证”；collector 修复和 self-test 不等于真实 matrix 通过。`docs/roadmap-evidence/M8-rails-bench.md:176-185` 的 task-255 明示为过程数据，I/O TSV 被覆盖、YJIT 本机不可用、最终安静矩阵未完成，不能用于勾选。
+4. 当前 HEAD 的 Ubuntu 真实 smoke/full、raw artifacts/checksums/validated summary，以及 macOS、第二 Ruby ABI、真实并发/ACL。本轮均未验证。
+
+### 4. 最小剩余切片与勾选建议
+
+1. **Benchmark closure（阻断项）**：在一个不可变当前 HEAD 上执行既有 `ruby script/bench-m8` smoke → full 门；固定 Ubuntu 24.04、Crystal 1.22.1、Ruby 4.0.6、Bundler 4.0.24，baseline SHA 精确等于 HEAD。按既定 warmup=1、full n=5 收齐 cold/hot/noop 与 YJIT off/on 样本，校验 stdout/stderr/exit、lock/gemspec parity、collector completeness，并给出 wall/CPU/RSS/RPC/IO、raw 样本、checksums 和 validator PASS 的 summary。smoke 不过不得启动 full。
+2. **Focused matrix supplement（小块补证）**：只补 `spec/m8_installed_index_spec.cr` 与 check/list/show stats specs——给上表缺计数的命令场景加精确 `procs/rpc` 断言，并逐键覆盖 `GEM_PATH`/`HOME`/`USERPROFILE` 缓存失效；不得把 helper 计数冒充整命令计数，也不以新增 spawn 为零作隐含目标。
+
+**建议：保持 `docs/roadmap.md:166` 未勾。** 代码半边的 task-296-C 缺口已闭合；待上述 benchmark closure 与 focused matrix supplement 均绿灯后，L166 才具备勾选条件。L168 的零 Ruby 与总验收仍是独立判据，不由本节代为关闭。
