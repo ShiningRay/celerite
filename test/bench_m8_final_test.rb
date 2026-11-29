@@ -38,6 +38,22 @@ def sha256(text)
   Digest::SHA256.hexdigest(text)
 end
 
+def solver_trace_row(id:, op:, ok:, schema: nil, error_category: nil,
+                     request_bytes: 10, response_bytes: 20,
+                     request_sha256: "1" * 64, response_sha256: "2" * 64)
+  {
+    "error_category" => error_category, "id" => id, "op" => op,
+    "request_bytes" => request_bytes, "request_sha256" => request_sha256,
+    "response_bytes" => response_bytes, "response_sha256" => response_sha256,
+    "schema" => schema, "ok" => ok
+  }
+end
+
+def write_solver_trace(path, rows)
+  FileUtils.mkdir_p(File.dirname(path))
+  File.binwrite(path, rows.map { |row| JSON.generate(row) }.join("\n") + "\n")
+end
+
 def manifest_digest(rows)
   text = rows.map do |row|
     [row["relative_path"], row["basename"], row["sha256"], row["bytes"]].join("\t")
@@ -302,6 +318,198 @@ check("options enforce mode-specific matrix and required values") do
     error = caught
   end
   assert(error&.message&.include?("does not equal HEAD"), "wrong baseline did not fail in driver")
+end
+
+check("solver probe option is valueless and independent of matrix shape") do
+  options = BenchM8::Options.parse([
+    "--solver-probe-only", "--mode", "smoke", "--runs", "2", "--side", "celerite",
+    "--ruby-mode", "off", "--ruby-mode", "on", "--cold-timeout", "17"
+  ])
+  assert(options.solver_probe_only, "solver probe flag was not recorded")
+  assert(options.ruby_modes == %w[off on] && options.cold_timeout == 17, "solver probe settings lost")
+  driver = BenchM8::Driver.new(options)
+  assert(driver.send(:command_for, "celerite", "lock") == [options.celerite, "lock"],
+    "solver probe does not use direct celerite lock")
+  assert(option_error(["--solver-probe-only=true"])&.message&.include?("does not take a value"),
+    "inline solver probe value accepted")
+  assert(option_error(["--solver-probe-only", "true"]), "separate solver probe value accepted")
+  assert(option_error(["--solver-probe-only", "--probe-only"]), "conflicting operation-only flags accepted")
+  assert(option_error(["--solver-probe-only", "--ruby-mode", "off"]), "single-mode solver probe accepted")
+end
+
+check("solver probe wraps only celerite and preserves the real bridge server") do
+  Dir.mktmpdir("m8-solver-env") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch")
+    ])
+    driver = BenchM8::Driver.new(options)
+    work = File.join(directory, "work")
+    trace = File.join(directory, "raw", "solver-trace.jsonl")
+    original_server = ENV["CELERITE_BRIDGE_SERVER"]
+    original_lib = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]
+    begin
+      ENV["CELERITE_BRIDGE_SERVER"] = File.join(directory, "real server.rb")
+      ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = File.join(directory, "reference bundler")
+      normal = driver.send(:sample_environment, work, "off")
+      wrapped = driver.send(:solver_probe_environment, work, "on", side: "celerite", trace_path: trace)
+      bundle = driver.send(:solver_probe_environment, work, "off", side: "bundle", trace_path: trace)
+      assert(normal["CELERITE_BRIDGE_SERVER"] == ENV["CELERITE_BRIDGE_SERVER"], "normal matrix server changed")
+      assert(!normal.key?("M8_SOLVER_TRACE") && !normal.key?("M8_BRIDGE_PROBE_REAL_SERVER"),
+        "normal matrix inherited solver probe variables")
+      assert(wrapped["CELERITE_BRIDGE_SERVER"] == File.join(ROOT, "script", "bench_m8_bridge_probe.rb"),
+        "celerite was not wrapped with the repository probe")
+      assert(wrapped["M8_BRIDGE_PROBE_REAL_SERVER"] == ENV["CELERITE_BRIDGE_SERVER"],
+        "real bridge server was not preserved")
+      assert(wrapped["M8_SOLVER_TRACE"] == trace && wrapped["RUBY_YJIT_ENABLE"] == "1",
+        "solver trace or YJIT environment lost")
+      assert(wrapped["CELERITE_REFERENCE_BUNDLER_LIB"] == ENV["CELERITE_REFERENCE_BUNDLER_LIB"],
+        "reference Bundler library was not preserved")
+      assert(bundle["CELERITE_BRIDGE_SERVER"] == ENV["CELERITE_BRIDGE_SERVER"], "bundle server was wrapped")
+      assert(!bundle.key?("M8_SOLVER_TRACE") && !bundle.key?("M8_BRIDGE_PROBE_REAL_SERVER"),
+        "bundle inherited solver probe variables")
+      ENV.delete("CELERITE_BRIDGE_SERVER")
+      fallback = driver.send(:solver_probe_environment, work, "off", side: "celerite", trace_path: trace)
+      assert(fallback["M8_BRIDGE_PROBE_REAL_SERVER"] == File.join(ROOT, "assets", "bridge", "server.rb"),
+        "missing real server did not use repository default")
+    ensure
+      ENV["CELERITE_BRIDGE_SERVER"] = original_server
+      ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = original_lib
+    end
+  end
+end
+
+check("solver trace aggregates successful evaluate and solve operations") do
+  Dir.mktmpdir("m8-solver-trace") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch")
+    ])
+    driver = BenchM8::Driver.new(options)
+    trace = File.join(directory, "solver-trace.jsonl")
+    rows = [
+      solver_trace_row(id: 1, op: "evaluate_batch", ok: true),
+      solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3"),
+      solver_trace_row(id: 3, op: "hello", ok: true, request_bytes: 5, response_bytes: 7)
+    ]
+    write_solver_trace(trace, rows)
+    summary, errors = driver.send(:summarize_solver_trace, trace)
+    assert(errors.empty?, "legal solver trace rejected: #{errors.join(',')}")
+    assert(summary["op_counts"] == { "evaluate_batch" => 1, "hello" => 1, "solve_batch" => 1 },
+      "solver op counts mismatch")
+    assert(summary["solve_count"] == 1 && summary["eval_count"] == 1, "solve/eval counts mismatch")
+    assert(summary["request_bytes"] == 25 && summary["response_bytes"] == 47, "trace byte totals mismatch")
+    sidecar, report_errors = driver.send(:solver_probe_report,
+      mode: "off", metrics: { exit_status: 0, signal: nil, timed_out: false },
+      trace_path: trace, lock_sha256: "a" * 64)
+    assert(report_errors.empty?, "legal solver report rejected: #{report_errors.join(',')}")
+    assert(sidecar["trace_present"] && sidecar["exit"] == 0 && sidecar["lock_sha256"] == "a" * 64,
+      "solver sidecar identity mismatch")
+    expected_keys = %w[mode exit signal timed_out trace_present op_counts solve_count eval_count
+      request_bytes response_bytes failed_categories lock_sha256 errors]
+    assert(sidecar.keys.sort == expected_keys.sort, "solver sidecar contains unsafe or missing fields")
+  end
+end
+
+check("solver probe reports reject missing evidence and failed locks") do
+  Dir.mktmpdir("m8-solver-reject") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch")
+    ])
+    driver = BenchM8::Driver.new(options)
+    trace = File.join(directory, "solver-trace.jsonl")
+    evaluate = solver_trace_row(id: 1, op: "evaluate_batch", ok: true)
+    solve = solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3")
+    metrics = { exit_status: 0, signal: nil, timed_out: false }
+    report = lambda do |rows, result: metrics, lock_sha256: ("a" * 64)|
+      FileUtils.rm_f(trace)
+      write_solver_trace(trace, rows) if rows
+      driver.send(:solver_probe_report, mode: "off", metrics: result,
+        trace_path: trace, lock_sha256: lock_sha256)
+    end
+
+    sidecar, errors = report.call(nil)
+    assert(!sidecar["trace_present"] && errors.include?("solver trace missing"), "missing trace accepted")
+    _sidecar, errors = report.call([evaluate])
+    assert(errors.include?("no successful solve_batch"), "trace without solve accepted")
+    _sidecar, errors = report.call([solve])
+    assert(errors.include?("no successful evaluate_batch"), "trace without evaluate accepted")
+    failed_solve = solver_trace_row(id: 2, op: "solve_batch", ok: false,
+      schema: "celerite.solve_batch/3", error_category: "resolve_failed")
+    sidecar, errors = report.call([evaluate, failed_solve])
+    assert(sidecar["failed_categories"] == { "resolve_failed" => 1 }, "failed category was not aggregated")
+    assert(errors.any? { |error| error.include?("failed bridge ops") }, "failed op accepted")
+    _sidecar, errors = report.call([evaluate, solve], result: metrics.merge(exit_status: 1))
+    assert(errors.include?("lock exited nonzero"), "nonzero lock accepted")
+    _sidecar, errors = report.call([evaluate, solve], result: metrics.merge(timed_out: true, exit_status: nil))
+    assert(errors.include?("lock timed out"), "timed-out lock accepted")
+    _sidecar, errors = report.call([evaluate, solve], lock_sha256: nil)
+    assert(errors.include?("lock file missing"), "missing lock accepted")
+
+    FileUtils.rm_f(trace)
+    File.binwrite(trace, "{not-json}\n")
+    sidecar, errors = driver.send(:solver_probe_report, mode: "off", metrics: metrics,
+      trace_path: trace, lock_sha256: "a" * 64)
+    assert(errors.any? { |error| error.include?("invalid metadata") }, "malformed JSONL accepted")
+    unsafe = evaluate.merge("uri" => "https://example.invalid/candidate")
+    sidecar, errors = report.call([unsafe, solve])
+    assert(!errors.empty?, "trace with raw URI field accepted")
+    assert(!JSON.generate(sidecar).include?("example.invalid"), "sidecar leaked raw URI")
+    wrong_schema = solve.merge("schema" => "celerite.solve_batch/2")
+    _sidecar, errors = report.call([evaluate, wrong_schema])
+    assert(!errors.empty?, "successful solve with wrong schema accepted")
+  end
+end
+
+check("solver probe execution fails closed after a nonzero lock fixture") do
+  Dir.mktmpdir("m8-solver-execute") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch"), "--cold-timeout", "77"
+    ])
+    FileUtils.mkdir_p(options.out)
+    File.binwrite(File.join(options.out, "Gemfile"), "gem 'rails', '8.0.2'\n")
+    File.binwrite(File.join(options.out, "Gemfile.lock"), "stale lock\n")
+    stale_trace = File.join(options.out, "raw", "solver", "off", "lock", "solver-trace.jsonl")
+    write_solver_trace(stale_trace, [solver_trace_row(id: 99, op: "hello", ok: true)])
+    driver = BenchM8::Driver.new(options)
+    captured = nil
+    fake_collector = Object.new
+    fake_collector.define_singleton_method(:run) do |command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:|
+      captured = [command, env, chdir, timeout_s]
+      assert(!File.exist?(File.join(chdir, "Gemfile.lock")), "solver probe reused a prepared lock")
+      assert(!File.exist?(env.fetch("M8_SOLVER_TRACE")), "solver probe retained a stale trace")
+      File.binwrite(stdout_path, "")
+      File.binwrite(stderr_path, "fixture lock failure\n")
+      rows = [
+        solver_trace_row(id: 1, op: "evaluate_batch", ok: true),
+        solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3")
+      ]
+      File.binwrite(env.fetch("M8_SOLVER_TRACE"), rows.map { |row| JSON.generate(row) }.join("\n") + "\n")
+      File.binwrite(File.join(chdir, "Gemfile.lock"), "fixture lock\n")
+      { exit_status: 1, signal: nil, timed_out: false }
+    end
+    original_new = BenchM8::LinuxCollector.method(:new)
+    BenchM8::LinuxCollector.define_singleton_method(:new) { |*_args, **_kwargs| fake_collector }
+    error = nil
+    begin
+      driver.send(:execute_solver_probe_mode, "off")
+    rescue BenchM8::Error => caught
+      error = caught
+    ensure
+      BenchM8::LinuxCollector.define_singleton_method(:new, original_new)
+    end
+    assert(error&.message&.include?("lock exited nonzero"), "nonzero fixture lock did not fail closed")
+    assert(captured && captured[0] == [options.celerite, "lock"] && captured[3] == 77,
+      "solver probe did not use celerite lock with cold timeout")
+    sidecar_path = File.join(options.out, "off", "solver-sidecar.json")
+    assert(File.file?(sidecar_path), "failed solver probe did not write sidecar")
+    sidecar = JSON.parse(File.read(sidecar_path))
+    assert(sidecar["exit"] == 1 && sidecar["solve_count"] == 1 && sidecar["eval_count"] == 1,
+      "failed solver sidecar omitted observed evidence")
+    assert(File.readlines(stale_trace).length == 2, "stale trace rows survived solver probe")
+  end
 end
 
 check("RPC parsing fails closed for missing, malformed and duplicate counters") do
@@ -603,12 +811,31 @@ check("manual workflow is dispatch-only, pinned, fail-closed and secret-free") d
   assert(self_test_step && steps.index(gnu_time_step) < steps.index(self_test_step), "GNU time preflight is after self-test")
   assert(run_text.include?("--mode") && driver_source.include?("Validator.new") && driver_source.include?("validator.generate_summary if ok"), "validator gate missing")
   assert(run_text.include?("--jobs 4"), "parallel Bundler job setting differs from matrix contract")
+  matrix_step = steps.find { |step| step["name"] == "Run validated Rails matrix" }
+  solver_step = steps.find { |step| step["name"] == "Prove real Rails solve_batch" }
+  assert(matrix_step && solver_step && steps.index(matrix_step) < steps.index(solver_step),
+    "real Rails solver probe is missing or precedes the validated matrix")
+  solver_text = solver_step["run"]
+  assert(solver_text.include?("--solver-probe-only --ruby-mode off --ruby-mode on"),
+    "solver workflow does not probe both Ruby modes")
+  assert(solver_text.include?('--out "$ARTIFACT_DIR/solver"') && solver_text.include?('--scratch "$SCRATCH_DIR/solver"'),
+    "solver probe does not use separate artifact/scratch roots")
+  assert(solver_text.include?('--baseline-sha "$BASELINE_SHA"') && solver_text.include?('--cold-timeout 1800'),
+    "solver probe lost baseline or cold timeout")
+  assert(solver_text.include?('--celerite "$GITHUB_WORKSPACE/bin/celerite"') &&
+    solver_text.include?('--ruby "$(command -v ruby)"') && solver_text.include?('--bundle-exe "$(command -v bundle)"'),
+    "solver probe lost the validated toolchain")
+  assert(!solver_text.include?("--runs") && !solver_text.include?("--tiers") && !solver_text.include?("--mode"),
+    "solver probe still executes matrix options")
   assert(!run_text.include?("secrets.") && !run_text.include?("GITHUB_TOKEN"), "workflow references secrets")
   setup = steps.find { |step| step["uses"]&.start_with?("ruby/setup-ruby@") }
   assert(setup && setup["with"]["bundler-cache"] == false, "bundler-cache enabled")
   upload = steps.find { |step| step["uses"]&.start_with?("actions/upload-artifact@") }
+  seal = steps.find { |step| step["name"] == "Seal artifact checksums" }
   assert(upload && upload["if"] == "always()", "failure artifact upload missing")
   assert(upload["with"]["name"].include?("${{ inputs.baseline_sha }}"), "artifact name lacks baseline SHA")
+  assert(seal && steps.index(solver_step) < steps.index(seal) && steps.index(seal) < steps.index(upload),
+    "solver evidence is not sealed and uploaded with the matrix artifact")
 end
 
 check("validator emits a summary only for a complete current smoke run") do
@@ -626,6 +853,29 @@ check("validator emits a summary only for a complete current smoke run") do
     assert(BenchM8::Driver.new(validate_options).run, "validate-only rerun failed")
     assert(File.file?(File.join(directory, "samples.jsonl")), "validate-only deleted raw sample index")
     assert(File.file?(File.join(directory, "checksums.sha256")), "validate-only did not reseal checksums")
+  end
+end
+
+check("validator ignores an independent solver evidence subtree") do
+  Dir.mktmpdir("m8-validator-solver") do |directory|
+    smoke_fixture(directory)
+    validator = BenchM8::Validator.new(directory)
+    assert(validator.validate, validator.errors.join("\n"))
+    before = validator.generate_summary
+    solver = File.join(directory, "solver", "off")
+    FileUtils.mkdir_p(solver)
+    File.binwrite(File.join(solver, "solver-sidecar.json"), JSON.generate(
+      "mode" => "off", "exit" => 0, "solve_count" => 1, "eval_count" => 1
+    ))
+    File.binwrite(File.join(solver, "summary.json"), JSON.generate("units" => { "solver" => {} }))
+    File.binwrite(File.join(solver, "samples.jsonl"), "not a matrix sample\n")
+    isolated_validator = BenchM8::Validator.new(directory)
+    assert(isolated_validator.validate, isolated_validator.errors.join("\n"))
+    after = isolated_validator.generate_summary
+    assert(after["units"] == before["units"] && after["units"].length == 8,
+      "solver subtree changed validated matrix units")
+    assert(after["validated_sample_count"] == 8 && isolated_validator.rows.length == 16,
+      "solver subtree changed validated matrix sample counts")
   end
 end
 
