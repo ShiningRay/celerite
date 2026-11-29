@@ -136,6 +136,82 @@ module Celerite
       end
     end
 
+    it "leaves a top-level requirement without a satisfying candidate to the legacy resolver" do
+      with_resolution_batch_project(dependency: %(gem "alpha", ">= 99.0")) do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          error = expect_raises(Celerite::GemNotFoundError) { resolution.resolve! }
+          error.message.to_s.should contain("Could not find gem 'alpha")
+          entries = resolution_batch_log(log)
+          entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+          entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+        end
+      end
+    end
+
+    it "uses one evaluation and exits 7 without solve_batch when no version matches" do
+      pending! "ruby not available" unless ruby_available?
+      platform = Celerite::Gem::Platform.local.to_s
+      with_project(resolution_batch_project_files(false, platform)) do |dir|
+        index = File.join(dir, "index").gsub(/\\/, "/")
+        File.write(File.join(dir, "Gemfile"), %(source "#{file_source_url(index)}"\n\ngem "alpha", ">= 99.0"\n))
+        trace = File.join(dir, "bridge-trace.jsonl")
+        ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = "4.0.24"
+        ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../script/bench_m8_bridge_probe.rb", __DIR__)
+        ENV["M8_BRIDGE_PROBE_REAL_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
+        ENV["M8_SOLVER_TRACE"] = trace
+        ENV["CELERITE_BRIDGE_STATS"] = "1"
+
+        code, _out, err = run_cli(["lock", "--print"])
+
+        code.should eq(7)
+        err.should contain("Could not find gem 'alpha")
+        Celerite::Bridge::BridgeStats.evaluations.should eq(1)
+        entries = resolution_batch_log(trace)
+        entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(1)
+        entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+      end
+    end
+
+    it "keeps a satisfying top-level candidate on the solve_batch path" do
+      with_resolution_batch_project(dependency: %(gem "alpha", ">= 1.0.0")) do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          resolution.resolve!.map(&.name).should eq(["alpha"])
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+        end
+      end
+    end
+
+    it "does not use another source's satisfying candidate for a default requirement" do
+      with_resolution_batch_project(dependency: %(gem "alpha", ">= 2.0.0")) do |dir, definition, batch|
+        platform = Celerite::Gem::Platform.local.to_s
+        secondary_index = File.join(dir, "secondary-index")
+        FileUtils.mkdir_p(File.join(secondary_index, "info"))
+        File.write(File.join(secondary_index, "specs.4.8.gz"), "")
+        File.write(File.join(secondary_index, "versions"), "created_at: 2026-11-01T00:00:00Z\r\n---\r\nalpha 2.0.0-#{platform},2.0.0 info\r\n")
+        File.write(File.join(secondary_index, "info", "alpha"), "---\n2.0.0-#{platform} |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n2.0.0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+        secondary_remote = file_source_url(secondary_index.gsub(/\\/, "/"))
+
+        raw = JSON.parse(batch.evaluation.to_json)
+        raw["dependencies"].as_a.each { |dependency| dependency.as_h["source"] = JSON::Any.new(nil) }
+        first = raw["sources"].as_a.first
+        first.as_h["name"] = JSON::Any.new(nil)
+        second = JSON.parse(first.to_json)
+        second.as_h["name"] = JSON::Any.new("secondary")
+        second.as_h["remote"] = JSON::Any.new(secondary_remote)
+        second.as_h["remotes"] = JSON::Any.new([JSON::Any.new(secondary_remote)])
+        raw.as_h["sources"] = JSON::Any.new([first, second])
+        evaluation = Celerite::Bridge::GemfileEvaluation.from_json(raw.to_json)
+
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, evaluation, client, batch.fingerprint)
+          expect_raises(Celerite::GemNotFoundError) { resolution.resolve! }
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+        end
+      end
+    end
+
     it "keeps the accepted batch path silent when show_resolving is false" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("success") do |client, log|
@@ -406,9 +482,7 @@ private def resolution_batch_evaluation(evaluation : Celerite::Bridge::GemfileEv
   Celerite::Bridge::GemfileEvaluation.from_json(raw.to_json)
 end
 
-private def with_resolution_batch_project(locked : Bool = false, dependency : String = %(gem "alpha", ">= 0"), beta : Bool = false, & : String, Celerite::Definition, Celerite::Bridge::BatchGemfileEvaluation -> Nil) : Nil
-  pending! "ruby not available" unless ruby_available?
-  platform = Celerite::Gem::Platform.local.to_s
+private def resolution_batch_project_files(beta : Bool, platform : String) : Hash(String, String)
   files = {
     "Gemfile"            => "",
     "index/specs.4.8.gz" => "",
@@ -419,6 +493,13 @@ private def with_resolution_batch_project(locked : Bool = false, dependency : St
     files["index/versions"] = "#{files["index/versions"]}beta 1.0.0-#{platform},1.0.0 info\r\n"
     files["index/info/beta"] = "---\n1.0.0-#{platform} |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n1.0.0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n"
   end
+  files
+end
+
+private def with_resolution_batch_project(locked : Bool = false, dependency : String = %(gem "alpha", ">= 0"), beta : Bool = false, & : String, Celerite::Definition, Celerite::Bridge::BatchGemfileEvaluation -> Nil) : Nil
+  pending! "ruby not available" unless ruby_available?
+  platform = Celerite::Gem::Platform.local.to_s
+  files = resolution_batch_project_files(beta, platform)
   with_project(files) do |dir|
     index = File.join(dir, "index").gsub(/\\/, "/")
     remote = file_source_url(index)
@@ -514,6 +595,8 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
         environment
       when "installed_specs"
         []
+      when "bundler_cache_file"
+        {"path" => nil, "exists" => false}
       when "solve_batch"
         solve_count += 1
         if mode == "recover" && solve_count == 1
