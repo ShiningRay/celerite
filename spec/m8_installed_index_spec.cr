@@ -116,6 +116,28 @@ private def mi_with_gem_home(root : String, &) : Nil
   end
 end
 
+private def mi_environment_cache_probe(key : String) : Nil
+  root = File.tempname("celerite-m8-cache-#{key.downcase}", "gemhome")
+  Dir.mkdir_p(File.join(root, "specifications"))
+  previous = ENV[key]?
+  begin
+    File.write(File.join(root, "specifications", "cacheprobe-1.0.0.gemspec"), "Gem::Specification.new\n")
+    mi_with_gem_home(root) do
+      Celerite::Commands.installed_index([root]).size.should eq(1)
+      File.write(File.join(root, "specifications", "cacheprobe-2.0.0.gemspec"), "Gem::Specification.new\n")
+      ENV[key] = File.join(root, "changed-#{key.downcase}")
+      Celerite::Commands.installed_index([root]).size.should eq(2), key
+    end
+  ensure
+    if previous
+      ENV[key] = previous
+    else
+      ENV.delete(key)
+    end
+    FileUtils.rm_rf(root)
+  end
+end
+
 private def mi_capture(&block : (IO, IO) -> Int32) : {Int32, String, String}
   output = IO::Memory.new
   errors = IO::Memory.new
@@ -346,6 +368,18 @@ describe "M8 installed gem index" do
       FileUtils.rm_rf(root)
       FileUtils.rm_rf(other)
     end
+  end
+
+  it "rebuilds the production index cache when GEM_PATH changes" do
+    mi_environment_cache_probe("GEM_PATH")
+  end
+
+  it "rebuilds the production index cache when HOME changes" do
+    mi_environment_cache_probe("HOME")
+  end
+
+  it "rebuilds the production index cache when USERPROFILE changes" do
+    mi_environment_cache_probe("USERPROFILE")
   end
 
   it "resolves a non-default bundle spec from the cached disk index" do
