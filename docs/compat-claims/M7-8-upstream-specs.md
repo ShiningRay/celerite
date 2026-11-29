@@ -228,6 +228,16 @@
 - 参考行为（4.0.24）：`vendor/reference/v4.0.24/definition.rb:844-847` 的 `current_platform_locked?` 用 `Bundler.local_platform === bundle_platform` 判断已有锁平台是否覆盖本机；`:850-857` 的 `add_current_platform` 在已有兼容且最具体的锁平台时不再追加 local，只有无兼容平台才写入 `Bundler.local_platform`。
 - 我方行为：`src/celerite/resolution.cr:395-403` 新增可注入 local 的 `Resolution.current_platform_locked?`，按 exact local、generic `ruby`、`local.match?(locked_platform)` 逐项判断；`:3279-3288` 的锁重写/生成入口接受显式 local 以便跨主机回归；`:3371` 将原来的字符串 `includes?` 改为该语义判断，从而已有 `x86_64-linux-gnu` 时不再额外写入 `x86_64-linux`。force ruby 仍在原分支只加 `ruby`，added/removed/normalize 顺序未改。
 - 判据：`crystal tool format --check src spec`；`crystal build --no-codegen src/cli.cr`；`crystal build src/cli.cr -o bin/celerite.exe`；`crystal spec spec/m7_current_platform_locked_spec.cr --no-color`（13 examples, 0 failures, 0 errors, 0 pending）；`ruby script/compat-claims-index --check`；`git diff --check`。
-- 边界：task-319 按首辅裁定占用 023，022 保留给 task-315；新增 spec 覆盖 GNU Linux、无兼容、Linux ruby-only、Windows ruby-only/universal-mingw、第三平台、force ruby、add/remove/normalize。首辅完整 PATH 独立复验 format/build/13/0/claims/diff 均通过；Rails 8.0.2 Ubuntu smoke 的 8 样本 lock SHA mismatch 修复效果仍待重跑，完整 spec、differential 与 CI 未在本任务执行。
+- 边界：task-319 按首辅裁定占用 023，022 保留给 task-315；新增 spec 覆盖 GNU Linux、无兼容、Linux ruby-only、Windows ruby-only/universal-mingw、第三平台、force ruby、add/remove/normalize。首辅完整 PATH 独立复验 format/build/13/0/claims/diff 均通过；Rails run46245595577 证实 8 样本 lock SHA 均等于参考，但 hot/noop stdout 仍有额外 Resolving/Fetching 分歧，未宣称 L166 完成。
 - 生效：task-319
+- 取代：无
+
+## C-M7-8-024 Bundler 4.0.24 `outdated` 的 Release Date 读取 latest gem 包，2.7.2 不增加该列
+
+- 状态：已实现
+- 参考行为（4.0.24）：`C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler/cli/outdated.rb:338-358` 的表头包含 `Release Date`，日期直接取 `active_spec.date` 并转 UTC、按 `%Y-%m-%d` 输出；日期等于 `Gem::DEFAULT_SOURCE_DATE_EPOCH` 对应的 UTC 日（本机 RubyGems 为 1980-01-02）时返回空串。`C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib/bundler/cli/outdated.rb:176-223` 仍为五列，parseable 文本也没有 `released` 字段。
+- 我方行为：`src/celerite/cli/commands_surface.cr:3536-3539,3586-3589,3624-3634` 仅在非 2.x profile 追加该列；下载 latest gem 时不再传 current checksum，改用 `nil` checksum，日期取 latest 包的 gemspec date；按 `Time.unix(315_619_200).to_s("%Y-%m-%d")` 过滤默认 epoch 的 UTC 日，其余日期保持日字符串。
+- 判据：`crystal tool format --check src spec`；`shards build`；`crystal build --no-codegen src/cli.cr`；`crystal build src/cli.cr -o bin/celerite.exe`；`crystal spec spec/m7_outdated_release_date_spec.cr --no-color`（3 examples, 0 failures, 0 errors, 0 pending；首辅独立复验 16.65s）；`ruby script/compat-claims-index --check`；`git diff --check`。
+- 边界：新 spec 覆盖 current/latest checksum 不同、DEFAULT_SOURCE_DATE_EPOCH 空日期与 2.7.2 五列输出；未运行全量 spec、Rails、全量 differential 或 CI。任务给定的 `.upstream-specs/v4.0.24` 快照在本工作树缺件，参考行号由本机已安装 Bundler 4.0.24/2.7.2 源码核对；未改 resolution/benchmark/roadmap/compat-report，未 push。
+- 生效：task-322
 - 取代：无
