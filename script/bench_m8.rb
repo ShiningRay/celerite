@@ -1075,7 +1075,9 @@ module BenchM8
     end
 
     def relative_to(path, root)
-      File.expand_path(path).delete_prefix(File.expand_path(root) + File::SEPARATOR)
+      expanded_path = File.expand_path(path).tr("\\", "/")
+      expanded_root = File.expand_path(root).tr("\\", "/")
+      expanded_path.delete_prefix(expanded_root + "/")
     end
 
     def relative_to_out(path)
