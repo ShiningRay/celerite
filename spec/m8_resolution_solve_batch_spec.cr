@@ -44,28 +44,65 @@ module Celerite
       end
     end
 
-    it "prints no batch resolving line before falling back to the legacy resolver" do
+    it "prints one legacy resolving line before replaying fallback index progress" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("unknown_op") do |client, log|
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           resolution.resolve!.map(&.name).should eq(["alpha"])
           output = resolution.progress.as(IO::Memory).to_s
           output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-          output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
+          output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
           resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
         end
       end
     end
 
-    it "does not announce Resolving before an index fetch failure" do
-      with_resolution_batch_project do |dir, definition, batch|
-        File.delete(File.join(dir, "index", "specs.4.8.gz"))
-        with_resolution_batch_server("success") do |client, log|
-          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
-          expect_raises(Celerite::SourceIndexFetchError) { resolution.resolve! }
-          output = resolution.progress.as(IO::Memory).to_s
-          output.should_not contain("Resolving dependencies...")
-          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+    it "does not announce Resolving before a batch or legacy index fetch failure" do
+      {"batch candidate" => "4.0.24", "legacy build_index" => "2.7.2"}.each do |path, version|
+        with_resolution_batch_project do |dir, definition, batch|
+          File.delete(File.join(dir, "index", "specs.4.8.gz"))
+          evaluation = resolution_batch_evaluation(batch.evaluation, version)
+          raw = JSON.parse(evaluation.to_json)
+          raw["dependencies"].as_a.first.as_h["source"] = raw["sources"].as_a.first
+          evaluation = Celerite::Bridge::GemfileEvaluation.from_json(raw.to_json)
+          with_resolution_batch_server("success") do |client, log|
+            resolution = Resolution.from_evaluation(definition, evaluation, client, batch.fingerprint)
+            expect_raises(Celerite::SourceIndexFetchError) { resolution.resolve! }
+            output = resolution.progress.as(IO::Memory).to_s
+            output.should contain("Fetching source index from")
+            output.should_not contain("Resolving dependencies...")
+            resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+          end
+        end
+      end
+    end
+
+    it "leaves a direct requirement that relaxes a locked version to the legacy resolver" do
+      pending! "ruby not available" unless ruby_available?
+      index = File.expand_path(File.join(__DIR__, "..", "fixtures", "gem-index"))
+      remote = file_source_url(index)
+      with_project({
+        "Gemfile"      => "source \"#{remote}\"\n\ngem \"json_pure\", \"2.6.0\"\ngem \"racc\"\n",
+        "Gemfile.lock" => "GEM\n  remote: #{remote}/\n  specs:\n    json_pure (2.8.1)\n    racc (1.8.1)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  json_pure\n  racc\n\nBUNDLED WITH\n  4.0.24\n",
+      }) do
+        ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = "4.0.24"
+        with_client do |client|
+          batch = client.evaluate_batch(File.join(Dir.current, "Gemfile"), ["fingerprint"])
+          batch.fingerprint.not_nil!.state.should eq(Celerite::EvalFingerprint::State::Deterministic)
+          with_resolution_batch_server("success") do |batch_client, log|
+            resolution = Resolution.from_evaluation(Definition.build, batch.evaluation, batch_client, batch.fingerprint)
+            resolution.progress = IO::Memory.new
+            specs = resolution.resolve!
+
+            specs.find { |spec| spec.name == "json_pure" }.not_nil!.version.to_s.should eq("2.6.0")
+            specs.find { |spec| spec.name == "racc" }.not_nil!.version.to_s.should eq("1.8.1")
+            entries = resolution_batch_log(log)
+            entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+            entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+            output = resolution.progress.as(IO::Memory).to_s
+            output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
+            output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+          end
         end
       end
     end
@@ -139,12 +176,15 @@ module Celerite
       end
     end
 
-    it "reads locked_base from the current lockfile before reuse probes" do
-      with_resolution_batch_project(true) do |dir, definition, batch|
+    it "reads a satisfying locked_base from the current lockfile and solves once" do
+      with_resolution_batch_project(true) do |_dir, definition, batch|
         with_resolution_batch_server("success") do |client, log|
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           resolution.resolve!
-          payload = resolution_batch_log(log).find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
+          entries = resolution_batch_log(log)
+          entries.count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+          entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+          payload = entries.find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
           locked = payload["locked_base"]["specs"].as_a
           locked.size.should eq(1)
           locked.first["name"].as_s.should eq("alpha")
@@ -168,7 +208,7 @@ module Celerite
 
             output = resolution.progress.as(IO::Memory).to_s
             output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
+            output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
             resolution.resolved_specs.map(&.name).should eq(["alpha"])
             resolution.build_base_requirements(Set(String).new).keys.sort.should eq(["alpha"])
           end
@@ -182,7 +222,7 @@ module Celerite
           first = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           first.resolve!.map(&.name).should eq(["alpha"])
           first_output = first.progress.as(IO::Memory).to_s
-          first_output.index("Fetching source index from").not_nil!.should be < first_output.index("Resolving dependencies...").not_nil!
+          first_output.index("Resolving dependencies...").not_nil!.should be < first_output.index("Fetching source index from").not_nil!
 
           payload = resolution_batch_log(log).find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
           response = client.solve_batch(Celerite::Bridge::SolveBatch::Request.parse(payload))

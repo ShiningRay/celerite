@@ -111,6 +111,8 @@ module Celerite
           resolution.progress = IO::Memory.new
           text = resolution.generated_lockfile.to_lock
           text.should contain("    json_pure (2.6.0)")
+          text.should contain("    racc (1.8.1)")
+          text.should_not contain("    json_pure (2.8.1)")
         end
       end
     end
