@@ -3535,7 +3535,7 @@ module Celerite
           end
           # Release Date column is 4.0.24-only (2.7.x reference has 5 columns)
           unless resolution.bridge_bundler_version.starts_with?("2.")
-            row << release_date_for(definition, resolution, spec.name, latest.to_s, spec.checksum)
+            row << release_date_for(definition, resolution, spec.name, latest.to_s)
           end
           if verbose
             abi = InstallPaths.ruby_abi(bridge)
@@ -3621,11 +3621,15 @@ module Celerite
       versions
     end
 
-    private def self.release_date_for(definition : Definition, resolution : Resolution, name : String, version : String, checksum : String?) : String
+    private def self.release_date_for(definition : Definition, resolution : Resolution, name : String, version : String) : String
       downloader = Downloader.new(resolution.primary_remote, InstallPaths.downloader_cache_root, Commands.retry_count(definition.config), Celerite::Mirror.resolve(definition.config, resolution.primary_remote), ssl_option(definition.config, "ssl_ca_cert"), ssl_option(definition.config, "ssl_client_cert"), ssl_option(definition.config, "ssl_verify_mode"), definition.config.credentials_for(resolution.primary_remote), timeout: Commands.timeout_seconds(definition.config), proxy: Celerite::Proxy.resolve(definition.config))
-      path = downloader.fetch(name, version, nil, checksum)
+      path = downloader.fetch(name, version, nil, nil)
       info = Bridge::GemSpecInfo.from_json(bridge_read_spec_json(path).to_json)
-      info.date.to_s.split(" ")[0]
+      date = info.date.to_s.split(" ")[0]
+      # Match RubyGems' default epoch by UTC day, not by a hard-coded calendar date.
+      default_date = Time.unix(315_619_200).to_s("%Y-%m-%d")
+      return "" if date.empty? || date == default_date
+      date
     rescue
       ""
     end
