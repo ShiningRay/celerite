@@ -1213,28 +1213,33 @@ module Celerite
     # The command-level fast paths decide first. Once Resolution is entered,
     # this probe deliberately precedes frozen/reuse/stale checks: eligibility
     # must not require the very index probes the batch path is meant to avoid.
-    private def try_solve_batch(deps : Array(Resolver::DepSpec)) : Bool
+    private def try_solve_batch(deps : Array(Resolver::DepSpec)) : Tuple(Bool, String)
       # Candidate discovery can fetch a cold index before the legacy resolver is
       # entered. Buffer that progress so a successful batch solve can announce
-      # resolution first, matching Bundler's output order without changing batch
-      # eligibility, cache behavior, or the chosen solver path.
+      # resolution first. When the bridge declines the request, carry the same
+      # bytes into the legacy setup so its success/failure decides whether the
+      # fetch precedes or follows the resolving announcement.
       progress : IO = @progress
       captured : IO::Memory = IO::Memory.new
       begin
         @progress = captured
         solved = solve_batch_candidate(deps)
-        progress.puts "Resolving dependencies..." if solved && @show_resolving && !@local_only
-        progress << captured.to_s
-        solved
+        if solved
+          progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
+          progress << captured.to_s
+          {true, ""}
+        else
+          {false, captured.to_s}
+        end
       rescue ex : SolveFailureError | GemNotFoundError
         progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
         progress << captured.to_s
         raise ex
       rescue ex : Bridge::BridgeError | SolveBatch::Error | CompactIndex::Error
         # A bridge/protocol/transport failure must not change user-visible output.
-        # The old resolver remains the compatibility implementation.
-        progress << captured.to_s
-        false
+        # The old resolver remains the compatibility implementation; it owns the
+        # final ordering after its index and source setup succeed or fail.
+        {false, captured.to_s}
       rescue ex
         progress << captured.to_s
         raise ex
@@ -1322,6 +1327,17 @@ module Celerite
       locked_rows = solve_batch_locked_rows(source_payloads, source_ids, changed_names)
       return false_nil unless locked_rows
 
+      # A direct Gemfile requirement may intentionally relax a locked version
+      # (for example json_pure 2.8.1 -> 2.6.0). Bundler's legacy resolver owns
+      # that relaxation; sending the unchanged lock to solve_batch would turn a
+      # successful re-resolve into requirements_conflict. Keep this check local
+      # to direct requirements so genuine batch semantic failures still propagate.
+      relaxes_locked_version = deps.any? do |dep|
+        locked_rows.any? do |row|
+          row[0].name == dep.name && !dep.requirement.satisfied_by?(Gem::Version.new(row[0].version))
+        end
+      end
+      return false_nil if relaxes_locked_version
       candidates = solve_batch_candidate_closure(deps, locked_rows, source_payloads)
       return false_nil unless candidates
       return false_nil unless apply_locked_checksums(candidates, locked_rows)
@@ -1837,7 +1853,11 @@ module Celerite
 
       # A compatible locked reuse is already a complete resolution. Let the
       # locked path materialize it silently instead of announcing a batch solve.
-      return @resolved_specs if !reuse && try_solve_batch(deps)
+      fallback_progress = ""
+      unless reuse
+        solved, fallback_progress = try_solve_batch(deps)
+        return @resolved_specs if solved
+      end
 
       # `source/git.rb:76-81`: a source change makes the locked spec ineligible;
       # drop it from the locked index so the solver would otherwise keep the
@@ -1945,7 +1965,7 @@ module Celerite
         end
       end
 
-      @resolved_specs = run_resolution(deps)
+      @resolved_specs = run_resolution(deps, fallback_progress)
       @root_dependency_names = deps.map(&.name)
       @resolved_specs
     end
@@ -2587,36 +2607,50 @@ module Celerite
       changed
     end
 
-    private def run_resolution(deps : Array(Resolver::DepSpec)) : Array(ResolvedSpec)
+    private def run_resolution(deps : Array(Resolver::DepSpec), fallback_progress : String = "") : Array(ResolvedSpec)
       unlocked = Set(String).new
       prerelease_exceptions = Set(String).new
 
       base_requirements = build_base_requirements(unlocked)
-      index = build_index(deps)
-      locked_index = build_locked_index
-      remember_relaxation_state(base_requirements, index)
+      # Source discovery and Orchestrator construction can both fetch before the
+      # legacy solver starts. Buffer that setup so successful runs announce first,
+      # while transport/index failures replay the real progress without claiming
+      # resolution began. The solve itself remains unbuffered.
+      progress : IO = @progress
+      captured : IO::Memory = IO::Memory.new
+      constructing_orchestrator = false
+      begin
+        @progress = captured
+        index = build_index(deps)
+        locked_index = build_locked_index
+        remember_relaxation_state(base_requirements, index)
 
-      # GEM specs fetch lazily from the compact index during resolution
-      # (pinned: the index fetch lands relative to "Resolving dependencies..."
-      # depending on whether root deps need it).
-      fetcher = Proc(String, Array(Resolver::IndexSpec)).new do |name|
-        index_specs_for(name)
-      end
-      source = make_source(base_requirements, index, locked_index, prerelease_exceptions, @unlock, fetcher)
-
-      orchestrator = begin
-        Resolver::Orchestrator.new(source, deps)
-      rescue ex : Resolver::SolveFailure
-        # Root-dependency validation runs in the Orchestrator constructor. A
-        # metadata-only solve failure happens after the reference has already
-        # announced resolution, while missing/platform errors happen earlier
-        # and do not print it (pinned oracle behavior).
-        # `--local` never announces a resolve: the reference materializes from the
-        # installed specs only (`sources.local_only!`) and reports not-found.
-        @progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
+        # GEM specs fetch lazily from the compact index during resolution
+        # (pinned: the index fetch lands relative to "Resolving dependencies..."
+        # depending on whether root deps need it).
+        fetcher = Proc(String, Array(Resolver::IndexSpec)).new do |name|
+          index_specs_for(name)
+        end
+        source = make_source(base_requirements, index, locked_index, prerelease_exceptions, @unlock, fetcher)
+        constructing_orchestrator = true
+        orchestrator = Resolver::Orchestrator.new(source, deps)
+        constructing_orchestrator = false
+      rescue ex
+        progress << fallback_progress
+        progress << captured.to_s
+        # Root-dependency validation runs in the Orchestrator constructor. Keep
+        # the pinned Fetching -> Resolving order for that semantic failure only;
+        # missing/platform/index/transport failures never announce resolution.
+        if constructing_orchestrator && ex.is_a?(Resolver::SolveFailure) && @show_resolving && !@local_only
+          progress.puts "Resolving dependencies..."
+        end
         raise ex
+      ensure
+        @progress = progress
       end
-      @progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
+      progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
+      progress << fallback_progress
+      progress << captured.to_s
       decisions = solve_with_relaxation(source, deps, prerelease_exceptions, unlocked, orchestrator)
       specs = decisions_to_specs(decisions, index, locked_index)
       @progress.puts "Resolving dependencies..." if @show_resolving && @local_only
