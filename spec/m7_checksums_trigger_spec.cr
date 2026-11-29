@@ -120,6 +120,10 @@ private def json_pure_sha : String
   "json_pure (2.8.1) sha256=6a877929ba9d4fa0808ccc38656d1b15d138b2aa0aa32037ee05abea13427ace"
 end
 
+private def bundler_self_sha : String
+  "bundler (4.0.24) sha256=16ca64e20816a0cf151a948fb141d788602996d2b4d73577b74388fe84fa98bc"
+end
+
 describe "M7 empty CHECKSUMS entries" do
   before_each do
     ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
@@ -147,6 +151,53 @@ describe "M7 empty CHECKSUMS entries" do
           File.read(File.join(dir, "Gemfile.lock")).should contain(json_pure_sha)
         end
       end
+    end
+  end
+
+  # task-315: refreshing empty CHECKSUMS forces reuse=false, so install keeps
+  # the fresh bridge evaluation instead of hydrating a cached plan. That path
+  # must still discover the cached Bundler gem and write its 4.x self-checksum.
+  it "writes the Bundler self-checksum on fresh-evaluation install from a file index" do
+    pending! "ruby not available" unless ruby_available?
+    url = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
+    preset = File.expand_path("../fixtures/differential/check-no-lockfile-installed/bundle-preset", __DIR__)
+    with_project({
+      "Gemfile" => %(source "#{url}"\n\ngem "json_pure"\n),
+      # Keep the dependency digest so this case isolates the missing Bundler
+      # self-checksum; the empty Bundler row still forces the fresh evaluation.
+      "Gemfile.lock" => checksums_lock(url).sub("\n  json_pure (2.8.1)\n", "\n  #{json_pure_sha}\n"),
+    }) do |dir|
+      bundle = File.join(dir, "bundle")
+      FileUtils.cp_r(preset, bundle)
+      with_bundle_path(bundle) do
+        code, _stdout, _stderr = run_cli(["install"])
+        code.should eq(0)
+        lock = File.read(File.join(dir, "Gemfile.lock"))
+        lock.should contain(bundler_self_sha)
+        lock.should contain(json_pure_sha)
+      end
+    end
+  end
+
+  it "keeps the Bundler self-checksum and transitive specs across lock then install" do
+    pending! "ruby not available" unless ruby_available?
+    url = file_source_url(File.expand_path("../fixtures/gem-index-locked-deps", __DIR__))
+    with_project({
+      "Gemfile"        => %(source "#{url}"\n\ngem "net-smtp"\n),
+      ".bundle/config" => "BUNDLE_PATH: \"vendor/bundle\"\n",
+    }) do |dir|
+      code, _stdout, _stderr = run_cli(["lock"])
+      code.should eq(0)
+      locked = File.read(File.join(dir, "Gemfile.lock"))
+      locked.should contain("    net-protocol (0.2.2)")
+      locked.should contain("    net-smtp (0.5.1)\n      net-protocol\n")
+
+      code, _stdout, _stderr = run_cli(["install"])
+      code.should eq(0)
+      installed = File.read(File.join(dir, "Gemfile.lock"))
+      installed.should contain(bundler_self_sha)
+      installed.should contain("    net-protocol (0.2.2)")
+      installed.should contain("    net-smtp (0.5.1)\n      net-protocol\n")
     end
   end
 
