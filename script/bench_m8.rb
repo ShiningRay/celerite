@@ -583,7 +583,7 @@ module BenchM8
       work = File.join(@scratch, "units", key)
       prepare_work(work)
       raw = File.join(@out, "seeds", key, "install")
-      run_unmeasured(command: command_for(side, "install"), mode: mode, work: work, raw: raw, tier: tier, label: "#{side} seed")
+      run_unmeasured(command: command_for(side, "install"), mode: mode, work: work, raw: raw, tier: "cold", label: "#{side} seed")
       check_raw = File.join(@out, "seeds", key, "check")
       run_unmeasured(command: command_for(side, "hot"), mode: mode, work: work, raw: check_raw, tier: "hot", label: "#{side} seed check")
       @seeds[key] = work
