@@ -251,3 +251,13 @@
 - 边界：只预检 top-level 版本 requirement 与 source identity，不提前判定平台、Ruby 或联合冲突；不改 bridge/server/schema、progress、benchmark/roadmap/compat-report，不运行完整 spec、Rails、全量 differential 或 CI，不勾选 L161/L165/L166。
 - 生效：task-323
 - 取代：无
+
+## C-M7-8-027 doctor 在 path/path.system 冲突时先打印两条通知，再于解析进度前以 exit 15 失败
+
+- 状态：已实现
+- 参考行为（4.0.24）：`vendor/reference/v4.0.24/settings.rb:312-319` 的 `Settings#validate!` 对配置副本逐项执行 validator，`path`/`path.system` 规则因此先打印两条 `Setting ... to nil` 通知；`C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler/cli/doctor/diagnose.rb:77-86` 随后进入 `check!`。`vendor/reference/v4.0.24/check.rb:14-20` 构造 definition 并调用 `definition.check!`，`vendor/reference/v4.0.24/definition.rb:172-182` 的 resolve 路径最终触发 `settings.rb:287-297` 的 `Path#validate!`，故冲突发生在 Fetching/Resolving 进度之前，stderr 为既存 path 冲突报告，exit 15。
+- 我方行为：`src/celerite/cli/commands_surface.cr:1470-1474` 保留原有两条通知，在 `materialize_lockfile` 前调用 `InstallPaths.validate!(definition.config)`；`src/celerite/resolution.cr:63-70` 复用精确 `PathConflictError`，无冲突时直接返回，不改变 doctor/check/install 的正常路径。
+- 判据：2026-11-29 在 `C:/Temp/celerite-t333` 执行：`crystal tool format --check src spec` EXIT=0；`crystal build --no-codegen src/cli.cr` EXIT=0；`crystal build src/cli.cr -o bin/celerite.exe` EXIT=0；新 binary 为 15,581,252 bytes、SHA-256 `7C4CCC6A16E58571B8F935E20AEB1B632F43042B001323D9008486B7F6569A6B`，设置 `CELERITE_TEST_BINARY=C:/temp/celerite-t333/bin/celerite.exe` 后 `crystal spec spec/m7_doctor_settings_spec.cr --no-color` = **6 examples, 0 failures, 0 errors, 0 pending（5.12s）**。修复前 `C:/temp/celerite-t330/bin/celerite.exe`（SHA-256 `B2363E0AEF8751F6A7F0421CBF10ED0B0F19DBD4544ABADC5B2EA685C39A9B77`）重跑同 spec = **6 examples, 1 failures, 0 errors, 0 pending（4.23s）**，唯一失败正是 stdout 多出 Fetching/Resolving 两行；无冲突 doctor/check 家族 = **21 examples, 0 failures, 0 errors, 0 pending（10.29s）**。
+- 边界：只收口 doctor 的 path/path.system 冲突早退顺序，不宣称 2.7.2 差分、全量 spec、Rails、CI 或完整 install 家族已验证。未改 resolution/benchmark/Rails/workflow/roadmap/compat-report；仅有两条既存 `File.executable?` deprecation（`src/celerite/cli/commands_install.cr:2121,2184`），与本修复无关。
+- 生效：task-326
+- 取代：无
