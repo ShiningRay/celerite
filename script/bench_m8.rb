@@ -766,11 +766,11 @@ module BenchM8
       end
       normalized = rows.reject { |row| row["basename"] == @options.oracle_spec }
       {
-        "rows" => rows,
-        "raw_count" => rows.length,
-        "raw_sha256" => manifest_digest(rows),
-        "normalized_count" => normalized.length,
-        "normalized_sha256" => manifest_digest(normalized)
+        rows: rows,
+        raw_count: rows.length,
+        raw_sha256: manifest_digest(rows),
+        normalized_count: normalized.length,
+        normalized_sha256: manifest_digest(normalized)
       }
     end
 
