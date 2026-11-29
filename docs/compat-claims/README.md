@@ -336,6 +336,7 @@
 | C-M7-8-023 | 锁平台生成按 `Gem::Platform` 兼容性避免重复追加 local | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `'crystal tool format --check src spec'；'crystal build --no-codegen src…` |
 | C-M7-8-024 | Bundler 4.0.24 `outdated` 的 Release Date 读取 latest gem 包，2.7.2 不增加该列 | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `'crystal tool format --check src spec'；'shards build'；'crystal build -…` |
 | C-M7-8-025 | solve_batch 在同源候选缺失时回落旧 resolver，保留 no-matching-version 的 exit 7 | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `2026-11-29 在 'C:\Temp\celerite-t328' 补齐 MSYS2 PATH 后执行：'crystal tool f…` |
+| C-M7-8-026 | check 按平台兼容性判断、无变化 install 不触发 remote compatibility/stale probe | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `2026-11-29 在 'C:\Temp\celerite-t332' 用完整 PATH（Node/MSYS2/Ruby40/Git/GN…` |
 | C-M7-8-027 | doctor 在 path/path.system 冲突时先打印两条通知，再于解析进度前以 exit 15 失败 | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `2026-11-29 在 'C:/Temp/celerite-t333' 执行：'crystal tool format --check s…` |
 | C-M7-9-001 | `VersionUnion` 的区间扫描不再提前耗尽无上界一侧，多 `!=` 排除的 union 保持完整 | 已实现 | [M7-9-rails-regression.md](M7-9-rails-regression.md) | `'crystal spec spec/m7_resolver_version_union_intersect_spec.cr'` |
 | C-M7-9-002 | 锁文件按本地平台变体物化，不退回 ruby 变体 | 已实现 | [M7-9-rails-regression.md](M7-9-rails-regression.md) | `'crystal spec spec/m7_platform_variant_selection_spec.cr'；'bash script…` |
@@ -415,5 +416,5 @@
 | C-cross-013 | 连续 `Installing` 行的行序在参考侧由并行安装线程决定，差分归一化把 `Fetching` 与 `Installing` 连续行一并排序 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential pristine-named binstubs-shebang'` |
 | C-cross-014 | `GemfileNotFound` 消息按统一的 `word_wrap` 折行：短路径单行、超列宽折行，与参考三形态逐字一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'；'crystal spec spec/m7…` |
 
-合计 303 条断言（已实现 255 · 已声明差异 35 · 未实现 4 · 未验证 4 · 已取代 5）。
+合计 304 条断言（已实现 256 · 已声明差异 35 · 未实现 4 · 未验证 4 · 已取代 5）。
 <!-- END GENERATED INDEX -->
