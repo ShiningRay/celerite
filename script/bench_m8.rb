@@ -360,6 +360,7 @@ module BenchM8
       )
       compiled = compiled_status.success? && compiled_out.strip == "compiled"
       @options.ruby_modes.each do |mode|
+        expected_output = mode == "on" ? "enabled" : "disabled"
         code = if mode == "on"
           'abort "YJIT unavailable" unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?; puts "enabled"'
         else
@@ -369,10 +370,12 @@ module BenchM8
           { "RUBYOPT" => "", "RUBY_YJIT_ENABLE" => mode == "on" ? "1" : "0", "LC_ALL" => "C" },
           @options.ruby, "-e", code
         )
-        enabled = status.success?
+        probe_succeeded = compiled && status.success? && stdout.strip == expected_output
+        enabled = probe_succeeded && stdout.strip == "enabled"
         @probes[mode] = {
           "compiled" => compiled,
           "requested" => mode,
+          "probe_succeeded" => probe_succeeded,
           "enabled" => enabled,
           "exit_status" => status.exitstatus,
           "stdout" => stdout,
@@ -380,7 +383,7 @@ module BenchM8
           "compiled_probe_stdout" => compiled_out,
           "compiled_probe_stderr" => compiled_err
         }
-        unless enabled
+        unless probe_succeeded
           raise Error, "YJIT #{mode} probe failed closed: #{stderr.strip}"
         end
       end
