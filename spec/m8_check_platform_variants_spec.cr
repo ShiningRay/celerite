@@ -132,6 +132,33 @@ describe "task-290 check with multi-platform locks" do
     end
   end
 
+  it "treats a GNU-specific Linux lock as satisfying a generic local Linux platform" do
+    pending! "requires generic x86_64-linux host" unless t290_native_platform == "x86_64-linux"
+    lockfile = t290_lock(["-x86_64-linux-gnu"], ["x86_64-linux-gnu"])
+
+    with_project(t290_project(lockfile, {
+      t290_spec_file("nokogiri-1.19.7-x86_64-linux-gnu") => "Gem::Specification.new\n",
+    })) do
+      code, out, err = t290_capture_check
+      code.should eq(0), "stdout=#{out}\nstderr=#{err}"
+      out.should eq("The Gemfile's dependencies are satisfied\n")
+      err.should eq("")
+    end
+  end
+
+  it "still announces resolution for a foreign musl-only Linux lock" do
+    pending! "requires generic x86_64-linux host" unless t290_native_platform == "x86_64-linux"
+    lockfile = t290_lock(["-x86_64-linux-musl"], ["x86_64-linux-musl"])
+
+    with_project(t290_project(lockfile, {
+      t290_spec_file("nokogiri-1.19.7-x86_64-linux-musl") => "Gem::Specification.new\n",
+    })) do
+      code, out, _err = t290_capture_check
+      code.should eq(1)
+      out.should eq("Resolving dependencies...\n")
+    end
+  end
+
   it "uses the ruby variant when the lock has no current native variant" do
     foreign = t290_foreign_platform
     lockfile = t290_lock(["-#{foreign}", ""], [foreign, "ruby"])

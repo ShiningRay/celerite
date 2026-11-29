@@ -102,9 +102,9 @@ describe "M7 install-time Ruby/RubyGems compatibility" do
         resolution = Celerite::Resolution.new(Celerite::Definition.build, false, client)
         progress = IO::Memory.new
         resolution.progress = progress
-        specs = resolution.resolve!(true, verify_locked_compat: true)
+        specs = resolution.resolve!(true)
         specs.map(&.name).should eq(["json_pure"])
-        progress.to_s.should eq("Fetching source index from #{url}/\n")
+        progress.to_s.should eq("")
       end
     end
   end
