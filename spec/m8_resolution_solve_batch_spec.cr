@@ -31,28 +31,57 @@ module Celerite
       end
     end
 
-    it "prints Resolving dependencies exactly once after an accepted batch response" do
+    it "prints Resolving dependencies exactly once after replaying accepted batch progress" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("success") do |client, log|
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           resolution.resolve!
           output = resolution.progress.as(IO::Memory).to_s
           output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-          output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+          output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
           resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
         end
       end
     end
 
-    it "prints one legacy resolving line before replaying fallback index progress" do
+    it "prints one legacy resolving line after replaying fallback index progress" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("unknown_op") do |client, log|
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           resolution.resolve!.map(&.name).should eq(["alpha"])
           output = resolution.progress.as(IO::Memory).to_s
           output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-          output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+          output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
           resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+        end
+      end
+    end
+
+    it "prints Resolving after replaying legacy setup progress" do
+      with_resolution_batch_project do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          evaluation = resolution_batch_evaluation(batch.evaluation, "2.7.2")
+          resolution = Resolution.from_evaluation(definition, evaluation, client, batch.fingerprint)
+          resolution.resolve!.map(&.name).should eq(["alpha"])
+          output = resolution.progress.as(IO::Memory).to_s
+          output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+        end
+      end
+    end
+
+    it "replays fallback progress before a frozen stale-lock early return" do
+      with_resolution_batch_project(true) do |_dir, definition, batch|
+        definition.lockfile!.sources.first.specs.first.dependencies << Celerite::Lockfile::SpecDependency.new("beta", nil)
+        definition.config.set_temporary("frozen", true)
+        with_resolution_batch_server("unknown_op") do |client, _log|
+          resolution = Task303FallbackProgressResolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          resolution.progress = IO::Memory.new
+          expect_raises(Celerite::IncorrectLockfileDependenciesError) { resolution.resolve! }
+          output = resolution.progress.as(IO::Memory).to_s
+          output.index("candidate fallback progress\n").should eq(0)
+          output.lines.count { |line| line.starts_with?("Fetching source index from") }.should eq(1)
+          output.should_not contain("Resolving dependencies...")
         end
       end
     end
@@ -101,7 +130,7 @@ module Celerite
             entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
             output = resolution.progress.as(IO::Memory).to_s
             output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-            output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
           end
         end
       end
@@ -208,7 +237,7 @@ module Celerite
 
             output = resolution.progress.as(IO::Memory).to_s
             output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-            output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
             resolution.resolved_specs.map(&.name).should eq(["alpha"])
             resolution.build_base_requirements(Set(String).new).keys.sort.should eq(["alpha"])
           end
@@ -222,7 +251,7 @@ module Celerite
           first = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           first.resolve!.map(&.name).should eq(["alpha"])
           first_output = first.progress.as(IO::Memory).to_s
-          first_output.index("Resolving dependencies...").not_nil!.should be < first_output.index("Fetching source index from").not_nil!
+          first_output.index("Fetching source index from").not_nil!.should be < first_output.index("Resolving dependencies...").not_nil!
 
           payload = resolution_batch_log(log).find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
           response = client.solve_batch(Celerite::Bridge::SolveBatch::Request.parse(payload))
@@ -275,7 +304,7 @@ module Celerite
             end
             output = resolution.progress.as(IO::Memory).to_s
             output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
-            output.index("Resolving dependencies...").not_nil!.should be < output.index("Fetching source index from").not_nil!
+            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
             entries = resolution_batch_log(log)
             entries.count { |entry| entry["op"] == "solve_batch" }.should eq(1)
             entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
@@ -347,6 +376,19 @@ module Celerite
         end
       end
     end
+  end
+end
+
+class Task303FallbackProgressResolution < Celerite::Resolution
+  def self.from_evaluation(definition : Celerite::Definition,
+                           evaluation : Celerite::Bridge::GemfileEvaluation,
+                           bridge : Celerite::Bridge::Client,
+                           fingerprint : Celerite::Bridge::EvalFingerprint? = nil) : Task303FallbackProgressResolution
+    new(definition, false, bridge, evaluation, fingerprint)
+  end
+
+  private def try_solve_batch(deps : Array(Celerite::Resolver::DepSpec)) : Tuple(Bool, String)
+    {false, "candidate fallback progress\n"}
   end
 end
 

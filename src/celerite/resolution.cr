@@ -1215,25 +1215,25 @@ module Celerite
     # must not require the very index probes the batch path is meant to avoid.
     private def try_solve_batch(deps : Array(Resolver::DepSpec)) : Tuple(Bool, String)
       # Candidate discovery can fetch a cold index before the legacy resolver is
-      # entered. Buffer that progress so a successful batch solve can announce
-      # resolution first. When the bridge declines the request, carry the same
-      # bytes into the legacy setup so its success/failure decides whether the
-      # fetch precedes or follows the resolving announcement.
+      # entered. Buffer that progress: the reference fetches a file source's root
+      # index before Resolver.start announces resolution. When the bridge declines
+      # the request, carry the same bytes into the legacy setup so its success or
+      # failure decides the final ordering.
       progress : IO = @progress
       captured : IO::Memory = IO::Memory.new
       begin
         @progress = captured
         solved = solve_batch_candidate(deps)
         if solved
-          progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
           progress << captured.to_s
+          progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
           {true, ""}
         else
           {false, captured.to_s}
         end
       rescue ex : SolveFailureError | GemNotFoundError
-        progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
         progress << captured.to_s
+        progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
         raise ex
       rescue ex : Bridge::BridgeError | SolveBatch::Error | CompactIndex::Error
         # A bridge/protocol/transport failure must not change user-visible output.
@@ -1872,6 +1872,10 @@ module Celerite
       # dependency mismatch (`lazy_specification.rb:259-270`) instead of
       # re-resolving, so validate before the reuse decision is taken.
       if @definition.lockfile_exists? && (@definition.config["frozen"] == true || @autoheal_locked_edges)
+        unless fallback_progress.empty?
+          @progress << fallback_progress
+          fallback_progress = ""
+        end
         @resolved_specs = materialize_locked
         if (stale = stale_locked_dependency_full_names).any?
           if @definition.config["frozen"] == true
@@ -2613,9 +2617,9 @@ module Celerite
 
       base_requirements = build_base_requirements(unlocked)
       # Source discovery and Orchestrator construction can both fetch before the
-      # legacy solver starts. Buffer that setup so successful runs announce first,
-      # while transport/index failures replay the real progress without claiming
-      # resolution began. The solve itself remains unbuffered.
+      # legacy solver starts. Buffer that setup so successful runs replay it before
+      # announcing resolution, while transport/index failures replay only the real
+      # progress without claiming resolution began. The solve itself remains unbuffered.
       progress : IO = @progress
       captured : IO::Memory = IO::Memory.new
       constructing_orchestrator = false
@@ -2648,9 +2652,9 @@ module Celerite
       ensure
         @progress = progress
       end
-      progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
       progress << fallback_progress
       progress << captured.to_s
+      progress.puts "Resolving dependencies..." if @show_resolving && !@local_only
       decisions = solve_with_relaxation(source, deps, prerelease_exceptions, unlocked, orchestrator)
       specs = decisions_to_specs(decisions, index, locked_index)
       @progress.puts "Resolving dependencies..." if @show_resolving && @local_only
