@@ -584,6 +584,15 @@ check("gemspec manifest keys and TSV cover populated and empty specification tre
     assert(File.binread(tsv_path) == header + "\n", "empty gemspec TSV is not header-only")
     assert(File.readlines(tsv_path, chomp: true) == [header], "empty gemspec TSV row count mismatch")
   end
+
+  original_win_platform = Gem.method(:win_platform?)
+  Gem.define_singleton_method(:win_platform?) { true }
+  begin
+    relative = driver.send(:relative_to, "C:/Temp/X/MixedDir/File.gemspec", "C:/temp/x")
+    assert(relative == "MixedDir/File.gemspec", "Windows relative path comparison ignored case: #{relative.inspect}")
+  ensure
+    Gem.define_singleton_method(:win_platform?, original_win_platform)
+  end
 end
 
 check("proc stat parsing is identity-aware and fails closed") do

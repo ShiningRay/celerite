@@ -1077,7 +1077,12 @@ module BenchM8
     def relative_to(path, root)
       expanded_path = File.expand_path(path).tr("\\", "/")
       expanded_root = File.expand_path(root).tr("\\", "/")
-      expanded_path.delete_prefix(expanded_root + "/")
+      prefix = expanded_root + "/"
+      if Gem.win_platform? && expanded_path[0, prefix.length]&.casecmp?(prefix)
+        expanded_path[prefix.length..]
+      else
+        expanded_path.delete_prefix(prefix)
+      end
     end
 
     def relative_to_out(path)
