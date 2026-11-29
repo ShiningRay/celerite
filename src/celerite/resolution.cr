@@ -381,7 +381,7 @@ module Celerite
       @current_base_requirements = {} of String => Gem::Requirement
       @current_index = {} of String => Array(Resolver::IndexSpec)
       @prerelease_available = Set(String).new
-      @bundler_cache_path = nil
+      @bundler_cache_path = query_bundler_cache_path
       @resolved_specs = [] of ResolvedSpec
       @lock_extra_specs = [] of ResolvedSpec
       @root_dependency_names = [] of String
