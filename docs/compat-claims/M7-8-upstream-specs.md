@@ -221,3 +221,13 @@
 - 边界：两条真实 CLI 回归分别覆盖 file:// 索引+预装 preset+空 Bundler CHECKSUMS 行，以及 lock→install 保留传递依赖；修前负例均只缺 Bundler 自摘要。format、no-codegen、binary build 与 targeted spec 已通过；双 profile 定向差分本阁臣未运行。本修复只针对 Bundler 4.x，不改变 Bundler 2.7.2 的 CHECKSUMS 删除逻辑，不硬编码 cache path 或 digest，不勾选路线图。
 - 生效：task-315
 - 取代：无
+
+## C-M7-8-023 锁平台生成按 `Gem::Platform` 兼容性避免重复追加 local
+
+- 状态：已实现
+- 参考行为（4.0.24）：`vendor/reference/v4.0.24/definition.rb:844-847` 的 `current_platform_locked?` 用 `Bundler.local_platform === bundle_platform` 判断已有锁平台是否覆盖本机；`:850-857` 的 `add_current_platform` 在已有兼容且最具体的锁平台时不再追加 local，只有无兼容平台才写入 `Bundler.local_platform`。
+- 我方行为：`src/celerite/resolution.cr:395-403` 新增可注入 local 的 `Resolution.current_platform_locked?`，按 exact local、generic `ruby`、`local.match?(locked_platform)` 逐项判断；`:3279-3288` 的锁重写/生成入口接受显式 local 以便跨主机回归；`:3371` 将原来的字符串 `includes?` 改为该语义判断，从而已有 `x86_64-linux-gnu` 时不再额外写入 `x86_64-linux`。force ruby 仍在原分支只加 `ruby`，added/removed/normalize 顺序未改。
+- 判据：`crystal tool format --check src spec`；`crystal build --no-codegen src/cli.cr`；`crystal build src/cli.cr -o bin/celerite.exe`；`crystal spec spec/m7_current_platform_locked_spec.cr --no-color`（13 examples, 0 failures, 0 errors, 0 pending）；`ruby script/compat-claims-index --check`；`git diff --check`。
+- 边界：task-319 按首辅裁定占用 023，022 保留给 task-315；新增 spec 覆盖 GNU Linux、无兼容、Linux ruby-only、Windows ruby-only/universal-mingw、第三平台、force ruby、add/remove/normalize。首辅完整 PATH 独立复验 format/build/13/0/claims/diff 均通过；Rails 8.0.2 Ubuntu smoke 的 8 样本 lock SHA mismatch 修复效果仍待重跑，完整 spec、differential 与 CI 未在本任务执行。
+- 生效：task-319
+- 取代：无
