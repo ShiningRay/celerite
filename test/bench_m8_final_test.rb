@@ -235,6 +235,45 @@ check("options accept every required explicit path and per-tier timeout") do
   end
 end
 
+check("seed preparation installs with cold timeout and checks with hot timeout") do
+  options = BenchM8::Options.new
+  options.scratch = File.join(Dir.tmpdir, "m8-seed-scratch")
+  options.out = File.join(Dir.tmpdir, "m8-seed-out")
+  driver = BenchM8::Driver.new(options)
+  calls = []
+  driver.define_singleton_method(:prepare_work) do |work|
+    calls << [:prepare_work, work]
+  end
+  driver.define_singleton_method(:command_for) do |side, tier|
+    calls << [:command_for, side, tier]
+    ["#{side}-#{tier}"]
+  end
+  driver.define_singleton_method(:run_unmeasured) do |**arguments|
+    calls << [:run_unmeasured, arguments]
+  end
+
+  work = driver.send(:prepare_seed, "celerite", "hot", "off")
+  expected_work = File.join(driver.instance_variable_get(:@scratch), "units", "celerite/hot/off")
+  expected_out = driver.instance_variable_get(:@out)
+  expected_calls = [
+    [:prepare_work, expected_work],
+    [:command_for, "celerite", "install"],
+    [:run_unmeasured, {
+      command: ["celerite-install"], mode: "off", work: expected_work,
+      raw: File.join(expected_out, "seeds", "celerite/hot/off", "install"),
+      tier: "cold", label: "celerite seed"
+    }],
+    [:command_for, "celerite", "hot"],
+    [:run_unmeasured, {
+      command: ["celerite-hot"], mode: "off", work: expected_work,
+      raw: File.join(expected_out, "seeds", "celerite/hot/off", "check"),
+      tier: "hot", label: "celerite seed check"
+    }]
+  ]
+  assert(work == expected_work, "seed work path changed: #{work.inspect}")
+  assert(calls == expected_calls, "seed calls mismatch:\n#{calls.inspect}")
+end
+
 check("options enforce mode-specific matrix and required values") do
   assert(option_error(["--baseline-sha", "abc"]), "short baseline accepted")
   assert(option_error(["--baseline-sha", "a" * 40, "--runs"]), "missing option value accepted")
