@@ -704,6 +704,62 @@ check("solver probe execution fails closed after a nonzero lock fixture") do
   end
 end
 
+check("solver probe fails closed when the trace has no solve_batch (old-binary negative control)") do
+  # Simulates a pre-solve binary: lock succeeds, exit 0, lock parity holds, but the
+  # bridge trace never emits solve_batch. This must be rejected at the execution
+  # layer, proving the positive CI evidence is not a false green (audit #4).
+  Dir.mktmpdir("m8-solver-negative") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch")
+    ])
+    FileUtils.mkdir_p(options.out)
+    reference_lock = "reference lock bytes\n"
+    File.binwrite(File.join(options.out, "Gemfile"), "gem 'rails', '8.0.2'\n")
+    File.binwrite(File.join(options.out, "Gemfile.lock"), reference_lock)
+    driver = BenchM8::Driver.new(options)
+    captured = nil
+    fake_collector = Object.new
+    fake_collector.define_singleton_method(:run) do |_command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:|
+      captured = [chdir, timeout_s]
+      File.binwrite(stdout_path, "")
+      File.binwrite(stderr_path, "bridge: procs=1 rpc=2 req_bytes=20 resp_bytes=40\n")
+      # Only evaluate_batch emits — the old binary had no solve_batch operation.
+      write_solver_trace(env.fetch("M8_SOLVER_TRACE"), [
+        solver_trace_row(id: 1, op: "evaluate_batch", ok: true)
+      ])
+      # Produced lock is byte-identical to reference: isolate the failure to the
+      # missing solve, so lock parity cannot mask the negative control.
+      File.binwrite(File.join(chdir, "Gemfile.lock"), reference_lock)
+      { exit_status: 0, signal: nil, timed_out: false }
+    end
+    original_new = BenchM8::LinuxCollector.method(:new)
+    BenchM8::LinuxCollector.define_singleton_method(:new) { |*_args, **_kwargs| fake_collector }
+    error = nil
+    begin
+      driver.send(:execute_solver_probe_mode, "off")
+    rescue BenchM8::Error => caught
+      error = caught
+    ensure
+      BenchM8::LinuxCollector.define_singleton_method(:new, original_new)
+    end
+    assert(error&.message&.include?("no successful solve_batch"),
+      "old-binary trace without solve_batch was accepted: #{error&.message.inspect}")
+    assert(captured && captured[1] == options.cold_timeout,
+      "negative control did not run the cold lock probe with the configured timeout")
+    sidecar_path = File.join(options.out, "off", "solver-sidecar.json")
+    assert(File.file?(sidecar_path), "rejected negative control did not persist its sidecar")
+    sidecar = JSON.parse(File.read(sidecar_path))
+    assert(sidecar["solve_count"] == 0 && sidecar["eval_count"] == 1,
+      "sidecar misreported the absent solve: #{sidecar.inspect}")
+    assert(sidecar["solver_op_sequence"] == %w[evaluate_batch],
+      "sidecar rewrote the no-solve operation sequence")
+    assert(sidecar["lock_parity"], "negative control was confounded by lock parity")
+    assert(sidecar["errors"].any? { |e| e.include?("no successful solve_batch") },
+      "sidecar omitted the no-solve rejection: #{sidecar['errors'].inspect}")
+  end
+end
+
 check("RPC parsing fails closed for missing, malformed and duplicate counters") do
   driver = BenchM8::Driver.new(BenchM8::Options.parse(["--baseline-sha", "a" * 40]))
   assert(driver.send(:parse_rpc, "bridge: procs=2 rpc=3 req_bytes=4 resp_bytes=5\n") == [2, 3, 4, 5], "labelled RPC failed")
