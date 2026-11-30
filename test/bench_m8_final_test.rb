@@ -704,6 +704,98 @@ check("solver probe execution fails closed after a nonzero lock fixture") do
   end
 end
 
+check("solver probe report accepts real CI Linux positive artifact and rejects real old-binary artifact without solve_batch") do
+  Dir.mktmpdir("m8-solver-real-artifacts") do |directory|
+    options = BenchM8::Options.parse([
+      "--solver-probe-only", "--out", File.join(directory, "out"),
+      "--scratch", File.join(directory, "scratch")
+    ])
+    driver = BenchM8::Driver.new(options)
+    metrics = { exit_status: 0, signal: nil, timed_out: false }
+
+    # Positive control: real CI Linux artifact from run 46422265864 (baseline 44b62f4, task-331)
+    # solver/off trace: evaluate_batch -> bundler_cache_file -> ruby_environment -> solve_batch(ok) -> installed_specs
+    positive_trace = File.join(directory, "positive-trace.jsonl")
+    positive_stderr = File.join(directory, "positive-stderr.txt")
+    write_solver_trace(positive_trace, [
+      { "id" => 1, "op" => "evaluate_batch", "request_bytes" => 178, "response_bytes" => 1759,
+        "request_sha256" => "4f174f2ebd349a801f66ebea1c2475dc1d07ee871079f48f7d566154a3747f7a",
+        "response_sha256" => "9a712f1f5ad697d5fda7b790b228dccbf78b864ac8371bc8f7c07ab0da760998",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 2, "op" => "bundler_cache_file", "request_bytes" => 76, "response_bytes" => 144,
+        "request_sha256" => "3abd4750117eb6dce3f7a760658f2828e62b39c26dc954e6379c240fe7d0928a",
+        "response_sha256" => "797c147051d7bf345b8529900522e62c593ae9992ee36e94c9e975589a89ff06",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 3, "op" => "ruby_environment", "request_bytes" => 80, "response_bytes" => 1698,
+        "request_sha256" => "d450c7fa0d2603d93fb8fdf790a2d12dc48917972e1e475ae3efd3b521b1c66f",
+        "response_sha256" => "74beaf1c896c0de5302d54a4e42797503555bf427fc6f059a38728768f0ccb10",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 4, "op" => "solve_batch", "request_bytes" => 7262942, "response_bytes" => 34923,
+        "request_sha256" => "6d310de0de23af250d4828fedac78c10ac5734e6924cb5497adfee3381ca4842",
+        "response_sha256" => "8d2aa782ff7e7c28c625d55c36710d796fa41d15c230de39c205ecc5a36679a2",
+        "ok" => true, "error_category" => nil, "schema" => "celerite.solve_batch/3" },
+      { "id" => 5, "op" => "installed_specs", "request_bytes" => 55, "response_bytes" => 23321,
+        "request_sha256" => "b608805c85e6d12d07d8a112dab5544c753ae4a0b951bb9214b6faa5f806e3d6",
+        "response_sha256" => "1a3de145b0733a5e4e96b5ea56cd0c8a846583a12b1d0efd62037e50d1f74859",
+        "ok" => true, "error_category" => nil, "schema" => nil }
+    ])
+    File.binwrite(positive_stderr, "bridge: procs=1 rpc=5 req_bytes=7263331 resp_bytes=61840\n")
+    reference_lock_sha = "4cb06c5782d097e30cb4efc218214803deca217a3fe2efe14f887a9b34d87ee5"
+    positive_sidecar, positive_errors = driver.send(:solver_probe_report,
+      mode: "off", metrics: metrics, trace_path: positive_trace, stderr_path: positive_stderr,
+      lock_sha256: reference_lock_sha, reference_lock_sha256: reference_lock_sha)
+    assert(positive_errors.empty?, "real positive artifact rejected: #{positive_errors.join(',')}")
+    assert(positive_sidecar["solve_count"] == 1 && positive_sidecar["eval_count"] == 1,
+      "real positive artifact solve/eval counts mismatch")
+    assert(positive_sidecar["solver_op_sequence"] == %w[evaluate_batch solve_batch],
+      "real positive artifact sequence mismatch")
+    assert(positive_sidecar["rpc_procs"] == 1 && positive_sidecar["rpc_count"] == 5,
+      "real positive artifact RPC evidence mismatch")
+    assert(positive_sidecar["lock_parity"], "real positive artifact lock parity mismatch")
+    assert(positive_sidecar["failed_categories"].empty?, "real positive artifact reported failed categories")
+    assert(positive_sidecar["errors"].empty?, "real positive artifact reported errors")
+
+    # Negative control: real CI Linux artifact from run 46255453249 (baseline 8ab0a34, task-327 前真旧 binary)
+    # trace has evaluate_batch but no solve_batch; lock exited 0 with identical lock SHA (same cold scenario baseline),
+    # proving the benchmark gate fails closed on a genuine pre-solve-batch binary rather than only synthetic traces.
+    negative_trace = File.join(directory, "negative-trace.jsonl")
+    negative_stderr = File.join(directory, "negative-stderr.txt")
+    write_solver_trace(negative_trace, [
+      { "id" => 1, "op" => "evaluate_batch", "request_bytes" => 178, "response_bytes" => 1759,
+        "request_sha256" => "f2bf8477814782c50f36bc8a1eb014db2ffbf420963ddca28d6ea35bce7ce513",
+        "response_sha256" => "32673800dc6da1056d912ba6863e616f5b2fc2a767d5ba245a95b70ee68581dd",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 2, "op" => "bundler_cache_file", "request_bytes" => 76, "response_bytes" => 144,
+        "request_sha256" => "3abd4750117eb6dce3f7a760658f2828e62b39c26dc954e6379c240fe7d0928a",
+        "response_sha256" => "797c147051d7bf345b8529900522e62c593ae9992ee36e94c9e975589a89ff06",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 3, "op" => "ruby_environment", "request_bytes" => 80, "response_bytes" => 1698,
+        "request_sha256" => "d450c7fa0d2603d93fb8fdf790a2d12dc48917972e1e475ae3efd3b521b1c66f",
+        "response_sha256" => "cd5ddf7563b1b8d6448aba31ef471a790df9a60c6742879d99ec6dcf3bdbeeb5",
+        "ok" => true, "error_category" => nil, "schema" => nil },
+      { "id" => 4, "op" => "installed_specs", "request_bytes" => 55, "response_bytes" => 23321,
+        "request_sha256" => "37d1eea7d3122349af5fd93740a1099094ee89a975e08a177806ffc169d84276",
+        "response_sha256" => "d9cce0c9cd98090df0301f69550efb2fb41189e593cf9c4eb56628fc695318dd",
+        "ok" => true, "error_category" => nil, "schema" => nil }
+    ])
+    File.binwrite(negative_stderr, "bridge: procs=1 rpc=4 req_bytes=389 resp_bytes=26918\n")
+    old_lock_sha = "6a535375a957c9336b85620d26e000de835b13e4fba21547db94739f44aea09e"
+    negative_sidecar, negative_errors = driver.send(:solver_probe_report,
+      mode: "off", metrics: metrics, trace_path: negative_trace, stderr_path: negative_stderr,
+      lock_sha256: old_lock_sha, reference_lock_sha256: old_lock_sha)
+    assert(negative_sidecar["solve_count"] == 0, "real old-binary artifact unexpectedly reported solve_batch")
+    assert(negative_sidecar["eval_count"] == 1, "real old-binary artifact lost evaluate_batch evidence")
+    assert(negative_sidecar["solver_op_sequence"] == ["evaluate_batch"],
+      "real old-binary artifact sequence should contain only evaluate_batch")
+    assert(negative_sidecar["rpc_procs"] == 1 && negative_sidecar["rpc_count"] == 4,
+      "real old-binary artifact RPC evidence mismatch")
+    assert(negative_sidecar["lock_parity"], "lock parity should be isolated from the solve failure")
+    assert(negative_sidecar["failed_categories"].empty?, "real old-binary artifact had failed bridge categories")
+    assert(negative_errors.include?("no successful solve_batch"),
+      "real old-binary artifact was not rejected: #{negative_errors.join(',')}")
+  end
+end
+
 check("solver probe fails closed when the trace has no solve_batch (old-binary negative control)") do
   # Simulates a pre-solve binary: lock succeeds, exit 0, lock parity holds, but the
   # bridge trace never emits solve_batch. This must be rejected at the execution
