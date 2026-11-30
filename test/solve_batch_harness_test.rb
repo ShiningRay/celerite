@@ -20,6 +20,14 @@ def assert(condition, message)
   raise message unless condition
 end
 
+def assert_raises
+  yield
+  raise "SENTINEL: expected an exception but none was raised"
+rescue StandardError => error
+  raise error if error.message.start_with?("SENTINEL:")
+  error
+end
+
 def run_harness(raw, chdir: TEST_ROOT)
   Open3.capture3(RbConfig.ruby, HARNESS, stdin_data: raw, chdir: chdir)
 end
@@ -255,6 +263,94 @@ check("bridge bounds an oversized solve_batch response and continues") do
     solver = responses[0].dig("result")
     assert(responses[0]["ok"] && solver["schema"] == "celerite.solve_batch/3" && !solver["ok"] && solver.dig("result", "failure", "class") == "response_too_large", responses[0].to_json)
     assert(responses[1]["ok"] && responses[1]["id"] == 12, responses[1].to_json)
+  end
+end
+
+check("candidate, name and source count limits hold at the exact boundary and reject +1") do
+  base = seal("promotion_patch")
+  proto_candidate = base["candidates_by_source"]["default"].first
+
+  # candidate count: keep app reachable (name "app"), pad with distinct versions.
+  def pad_candidates(base, total)
+    request = Marshal.load(Marshal.dump(base))
+    template = request["candidates_by_source"]["default"].first
+    (total - request["candidates_by_source"]["default"].length).times do |i|
+      filler = Marshal.load(Marshal.dump(template))
+      filler["version"] = "0.0.#{i}"
+      filler["checksum"] = nil
+      request["candidates_by_source"]["default"] << filler
+    end
+    refresh_closure!(request)
+    request
+  end
+
+  at_limit = pad_candidates(base, Celerite::SolveBatch::MAX_CANDIDATES)
+  Celerite::SolveBatch.validate_semantics!(at_limit)
+  over = pad_candidates(base, Celerite::SolveBatch::MAX_CANDIDATES + 1)
+  error = assert_raises { Celerite::SolveBatch.validate_semantics!(over) }
+  assert(error.message.include?("candidate count exceeds"), error.message)
+
+  # source count: clone the source with distinct ids/identities and matching buckets.
+  def pad_sources(base, total)
+    request = Marshal.load(Marshal.dump(base))
+    template = request["evaluation"]["sources"].first
+    app_candidates = Marshal.load(Marshal.dump(request["candidates_by_source"]["default"]))
+    sources = []
+    buckets = {}
+    total.times do |i|
+      source_id = i.zero? ? "default" : "s#{i}"
+      source = Marshal.load(Marshal.dump(template))
+      source["source_id"] = source_id
+      source["name"] = source_id
+      source["identity_sha256"] = Celerite::SolveBatch.source_identity(source)
+      sources << source
+      buckets[source_id] = i.zero? ? app_candidates : []
+    end
+    request["evaluation"]["sources"] = sources
+    request["candidates_by_source"] = buckets
+    refresh_closure!(request)
+    request
+  end
+
+  Celerite::SolveBatch.validate_semantics!(pad_sources(base, Celerite::SolveBatch::MAX_SOURCES))
+  error = assert_raises { Celerite::SolveBatch.validate_semantics!(pad_sources(base, Celerite::SolveBatch::MAX_SOURCES + 1)) }
+  assert(error.message.include?("source count exceeds"), error.message)
+end
+
+check("over-limit solve_batch fails boundedly and the same bridge process serves the next request") do
+  base = seal("promotion_patch")
+  source = base["evaluation"]["sources"].first
+  app_candidates = Marshal.load(Marshal.dump(base["candidates_by_source"]["default"]))
+  sources = []
+  buckets = {}
+  (Celerite::SolveBatch::MAX_SOURCES + 1).times do |i|
+    source_id = i.zero? ? "default" : "s#{i}"
+    clone = Marshal.load(Marshal.dump(source))
+    clone["source_id"] = source_id
+    clone["name"] = source_id
+    clone["identity_sha256"] = Celerite::SolveBatch.source_identity(clone)
+    sources << clone
+    buckets[source_id] = i.zero? ? app_candidates : []
+  end
+  base["evaluation"]["sources"] = sources
+  base["candidates_by_source"] = buckets
+  refresh_closure!(base)
+
+  good = bridge_request(20, "solve_batch", seal("promotion_patch"))
+  bad = bridge_request(21, "solve_batch", base)
+  good_again = bridge_request(22, "solve_batch", seal("promotion_patch"))
+  input = [bad, good, good_again].join("\n") + "\n"
+  stdout, stderr, status = run_bridge(input)
+  assert(status.success? && stderr.empty?, "status=#{status.exitstatus}, stderr=#{stderr.inspect}")
+  responses = bridge_responses(stdout)
+  assert(responses.length == 3, stdout)
+  assert(responses[0]["ok"] && !responses[0].dig("result", "ok"), responses[0].to_json)
+  failure = responses[0].dig("result", "result", "failure")
+  assert(failure && failure["category"], responses[0].to_json)
+  assert(["source_unsupported", "internal"].include?(failure["category"]), responses[0].to_json)
+  [1, 2].each do |idx|
+    assert(responses[idx]["ok"] && responses[idx].dig("result", "ok"), responses[idx].to_json)
+    assert(responses[idx].dig("result", "result", "chosen").any? { |spec| spec["name"] == "app" }, responses[idx].to_json)
   end
 end
 

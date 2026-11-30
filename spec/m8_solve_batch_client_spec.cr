@@ -311,6 +311,57 @@ module Celerite
       expect_raises(SolveBatch::TooLargeError) { SolveBatch::Request.parse(" " * (SolveBatch::MAX_REQUEST_BYTES + 1)) }
     end
 
+    it "enforces candidate and source count limits at the exact boundary and rejects +1" do
+      # Candidate count: keep one reachable candidate, pad with distinct versions under the same name.
+      padded_candidate_payload = ->(total : Int32) do
+        payload = solve_batch_payload
+        template = payload["candidates_by_source"]["default"].as_a.first
+        candidates = [template]
+        (total - 1).times do |i|
+          filler = JSON.parse(template.to_json)
+          filler.as_h["version"] = JSON::Any.new("0.0.#{i}")
+          filler.as_h["checksum"] = JSON::Any.new(nil)
+          candidates << filler
+        end
+        set_solve_batch_field(payload, "candidates_by_source", JSON::Any.new({"default" => JSON::Any.new(candidates)}))
+        digest = SolveBatch::Digest.candidate_digest({"default" => candidates})
+        # Keep the declared count at the boundary so the actual-count guard (:604) fires,
+        # not the declared-field range guard (:824).
+        set_solve_batch_field(payload, "candidate_closure.candidate_count", JSON::Any.new(SolveBatch::MAX_CANDIDATES.to_i64))
+        set_solve_batch_field(payload, "candidate_closure.name_count", JSON::Any.new(1_i64))
+        set_solve_batch_field(payload, "candidate_closure.digest", JSON::Any.new(digest))
+        payload
+      end
+
+      SolveBatch::Request.parse(padded_candidate_payload.call(SolveBatch::MAX_CANDIDATES))
+      expect_raises(SolveBatch::ValidationError, "too many candidates") do
+        SolveBatch::Request.parse(padded_candidate_payload.call(SolveBatch::MAX_CANDIDATES + 1))
+      end
+
+      # Source count: clone sources with distinct ids/names; bridge assign recomputes
+      # source_id (default stays, others become source-0001...) so leave the original
+      # "default" candidate bucket intact — candidates_by_source only checks provided
+      # bucket keys are known ids. The +1 case fails at :449 before candidates are read.
+      padded_source_payload = ->(total : Int32) do
+        payload = solve_batch_payload
+        template = payload["evaluation"]["sources"].as_a.first
+        sources = [] of JSON::Any
+        total.times do |i|
+          source = JSON.parse(template.to_json)
+          source.as_h["source_id"] = JSON::Any.new(i == 0 ? "default" : "s#{i}")
+          source.as_h["name"] = JSON::Any.new(i == 0 ? "default" : "s#{i}")
+          sources << source
+        end
+        set_solve_batch_field(payload, "evaluation.sources", JSON::Any.new(sources))
+        payload
+      end
+
+      SolveBatch::Request.parse(padded_source_payload.call(SolveBatch::MAX_SOURCES))
+      expect_raises(SolveBatch::ValidationError, "too many sources") do
+        SolveBatch::Request.parse(padded_source_payload.call(SolveBatch::MAX_SOURCES + 1))
+      end
+    end
+
     it "rejects credential-bearing URIs and values without echoing the secret" do
       payload = solve_batch_payload
       payload["evaluation"]["sources"].as_a.first.as_h["uri_redacted"] = JSON::Any.new("https://user:credential-sentinel@example.org")
