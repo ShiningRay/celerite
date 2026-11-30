@@ -1354,6 +1354,8 @@ module Celerite
       return false_nil if relaxes_locked_version
       candidates = solve_batch_candidate_closure(deps, locked_rows, source_payloads)
       return false_nil unless candidates
+      roots = deps.map(&.name) + locked_rows.map { |row| row[0].name }
+      candidates = prune_solve_batch_candidates(candidates, roots)
       return false_nil unless apply_locked_checksums(candidates, locked_rows)
       parsed_candidates = SolveBatch::Digest.candidates_by_source(JSON::Any.new(candidates.transform_values { |rows| JSON::Any.new(rows) }), source_ids)
       # A missing same-source candidate is Bundler's GemNotFound case, not a
@@ -1704,6 +1706,100 @@ module Celerite
       candidates
     end
 
+    # Historical index entries can depend on gems that no longer have any
+    # candidates (for example actioncable prereleases depending on
+    # celluloid-gems). solve_batch requires every candidate dependency to have
+    # at least one candidate. Remove those entries, cascade through reverse
+    # dependency edges when a name loses its last candidate, then discard names
+    # unreachable from the Gemfile/lock roots. Each candidate and edge is visited
+    # a bounded number of times, avoiding repeated full-closure scans.
+    private def prune_solve_batch_candidates(candidates : Hash(String, Array(JSON::Any)),
+                                             roots : Array(String)) : Hash(String, Array(JSON::Any))
+      flattened = [] of Tuple(String, JSON::Any)
+      name_counts = {} of String => Int32
+      dependents = {} of String => Array(Int32)
+      candidates.each do |source_id, values|
+        values.each do |candidate|
+          index = flattened.size
+          flattened << {source_id, candidate}
+          name = candidate["name"].as_s
+          name_counts[name] = (name_counts[name]? || 0) + 1
+          candidate["dependencies"].as_a.each do |dependency|
+            dependency_name = dependency["name"].as_s
+            (dependents[dependency_name] ||= [] of Int32) << index
+          end
+        end
+      end
+
+      alive = Array(Bool).new(flattened.size, true)
+      removals = [] of Int32
+      flattened.each_with_index do |entry, index|
+        candidate = entry[1]
+        dead = candidate["dependencies"].as_a.any? do |dependency|
+          name_counts[dependency["name"].as_s]?.nil?
+        end
+        if dead
+          alive[index] = false
+          removals << index
+        end
+      end
+
+      cursor = 0
+      while cursor < removals.size
+        index = removals[cursor]
+        cursor += 1
+        name = flattened[index][1]["name"].as_s
+        remaining = name_counts[name] - 1
+        name_counts[name] = remaining
+        next unless remaining == 0
+
+        dependents[name]?.try do |indices|
+          indices.each do |dependent_index|
+            next unless alive[dependent_index]
+
+            alive[dependent_index] = false
+            removals << dependent_index
+          end
+        end
+      end
+
+      by_name = {} of String => Array(JSON::Any)
+      flattened.each_with_index do |entry, index|
+        next unless alive[index]
+
+        candidate = entry[1]
+        name = candidate["name"].as_s
+        (by_name[name] ||= [] of JSON::Any) << candidate
+      end
+
+      reachable = Set(String).new
+      queue = [] of String
+      roots.each { |root| queue << root if reachable.add?(root) }
+      cursor = 0
+      while cursor < queue.size
+        name = queue[cursor]
+        cursor += 1
+        by_name[name]?.try do |values|
+          values.each do |candidate|
+            candidate["dependencies"].as_a.each do |dependency|
+              dependency_name = dependency["name"].as_s
+              queue << dependency_name if reachable.add?(dependency_name)
+            end
+          end
+        end
+      end
+
+      pruned = {} of String => Array(JSON::Any)
+      candidates.each_key { |source_id| pruned[source_id] = [] of JSON::Any }
+      flattened.each_with_index do |entry, index|
+        next unless alive[index]
+
+        source_id, candidate = entry
+        pruned[source_id] << candidate if reachable.includes?(candidate["name"].as_s)
+      end
+      pruned
+    end
+
     private def apply_locked_checksums(candidates : Hash(String, Array(JSON::Any)),
                                        locked_rows : Array(Tuple(Lockfile::Spec, String))) : Bool
       return true unless @definition.lockfile_exists?
@@ -1813,8 +1909,11 @@ module Celerite
       Resolver::IndexSpec.new(candidate.name, Gem::Version.new(candidate.version),
         candidate.platform == "ruby" ? Gem::Platform::RUBY : Gem::Platform.new(candidate.platform),
         dependencies,
-        ruby_requirement ? Gem::Requirement.new(ruby_requirement) : Gem::Requirement.new,
-        rubygems_requirement ? Gem::Requirement.new(rubygems_requirement) : Gem::Requirement.new,
+        # The chosen payload carries Crystal's requirement to_s form, which
+        # joins multiple clauses with ", ". Reuse requirement_from so the same
+        # split used when building the request is applied when consuming it.
+        requirement_from(ruby_requirement),
+        requirement_from(rubygems_requirement),
         checksum: checksum, created_at: created_at)
     end
 

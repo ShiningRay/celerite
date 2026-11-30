@@ -385,7 +385,7 @@
 | C-M8-1-021 | 批次级求解纯数据 schema 与 Bundler 4.0.24 resolver harness（M8 L161 S1） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'ruby test/solve_batch_harness_test.rb' = '24 checks, 0 failures'（含 14…` |
 | C-M8-1-022 | 无 Ruby 快路径按三组 ABI 视图与严格凭据命名空间收口（M8 L164 S8e，task-261） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_lock_fast_path_spec.cr spec/m8_install_fast_path…` |
 | C-M8-1-023 | 解析/安装计划缓存支持原子写入与当前命名空间内裁剪（M8 L165 P2，task-262） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_plan_cache_spec.cr' = '53 examples, 0 failures, …` |
-| C-M8-1-024 | Ruby 桥 solve_batch 操作与有界失败响应（M8 L161 S2） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'ruby test/solve_batch_harness_test.rb' = '35 checks, 0 failures'；'cry…` |
+| C-M8-1-024 | Ruby 桥 solve_batch 操作与有界失败响应（M8 L161 S2） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'ruby test/solve_batch_harness_test.rb' = '37 checks, 0 failures'（task…` |
 | C-M8-1-025 | 无变化 `install` 的 2.7 汇总计数对齐（M8 L164 P4.1，task-265） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr' = '23 examples, 0 fai…` |
 | C-M8-1-026 | 可信 locked-plan 重水合与安装 RPC 削减（M8 L165 P3，task-267） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal tool format --check src spec'、'crystal build --no-codegen src…` |
 | C-M8-1-027 | 默认插件设置下无变化 install 的零 Ruby 快路径（M8 L164，task-269） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr spec/m8_lock_fast_path…` |

@@ -31,6 +31,23 @@ module Celerite
       end
     end
 
+    it "consumes a chosen candidate whose rubygems requirement is a comma-joined string" do
+      with_resolution_batch_project(multi_req: true) do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          specs = resolution.resolve!
+
+          specs.map(&.name).should eq(["alpha"])
+          resolver_spec = specs.first
+          resolver_spec.required_rubygems_version.not_nil!.to_s.should eq(">= 3.2, < 4.1.dev")
+          resolver_spec.required_rubygems_version.not_nil!.constraints.size.should eq(2)
+          resolver_spec.required_rubygems_version.not_nil!.satisfied_by?(Gem::Version.new("3.5.0")).should be_true
+          resolver_spec.required_rubygems_version.not_nil!.satisfied_by?(Gem::Version.new("4.2.0")).should be_false
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+        end
+      end
+    end
+
     it "prints Resolving dependencies exactly once after replaying accepted batch progress" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("success") do |client, log|
@@ -179,6 +196,61 @@ module Celerite
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
           resolution.resolve!.map(&.name).should eq(["alpha"])
           resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+        end
+      end
+    end
+
+    it "prunes dead dependency chains and unreachable candidates before solve_batch" do
+      with_resolution_batch_project do |dir, definition, batch|
+        index = File.join(dir, "index")
+        platform = Celerite::Gem::Platform.local.to_s
+        versions = File.read(File.join(index, "versions"))
+        versions += "alpha 2.0.0-#{platform},2.0.0 info\n"
+        versions += "beta 1.0.0-#{platform},1.0.0 info\n"
+        versions += "delta 1.0.0-#{platform},1.0.0 info\n"
+        versions += "gamma 1.0.0-#{platform},1.0.0 info\n"
+        File.write(File.join(index, "versions"), versions)
+        File.write(File.join(index, "info", "alpha"), File.read(File.join(index, "info", "alpha")) +
+                                                      "2.0.0-#{platform} beta:>= 0,gamma:>= 0 |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n" +
+                                                      "2.0.0 beta:>= 0,gamma:>= 0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+        File.write(File.join(index, "info", "beta"),
+          "---\n1.0.0-#{platform} delta:>= 0 |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n" +
+          "1.0.0 delta:>= 0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+        File.write(File.join(index, "info", "delta"),
+          "---\n1.0.0-#{platform} missing:>= 0 |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n" +
+          "1.0.0 missing:>= 0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+        File.write(File.join(index, "info", "gamma"),
+          "---\n1.0.0-#{platform} |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n" +
+          "1.0.0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          specs = resolution.resolve!
+
+          specs.map(&.name).should eq(["alpha"])
+          specs.first.version.to_s.should eq("1.0.0")
+          request = resolution_batch_log(log).find { |entry| entry["op"] == "solve_batch" }.not_nil!["payload"]
+          request["candidate_closure"]["candidate_count"].as_i.should eq(2)
+          candidates = request["candidates_by_source"].as_h.values.flat_map(&.as_a)
+          candidates.map { |candidate| candidate["name"].as_s }.uniq.should eq(["alpha"])
+          candidates.map { |candidate| candidate["version"].as_s }.uniq.should eq(["1.0.0"])
+        end
+      end
+    end
+
+    it "leaves a top-level candidate with only dead dependencies to the legacy resolver" do
+      with_resolution_batch_project do |dir, definition, batch|
+        index = File.join(dir, "index")
+        platform = Celerite::Gem::Platform.local.to_s
+        File.write(File.join(index, "info", "alpha"),
+          "---\n1.0.0-#{platform} missing:>= 0 |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n" +
+          "1.0.0 missing:>= 0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n")
+
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          error = expect_raises(Celerite::GemNotFoundError) { resolution.resolve! }
+          error.message.to_s.should contain("Could not find gem 'alpha'")
+          resolution_batch_log(log).count { |entry| entry["op"] == "solve_batch" }.should eq(0)
         end
       end
     end
@@ -482,12 +554,13 @@ private def resolution_batch_evaluation(evaluation : Celerite::Bridge::GemfileEv
   Celerite::Bridge::GemfileEvaluation.from_json(raw.to_json)
 end
 
-private def resolution_batch_project_files(beta : Bool, platform : String) : Hash(String, String)
+private def resolution_batch_project_files(beta : Bool, platform : String, multi_req : Bool = false) : Hash(String, String)
+  ruby_req = multi_req ? "rubygems:>= 3.2&< 4.1.dev" : "ruby:< 4"
   files = {
     "Gemfile"            => "",
     "index/specs.4.8.gz" => "",
     "index/versions"     => "created_at: 2026-11-01T00:00:00Z\r\n---\r\nalpha 1.0.0-#{platform},1.0.0 info\r\n",
-    "index/info/alpha"   => "---\n1.0.0-#{platform} |ruby:< 4,checksum:#{resolution_batch_local_checksum}\n1.0.0 |ruby:< 4,checksum:#{resolution_batch_ruby_checksum}\n",
+    "index/info/alpha"   => "---\n1.0.0-#{platform} |#{ruby_req},checksum:#{resolution_batch_local_checksum}\n1.0.0 |#{ruby_req},checksum:#{resolution_batch_ruby_checksum}\n",
   }
   if beta
     files["index/versions"] = "#{files["index/versions"]}beta 1.0.0-#{platform},1.0.0 info\r\n"
@@ -496,10 +569,10 @@ private def resolution_batch_project_files(beta : Bool, platform : String) : Has
   files
 end
 
-private def with_resolution_batch_project(locked : Bool = false, dependency : String = %(gem "alpha", ">= 0"), beta : Bool = false, & : String, Celerite::Definition, Celerite::Bridge::BatchGemfileEvaluation -> Nil) : Nil
+private def with_resolution_batch_project(locked : Bool = false, dependency : String = %(gem "alpha", ">= 0"), beta : Bool = false, multi_req : Bool = false, & : String, Celerite::Definition, Celerite::Bridge::BatchGemfileEvaluation -> Nil) : Nil
   pending! "ruby not available" unless ruby_available?
   platform = Celerite::Gem::Platform.local.to_s
-  files = resolution_batch_project_files(beta, platform)
+  files = resolution_batch_project_files(beta, platform, multi_req)
   with_project(files) do |dir|
     index = File.join(dir, "index").gsub(/\\/, "/")
     remote = file_source_url(index)
@@ -595,6 +668,8 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
         environment
       when "installed_specs"
         []
+      when "default_gem_spec"
+        nil
       when "bundler_cache_file"
         {"path" => nil, "exists" => false}
       when "solve_batch"

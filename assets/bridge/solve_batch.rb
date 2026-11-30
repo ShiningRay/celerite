@@ -524,14 +524,23 @@ module Celerite
       }
     end
 
+    # Crystal serializes a Gem::Requirement with several constraints via
+    # Requirement#to_s, which joins them with ", " (e.g. "< 3.0, >= 1.8").
+    # RubyGems 4.x rejects that single-string form, while the reference
+    # resolver splits on comma before Gem::Requirement.new. Keep the wire
+    # format and digest a plain string; interpret it here at the boundary.
+    def requirement_from(value)
+      Gem::Requirement.new(value.split(",").map(&:strip))
+    end
+
     def validate_candidate_values!(candidate, source_id)
       Gem::Version.new(candidate["version"])
       Gem::Platform.new(candidate["platform"])
       candidate["dependencies"].each do |dependency|
         Gem::Requirement.new(dependency["requirements"])
       end
-      Gem::Requirement.new(candidate["required_ruby_version"]) if candidate["required_ruby_version"]
-      Gem::Requirement.new(candidate["required_rubygems_version"]) if candidate["required_rubygems_version"]
+      requirement_from(candidate["required_ruby_version"]) if candidate["required_ruby_version"]
+      requirement_from(candidate["required_rubygems_version"]) if candidate["required_rubygems_version"]
     rescue ArgumentError => error
       raise Error.new("candidate_incomplete", "invalid candidate in source #{source_id.inspect}: #{error.message}")
     end
@@ -604,8 +613,8 @@ module Celerite
         spec.platform = Gem::Platform.new(candidate["platform"])
         spec.summary = "Pure-data solve_batch candidate"
         spec.authors = ["celerite"]
-        spec.required_ruby_version = candidate["required_ruby_version"] ? Gem::Requirement.new(candidate["required_ruby_version"]) : Gem::Requirement.default
-        spec.required_rubygems_version = candidate["required_rubygems_version"] ? Gem::Requirement.new(candidate["required_rubygems_version"]) : Gem::Requirement.default
+        spec.required_ruby_version = candidate["required_ruby_version"] ? requirement_from(candidate["required_ruby_version"]) : Gem::Requirement.default
+        spec.required_rubygems_version = candidate["required_rubygems_version"] ? requirement_from(candidate["required_rubygems_version"]) : Gem::Requirement.default
         candidate["dependencies"].each do |dependency|
           spec.add_runtime_dependency(dependency["name"], dependency["requirements"])
         end
@@ -688,7 +697,13 @@ module Celerite
     end
 
     def serialize_chosen(spec_set, context)
-      spec_set.to_a.reject {|spec| spec.name.end_with?("\0") }.map do |spec|
+      # Ruby\0, RubyGems\0 and the pinned bundler spec all come from the
+      # PureMetadataSource. The reference resolver carries bundler through
+      # resolution but omits it from GEM specs (see lockfile_generator.rb:49,
+      # definition.rb:795); BUNDLED WITH is handled separately. None of these
+      # metadata specs are request candidates, so they must not be serialized
+      # as chosen candidates.
+      spec_set.to_a.reject {|spec| spec.source.is_a?(PureMetadataSource) }.map do |spec|
         source_id = spec.source.is_a?(PureGemsSource) ? spec.source.source_id : nil
         key = candidate_key({ "name" => spec.name, "version" => spec.version.to_s, "platform" => spec.platform.to_s }, source_id)
         candidate = context["candidate_map"][key]

@@ -518,7 +518,9 @@ module BenchM8
       copy_lock(project, raw)
       sidecar, errors = solver_probe_report(
         mode: mode, metrics: metrics, trace_path: trace_path,
-        lock_sha256: lock_sha(File.join(raw, "lock", "Gemfile.lock"))
+        stderr_path: File.join(raw, "stderr.txt"),
+        lock_sha256: lock_sha(File.join(raw, "lock", "Gemfile.lock")),
+        reference_lock_sha256: lock_sha(File.join(@out, "Gemfile.lock"))
       )
       sidecar_path = File.join(@out, mode, "solver-sidecar.json")
       FileUtils.mkdir_p(File.dirname(sidecar_path))
@@ -545,20 +547,33 @@ module BenchM8
       end
     end
 
-    def solver_probe_report(mode:, metrics:, trace_path:, lock_sha256:)
+    def solver_probe_report(mode:, metrics:, trace_path:, stderr_path:, lock_sha256:, reference_lock_sha256:)
       trace_present = File.file?(trace_path)
       trace, trace_errors = if trace_present
                               summarize_solver_trace(trace_path)
                             else
                               [empty_solver_trace_summary, ["solver trace missing"]]
                             end
+      stderr = File.file?(stderr_path) ? File.binread(stderr_path) : ""
+      rpc_procs, rpc_count, rpc_req_bytes, rpc_resp_bytes = parse_rpc(stderr)
+      lock_parity = !lock_sha256.nil? && !reference_lock_sha256.nil? && lock_sha256 == reference_lock_sha256
       errors = []
       errors << "lock timed out" if metrics[:timed_out]
       errors << "lock exited nonzero" unless metrics[:exit_status] == 0
       errors << "lock file missing" if lock_sha256.nil?
+      errors << "reference lock file missing" if reference_lock_sha256.nil?
+      errors << "lock parity failed" unless lock_parity
       errors.concat(trace_errors)
       errors << "no successful solve_batch" unless trace.fetch("solve_count").positive?
       errors << "no successful evaluate_batch" unless trace.fetch("eval_count").positive?
+      unless trace.fetch("solver_op_sequence") == [EVALUATE_OP, SOLVER_OP]
+        errors << "solver operation sequence must be evaluate_batch then solve_batch exactly once"
+      end
+      if rpc_procs.nil?
+        errors << "bridge RPC stats missing or ambiguous"
+      elsif rpc_procs != 1
+        errors << "bridge RPC process count must be 1"
+      end
       unless trace.fetch("failed_categories").empty?
         errors << "failed bridge ops: #{trace.fetch('failed_categories').keys.sort.join(',')}"
       end
@@ -569,12 +584,19 @@ module BenchM8
         "timed_out" => metrics[:timed_out],
         "trace_present" => trace_present,
         "op_counts" => trace.fetch("op_counts"),
+        "solver_op_sequence" => trace.fetch("solver_op_sequence"),
         "solve_count" => trace.fetch("solve_count"),
         "eval_count" => trace.fetch("eval_count"),
         "request_bytes" => trace.fetch("request_bytes"),
         "response_bytes" => trace.fetch("response_bytes"),
+        "rpc_procs" => rpc_procs,
+        "rpc_count" => rpc_count,
+        "rpc_req_bytes" => rpc_req_bytes,
+        "rpc_resp_bytes" => rpc_resp_bytes,
         "failed_categories" => trace.fetch("failed_categories"),
         "lock_sha256" => lock_sha256,
+        "reference_lock_sha256" => reference_lock_sha256,
+        "lock_parity" => lock_parity,
         "errors" => errors
       }
       [sidecar, errors]
@@ -582,7 +604,7 @@ module BenchM8
 
     def empty_solver_trace_summary
       {
-        "op_counts" => {}, "solve_count" => 0, "eval_count" => 0,
+        "op_counts" => {}, "solver_op_sequence" => [], "solve_count" => 0, "eval_count" => 0,
         "request_bytes" => 0, "response_bytes" => 0, "failed_categories" => {}
       }
     end
@@ -614,6 +636,7 @@ module BenchM8
         if row["ok"]
           summary["solve_count"] += 1 if op == SOLVER_OP && row["schema"] == SOLVER_SCHEMA
           summary["eval_count"] += 1 if op == EVALUATE_OP
+          summary["solver_op_sequence"] << op if op == EVALUATE_OP || op == SOLVER_OP
         else
           category = row.fetch("error_category")
           summary["failed_categories"][category] = summary["failed_categories"].fetch(category, 0) + 1
@@ -994,9 +1017,9 @@ module BenchM8
     end
 
     def parse_rpc(text)
-      labelled = text.scan(/bridge:\s*procs=(\d+)\s+rpc=(\d+)\s+req_bytes=(\d+)\s+resp_bytes=(\d+)/)
-      compact = text.scan(/\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}/)
-      candidates = (labelled + compact).uniq
+      labelled = text.scan(/^bridge:[ \t]*procs=(\d+)[ \t]+rpc=(\d+)[ \t]+req_bytes=(\d+)[ \t]+resp_bytes=(\d+)[ \t]*$/)
+      compact = text.scan(/^\{[ \t]*(\d+)[ \t]*,[ \t]*(\d+)[ \t]*,[ \t]*(\d+)[ \t]*,[ \t]*(\d+)[ \t]*\}$/)
+      candidates = labelled + compact
       return candidates.first.map(&:to_i) if candidates.length == 1
 
       [nil, nil, nil, nil]

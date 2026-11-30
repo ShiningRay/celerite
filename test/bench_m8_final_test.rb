@@ -536,6 +536,8 @@ check("solver trace aggregates successful evaluate and solve operations") do
     ])
     driver = BenchM8::Driver.new(options)
     trace = File.join(directory, "solver-trace.jsonl")
+    stderr = File.join(directory, "solver-stderr.txt")
+    File.binwrite(stderr, "bridge: procs=1 rpc=3 req_bytes=25 resp_bytes=47\n")
     rows = [
       solver_trace_row(id: 1, op: "evaluate_batch", ok: true),
       solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3"),
@@ -547,15 +549,22 @@ check("solver trace aggregates successful evaluate and solve operations") do
     assert(summary["op_counts"] == { "evaluate_batch" => 1, "hello" => 1, "solve_batch" => 1 },
       "solver op counts mismatch")
     assert(summary["solve_count"] == 1 && summary["eval_count"] == 1, "solve/eval counts mismatch")
+    assert(summary["solver_op_sequence"] == %w[evaluate_batch solve_batch], "solver operation order mismatch")
     assert(summary["request_bytes"] == 25 && summary["response_bytes"] == 47, "trace byte totals mismatch")
     sidecar, report_errors = driver.send(:solver_probe_report,
       mode: "off", metrics: { exit_status: 0, signal: nil, timed_out: false },
-      trace_path: trace, lock_sha256: "a" * 64)
+      trace_path: trace, stderr_path: stderr, lock_sha256: "a" * 64,
+      reference_lock_sha256: "a" * 64)
     assert(report_errors.empty?, "legal solver report rejected: #{report_errors.join(',')}")
     assert(sidecar["trace_present"] && sidecar["exit"] == 0 && sidecar["lock_sha256"] == "a" * 64,
       "solver sidecar identity mismatch")
-    expected_keys = %w[mode exit signal timed_out trace_present op_counts solve_count eval_count
-      request_bytes response_bytes failed_categories lock_sha256 errors]
+    assert(sidecar["solver_op_sequence"] == %w[evaluate_batch solve_batch] && sidecar["rpc_procs"] == 1,
+      "solver sidecar omitted ordered operations or process evidence")
+    assert(sidecar["lock_parity"] && sidecar["reference_lock_sha256"] == "a" * 64,
+      "solver sidecar omitted lock parity evidence")
+    expected_keys = %w[mode exit signal timed_out trace_present op_counts solver_op_sequence solve_count eval_count
+      request_bytes response_bytes rpc_procs rpc_count rpc_req_bytes rpc_resp_bytes failed_categories
+      lock_sha256 reference_lock_sha256 lock_parity errors]
     assert(sidecar.keys.sort == expected_keys.sort, "solver sidecar contains unsafe or missing fields")
   end
 end
@@ -568,14 +577,17 @@ check("solver probe reports reject missing evidence and failed locks") do
     ])
     driver = BenchM8::Driver.new(options)
     trace = File.join(directory, "solver-trace.jsonl")
+    stderr = File.join(directory, "solver-stderr.txt")
+    File.binwrite(stderr, "bridge: procs=1 rpc=4 req_bytes=30 resp_bytes=60\n")
     evaluate = solver_trace_row(id: 1, op: "evaluate_batch", ok: true)
     solve = solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3")
     metrics = { exit_status: 0, signal: nil, timed_out: false }
-    report = lambda do |rows, result: metrics, lock_sha256: ("a" * 64)|
+    report = lambda do |rows, result: metrics, lock_sha256: ("a" * 64), reference_lock_sha256: ("a" * 64)|
       FileUtils.rm_f(trace)
       write_solver_trace(trace, rows) if rows
       driver.send(:solver_probe_report, mode: "off", metrics: result,
-        trace_path: trace, lock_sha256: lock_sha256)
+        trace_path: trace, stderr_path: stderr, lock_sha256: lock_sha256,
+        reference_lock_sha256: reference_lock_sha256)
     end
 
     sidecar, errors = report.call(nil)
@@ -599,7 +611,8 @@ check("solver probe reports reject missing evidence and failed locks") do
     FileUtils.rm_f(trace)
     File.binwrite(trace, "{not-json}\n")
     sidecar, errors = driver.send(:solver_probe_report, mode: "off", metrics: metrics,
-      trace_path: trace, lock_sha256: "a" * 64)
+      trace_path: trace, stderr_path: stderr, lock_sha256: "a" * 64,
+      reference_lock_sha256: "a" * 64)
     assert(errors.any? { |error| error.include?("invalid metadata") }, "malformed JSONL accepted")
     unsafe = evaluate.merge("uri" => "https://example.invalid/candidate")
     sidecar, errors = report.call([unsafe, solve])
@@ -608,6 +621,33 @@ check("solver probe reports reject missing evidence and failed locks") do
     wrong_schema = solve.merge("schema" => "celerite.solve_batch/2")
     _sidecar, errors = report.call([evaluate, wrong_schema])
     assert(!errors.empty?, "successful solve with wrong schema accepted")
+
+    [[solve, evaluate], [evaluate, evaluate, solve], [evaluate, solve, evaluate],
+     [evaluate, solve, solve]].each do |rows|
+      sidecar, errors = report.call(rows)
+      assert(errors.any? { |error| error.include?("operation sequence") }, "invalid solver order accepted: #{rows.map { |row| row['op'] }.inspect}")
+      assert(sidecar["solver_op_sequence"] == rows.map { |row| row["op"] }, "solver order evidence was rewritten")
+    end
+
+    ["bridge: procs=2 rpc=4 req_bytes=30 resp_bytes=60\n", "",
+     "bridge: procs=1 rpc=4 req_bytes=30 resp_bytes=60\nbridge: procs=1 rpc=4 req_bytes=30 resp_bytes=60\n",
+     "bridge: procs=1 rpc=4 rpc=5 req_bytes=30 resp_bytes=60\n",
+     "prefix bridge: procs=1 rpc=4 req_bytes=30 resp_bytes=60\n",
+     "{ 1, 4, 30, 60 } trailing\n",
+     "bridge: procs=x rpc=4 req_bytes=30 resp_bytes=60\n"].each do |text|
+      File.binwrite(stderr, text)
+      sidecar, errors = report.call([evaluate, solve])
+      assert(errors.any? { |error| error.include?("RPC") }, "invalid RPC evidence accepted: #{text.inspect}")
+      assert(sidecar["rpc_procs"].nil? || sidecar["rpc_procs"] != 1, "invalid RPC process count was normalized")
+    end
+    File.binwrite(stderr, "bridge: procs=1 rpc=4 req_bytes=30 resp_bytes=60\n")
+
+    sidecar, errors = report.call([evaluate, solve], lock_sha256: "b" * 64)
+    assert(errors.include?("lock parity failed") && !sidecar["lock_parity"], "lock mismatch was not fatal")
+    assert(sidecar["lock_sha256"] == "b" * 64 && sidecar["reference_lock_sha256"] == "a" * 64,
+      "lock parity failure omitted either digest")
+    _sidecar, errors = report.call([evaluate, solve], reference_lock_sha256: nil)
+    assert(errors.include?("reference lock file missing"), "missing reference lock accepted")
   end
 end
 
@@ -630,13 +670,13 @@ check("solver probe execution fails closed after a nonzero lock fixture") do
       assert(!File.exist?(File.join(chdir, "Gemfile.lock")), "solver probe reused a prepared lock")
       assert(!File.exist?(env.fetch("M8_SOLVER_TRACE")), "solver probe retained a stale trace")
       File.binwrite(stdout_path, "")
-      File.binwrite(stderr_path, "fixture lock failure\n")
+      File.binwrite(stderr_path, "fixture lock failure\nbridge: procs=1 rpc=2 req_bytes=20 resp_bytes=40\n")
       rows = [
         solver_trace_row(id: 1, op: "evaluate_batch", ok: true),
         solver_trace_row(id: 2, op: "solve_batch", ok: true, schema: "celerite.solve_batch/3")
       ]
       File.binwrite(env.fetch("M8_SOLVER_TRACE"), rows.map { |row| JSON.generate(row) }.join("\n") + "\n")
-      File.binwrite(File.join(chdir, "Gemfile.lock"), "fixture lock\n")
+      File.binwrite(File.join(chdir, "Gemfile.lock"), File.binread(File.join(options.out, "Gemfile.lock")))
       { exit_status: 1, signal: nil, timed_out: false }
     end
     original_new = BenchM8::LinuxCollector.method(:new)
@@ -657,6 +697,9 @@ check("solver probe execution fails closed after a nonzero lock fixture") do
     sidecar = JSON.parse(File.read(sidecar_path))
     assert(sidecar["exit"] == 1 && sidecar["solve_count"] == 1 && sidecar["eval_count"] == 1,
       "failed solver sidecar omitted observed evidence")
+    assert(sidecar["solver_op_sequence"] == %w[evaluate_batch solve_batch] && sidecar["rpc_procs"] == 1,
+      "failed solver sidecar omitted ordered operations or process evidence")
+    assert(sidecar["lock_parity"], "nonzero fixture was confounded by lock parity")
     assert(File.readlines(stale_trace).length == 2, "stale trace rows survived solver probe")
   end
 end
@@ -666,7 +709,8 @@ check("RPC parsing fails closed for missing, malformed and duplicate counters") 
   assert(driver.send(:parse_rpc, "bridge: procs=2 rpc=3 req_bytes=4 resp_bytes=5\n") == [2, 3, 4, 5], "labelled RPC failed")
   assert(driver.send(:parse_rpc, "{2, 3, 4, 5}") == [2, 3, 4, 5], "compact RPC failed")
   ["", "procs=2 rpc=3 req_bytes=4", "procs=x rpc=3 req_bytes=4 resp_bytes=5",
-   "procs=2 rpc=3 req_bytes=4 resp_bytes=5\nprocs=2 rpc=3 req_bytes=4 resp_bytes=5"].each do |text|
+   "bridge: procs=2 rpc=3 req_bytes=4 resp_bytes=5\nbridge: procs=2 rpc=3 req_bytes=4 resp_bytes=5",
+   "bridge: procs=2 rpc=3 req_bytes=4 resp_bytes=5\n{2, 3, 4, 5}"].each do |text|
     assert(driver.send(:parse_rpc, text) == [nil, nil, nil, nil], "invalid RPC accepted: #{text.inspect}")
   end
   row = { "rpc_procs" => nil, "rpc_count" => nil, "rpc_req_bytes" => nil, "rpc_resp_bytes" => nil }
