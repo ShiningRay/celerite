@@ -393,6 +393,30 @@ module Celerite
       end
     end
 
+    it "falls back atomically when the bridge sends a truncated or non-JSON response" do
+      %w[truncated_response non_json_response].each do |mode|
+        with_resolution_batch_project do |_dir, definition, batch|
+          with_resolution_batch_server(mode) do |client, log|
+            resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+            resolution.resolve!.map(&.name).should eq(["alpha"])
+            entries = resolution_batch_log(log)
+            entries.count { |entry| entry["op"] == "solve_batch" }.should eq(1)
+            entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+
+            output = resolution.progress.as(IO::Memory).to_s
+            output.lines.count { |line| line.chomp == "Resolving dependencies..." }.should eq(1)
+            output.index("Fetching source index from").not_nil!.should be < output.index("Resolving dependencies...").not_nil!
+            resolution.resolved_specs.map(&.name).should eq(["alpha"])
+            resolution.build_base_requirements(Set(String).new).keys.sort.should eq(["alpha"])
+
+            # The malformed line was fully consumed, so the very same bridge
+            # process still serves the legacy path's follow-up RPCs.
+            entries.map { |entry| entry["pid"].as_i }.uniq.size.should eq(1)
+          end
+        end
+      end
+    end
+
     it "keeps the same bridge process usable after a failed solve when a later request succeeds" do
       with_resolution_batch_project do |_dir, definition, batch|
         with_resolution_batch_server("recover") do |client, log|
@@ -639,6 +663,17 @@ private def with_resolution_batch_server(mode : String, & : Celerite::Bridge::Cl
     STDIN.each_line do |line|
       envelope = JSON.parse(line)
       File.open(log, "a") { |io| io.puts JSON.generate("op" => envelope["op"], "payload" => envelope["payload"], "pid" => Process.pid) }
+      if envelope["op"] == "solve_batch" && %w[truncated_response non_json_response].include?(mode)
+        # Destructive wire faults with a live peer: the response line is not a
+        # parseable envelope. `truncated_response` is a cut-off JSON object,
+        # `non_json_response` is plain garbage. Both must fail boundedly, fall
+        # back to the legacy resolver, never re-run evaluation, and leave the
+        # same process usable for the follow-up RPCs the legacy path needs.
+        body = mode == "truncated_response" ? %q({"proto":1,"id":1,"ok":true,"result":) : "not-json-at-all"
+        STDOUT.puts body
+        STDOUT.flush
+        next
+      end
       if envelope["op"] == "solve_batch" && %w[solve_timeout response_too_large].include?(mode)
         payload = envelope["payload"]
         category = mode == "solve_timeout" ? "timeout" : "internal"
