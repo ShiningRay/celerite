@@ -12,24 +12,26 @@ private COLD_LOCK_PLATFORMS = %w[
   x86_64-linux-musl
 ]
 
-private def cold_lock_candidate(name : String, version : String, platform : String) : Celerite::Resolver::IndexSpec
+private def cold_lock_candidate(name : String, version : String, platform : String,
+                                dependencies : Array(Celerite::Resolver::DepSpec) = [] of Celerite::Resolver::DepSpec) : Celerite::Resolver::IndexSpec
   Celerite::Resolver::IndexSpec.new(
     name,
     Celerite::Gem::Version.new(version),
     Celerite::Gem::Platform.new(platform),
-    [] of Celerite::Resolver::DepSpec,
+    dependencies,
     Celerite::Gem::Requirement.new,
     Celerite::Gem::Requirement.new,
     Digest::SHA256.hexdigest("#{name}-#{version}-#{platform}")
   )
 end
 
-private def cold_lock_resolved(name : String, version : String) : Celerite::Resolution::ResolvedSpec
-  candidate = cold_lock_candidate(name, version, "x86_64-linux-gnu")
+private def cold_lock_resolved(name : String, version : String,
+                               platform : String = "x86_64-linux-gnu") : Celerite::Resolution::ResolvedSpec
+  candidate = cold_lock_candidate(name, version, platform)
   Celerite::Resolution::ResolvedSpec.new(
     name,
     candidate.version,
-    candidate.platform.to_s,
+    candidate.platform_ruby? ? nil : candidate.platform.to_s,
     [] of Celerite::Lockfile::SpecDependency,
     candidate.checksum,
     0,
@@ -59,8 +61,9 @@ class ColdLockPlatformResolution < Celerite::Resolution
   def self.from_candidates(definition : Celerite::Definition,
                            evaluation : Celerite::Bridge::GemfileEvaluation,
                            bridge : Celerite::Bridge::Client,
-                           candidates : Hash(String, Array(Celerite::Resolver::IndexSpec))) : ColdLockPlatformResolution
-    specs = [cold_lock_resolved("nokogiri", "1.19.7"), cold_lock_resolved("prism", "2.1.0")]
+                           candidates : Hash(String, Array(Celerite::Resolver::IndexSpec)),
+                           resolved_specs : Array(Celerite::Resolution::ResolvedSpec)? = nil) : ColdLockPlatformResolution
+    specs = resolved_specs || [cold_lock_resolved("nokogiri", "1.19.7"), cold_lock_resolved("prism", "2.1.0")]
     instance = new(definition, false, bridge, evaluation, specs,
       [] of Celerite::Resolution::ResolvedSpec, nil)
     instance.candidates = candidates
@@ -124,6 +127,78 @@ describe "task-329 cold lock platform parity" do
         parsed.checksums.size.should eq(16)
         parsed.checksums.count(&.name.==("nokogiri")).should eq(8)
         parsed.checksums.count(&.name.==("prism")).should eq(8)
+      end
+    end
+  end
+
+  it "rejects ruby when a selected ruby variant depends on an unresolved gem" do
+    with_project({"Gemfile" => "source \"https://rubygems.org\"\n"}) do
+      with_client do |client|
+        definition = Celerite::Definition.build
+        mini_portile_dependency = [
+          Celerite::Resolver::DepSpec.new("mini_portile2", Celerite::Gem::Requirement.new),
+        ]
+        candidates = {
+          "nokogiri" => COLD_LOCK_PLATFORMS.map { |platform|
+            cold_lock_candidate("nokogiri", "1.19.7", platform)
+          } + [cold_lock_candidate("nokogiri", "1.19.7", "ruby", mini_portile_dependency)],
+          "prism" => COLD_LOCK_PLATFORMS.map { |platform|
+            cold_lock_candidate("prism", "2.1.0", platform)
+          } + [cold_lock_candidate("prism", "2.1.0", "ruby")],
+        }
+        resolution = ColdLockPlatformResolution.from_candidates(definition, cold_lock_evaluation, client, candidates)
+        resolution.add_checksums = true
+
+        parsed = Celerite::Lockfile::Parser.parse(
+          resolution.generated_lockfile(Celerite::Gem::Platform.new("x86_64-linux")).to_lock,
+          "Gemfile.lock"
+        )
+
+        parsed.platforms.should eq(COLD_LOCK_PLATFORMS)
+        parsed.platforms.should_not contain("ruby")
+        parsed.specs.size.should eq(16)
+        parsed.checksums.size.should eq(16)
+        parsed.specs.select { |spec| spec.name == "nokogiri" }.any?(&.platform.nil?).should be_false
+        parsed.specs.select { |spec| spec.name == "prism" }.any?(&.platform.nil?).should be_false
+        parsed.checksums.select { |entry| entry.name == "nokogiri" }.any?(&.platform.nil?).should be_false
+        parsed.checksums.select { |entry| entry.name == "prism" }.any?(&.platform.nil?).should be_false
+      end
+    end
+  end
+
+  it "keeps ruby when every resolved gem has a complete ruby-only variant" do
+    with_project({"Gemfile" => "source \"https://rubygems.org\"\n"}) do
+      with_client do |client|
+        definition = Celerite::Definition.build
+        prism_dependency = [
+          Celerite::Resolver::DepSpec.new("prism", Celerite::Gem::Requirement.new),
+        ]
+        candidates = {
+          "nokogiri" => [cold_lock_candidate("nokogiri", "1.19.7", "ruby", prism_dependency)],
+          "prism"    => [cold_lock_candidate("prism", "2.1.0", "ruby")],
+        }
+        ruby_specs = [
+          cold_lock_resolved("nokogiri", "1.19.7", "ruby"),
+          cold_lock_resolved("prism", "2.1.0", "ruby"),
+        ]
+        resolution = ColdLockPlatformResolution.from_candidates(
+          definition, cold_lock_evaluation, client, candidates, ruby_specs
+        )
+        resolution.add_checksums = true
+        # Isolate extra-platform admission: the resolved graph is ruby-only,
+        # while the injected Linux row is explicitly removed from the lock.
+        resolution.removed_platforms = ["x86_64-linux"]
+
+        parsed = Celerite::Lockfile::Parser.parse(
+          resolution.generated_lockfile(Celerite::Gem::Platform.new("x86_64-linux")).to_lock,
+          "Gemfile.lock"
+        )
+
+        parsed.platforms.should eq(["ruby"])
+        parsed.specs.size.should eq(2)
+        parsed.checksums.size.should eq(2)
+        parsed.specs.all?(&.platform.nil?).should be_true
+        parsed.checksums.all?(&.platform.nil?).should be_true
       end
     end
   end

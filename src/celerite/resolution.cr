@@ -3304,11 +3304,17 @@ module Celerite
       end
       return [] of Gem::Platform if candidate_sets.any? { |specs| specs.empty? }
 
+      resolved_names = resolved.map(&.name).to_set
       all_platforms = candidate_sets.flat_map { |specs| specs.map(&.platform) }.uniq
       all_platforms.select do |platform|
         next false if base.any? { |existing| existing == platform }
         next false unless Gem::Platform.generic(platform).ruby?
-        candidate_sets.all? { |specs| !best_match_variants(specs, [platform]).empty? }
+        candidate_sets.all? do |specs|
+          variants = best_match_variants(specs, [platform])
+          !variants.empty? && variants.all? { |variant|
+            variant.dependencies.all? { |dependency| resolved_names.includes?(dependency.name) }
+          }
+        end
       end.sort_by(&.to_s)
     end
 
