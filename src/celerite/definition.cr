@@ -651,6 +651,13 @@ module Celerite
           end
         end
       end
+      # A 4.x lockfile records the running Bundler's own checksum. The
+      # reference fills it while generating the lock (`lockfile_generator.rb`
+      # 109-137) and parses a bare `bundler (x.y.z)` row as an entry with no
+      # checksum (`lockfile_parser.rb:259-288`). Without flagging that row the
+      # install reuse path short-circuits before regenerating the lock, so the
+      # self-checksum never appears (`spec/m7_checksums_trigger_spec.cr:160`).
+      empty = true if section.entries.any? { |entry| entry.name == "bundler" && entry.checksums.empty? }
       return ChecksumsRefreshReason::Missing if missing
       return ChecksumsRefreshReason::Empty if empty && (config.frozen? || !local_only)
 
