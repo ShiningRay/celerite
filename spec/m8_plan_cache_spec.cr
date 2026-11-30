@@ -73,6 +73,47 @@ private def cache_key(value : JSON::Any) : String
   Celerite::PlanCache.key_for(value).not_nil!
 end
 
+class PlanCacheRequirementResolution < Celerite::Resolution
+  property rows : Tuple(Array(Celerite::Resolution::ResolvedSpec), Array(Celerite::Resolution::ResolvedSpec))?
+
+  def self.from_rows(definition : Celerite::Definition,
+                     evaluation : Celerite::Bridge::GemfileEvaluation,
+                     bridge : Celerite::Bridge::Client,
+                     specs : Array(Celerite::Resolution::ResolvedSpec),
+                     extras : Array(Celerite::Resolution::ResolvedSpec)) : PlanCacheRequirementResolution
+    instance = new(definition, false, bridge, evaluation, specs, extras, nil)
+    instance.rows = {specs, extras}
+    instance
+  end
+
+  def locked_plan_rows : Tuple(Array(Celerite::Resolution::ResolvedSpec), Array(Celerite::Resolution::ResolvedSpec))
+    @rows || super
+  end
+end
+
+private def plan_cache_requirement_evaluation : Celerite::Bridge::GemfileEvaluation
+  Celerite::Bridge::GemfileEvaluation.from_json(%({
+    "gemfile":"Gemfile", "dependencies":[], "sources":[], "ruby":null,
+    "ruby_version":null, "ruby_patchlevel":null, "ruby_engine":null,
+    "ruby_engine_version":null, "bundler_version":"4.0.24",
+    "gemfile_sha256":"#{"0" * 64}", "warnings":[]
+  }))
+end
+
+private def plan_cache_requirement_hit(evaluation : Celerite::Bridge::GemfileEvaluation) : Celerite::LockFastPath::Hit
+  known = ->(value : String) { Celerite::RuntimeFacts::Field.new(value, Celerite::RuntimeFacts::Source::Record) }
+  facts = Celerite::RuntimeFacts::Facts.new("ruby", known.call("4.0.6"), known.call("0"),
+    known.call("ruby"), known.call("4.0.6"), known.call("4.0.16"), known.call("4.0.24"),
+    known.call("x86_64-linux"), known.call("gems"), known.call("4.0"),
+    known.call("4.0"), known.call("4.0"), known.call("prefix"), known.call("lib"))
+  abi = Celerite::FastPathStore::Abi.new("4.0", "4.0", "4.0")
+  record = Celerite::FastPathStore::RuntimeRecord.new(Celerite::FastPathStore::FORMAT,
+    "2026-11-30T00:00:00Z", "0" * 64, Celerite::PlanCache.namespace,
+    "4.0.6", "0", "ruby", "4.0.6", "x86_64-linux", "4.0.16", "4.0.24",
+    abi, Celerite::CacheIdentity::RubyIdentity.unknown, "d" * 64, "1" * 32)
+  Celerite::LockFastPath::Hit.new("d" * 64, "4.0.24", evaluation, record, facts, "a" * 64)
+end
+
 private def set_cache_mtime(path : String, seconds : Int64) : Nil
   time = Time.unix(1_700_000_000_i64 + seconds)
   File.utime(time, time, path)
@@ -104,6 +145,53 @@ describe Celerite::PlanCache do
   it "has six components and lowercase SHA256" do
     Celerite::PlanCache.key_for(components).not_nil!.should match(/\A[0-9a-f]{64}\z/)
     components.as_h.keys.sort.should eq(%w[abi build checksums credential_namespace platform sources])
+  end
+
+  it "round-trips multi-clause Ruby and RubyGems requirements through the locked-plan cache" do
+    in_cache do
+      with_project({"Gemfile" => ""}) do
+        definition = Celerite::Definition.build
+        evaluation = plan_cache_requirement_evaluation
+        ruby_requirement = Celerite::Gem::Requirement.new([">= 3.2", "< 4.1.dev"])
+        rubygems_requirement = Celerite::Gem::Requirement.new([">= 3.3", "< 4.2"])
+        spec = Celerite::Resolution::ResolvedSpec.new("native", Celerite::Gem::Version.new("1.0.0"), nil,
+          [] of Celerite::Lockfile::SpecDependency, nil, 0, "GEM", nil, nil,
+          ruby_requirement, rubygems_requirement)
+        with_client do |client|
+          resolution = PlanCacheRequirementResolution.from_rows(definition, evaluation, client, [spec],
+            [] of Celerite::Resolution::ResolvedSpec)
+          hit = plan_cache_requirement_hit(evaluation)
+          provenance = components.as_h.dup
+          provenance["bundler_cache"] = JSON::Any.new(nil)
+          provenance["bundler_version"] = JSON::Any.new("4.0.24")
+          provenance["evaluation_digest"] = JSON::Any.new("d" * 64)
+          provenance["lockfile_sha256"] = JSON::Any.new("a" * 64)
+          value = JSON::Any.new(provenance)
+
+          Celerite::PlanCache.write_locked(resolution, hit, value).written?.should be_true
+          restored = Celerite::PlanCache.read_locked(resolution, hit, value).not_nil!.specs.first
+          ruby = restored.required_ruby_version.not_nil!
+          rubygems = restored.required_rubygems_version.not_nil!
+
+          ruby.to_s.should eq(">= 3.2, < 4.1.dev")
+          ruby.constraints.size.should eq(2)
+          ruby.satisfied_by?(Celerite::Gem::Version.new("3.1.9")).should be_false
+          ruby.satisfied_by?(Celerite::Gem::Version.new("3.5.0")).should be_true
+          ruby.satisfied_by?(Celerite::Gem::Version.new("4.2.0")).should be_false
+          rubygems.to_s.should eq(">= 3.3, < 4.2")
+          rubygems.constraints.size.should eq(2)
+          rubygems.satisfied_by?(Celerite::Gem::Version.new("3.2.0")).should be_false
+          rubygems.satisfied_by?(Celerite::Gem::Version.new("3.5.0")).should be_true
+          rubygems.satisfied_by?(Celerite::Gem::Version.new("4.2.0")).should be_false
+
+          key = Celerite::PlanCache.key_for(value).not_nil!
+          entry = JSON.parse(File.read(Celerite::PlanCache.entry_path(key).not_nil!))
+          row = entry["payload"]["plan"]["specs"][0]
+          row["required_ruby_version"].as_s.should eq(">= 3.2, < 4.1.dev")
+          row["required_rubygems_version"].as_s.should eq(">= 3.3, < 4.2")
+        end
+      end
+    end
   end
 
   it "returns unknown for each missing component" do

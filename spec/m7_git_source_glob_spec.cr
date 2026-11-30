@@ -26,6 +26,16 @@ GIT_GLOB_GEMSPEC = <<-SPEC
   end
   SPEC
 
+SOURCE_REQUIREMENT_GEMSPEC = <<-SPEC
+  Gem::Specification.new do |s|
+    s.name = "alpha"
+    s.version = "0.1.0"
+    s.summary = "source requirement probe"
+    s.authors = ["Celerite"]
+    s.required_rubygems_version = Gem::Requirement.new([">= 3.2", "< 4.1.dev"])
+  end
+  SPEC
+
 # The checkout layout of `fixtures/differential/git-glob`: the gemspecs live
 # two levels down (`gems/<name>/<name>.gemspec`), out of reach of the default
 # `{,*,*/*}.gemspec` but matched by the source-declared `gems/*/*.gemspec`.
@@ -39,6 +49,15 @@ end
 
 private def git_glob_index : String
   file_source_url(File.expand_path(File.join(__DIR__, "..", "fixtures", "gem-index")))
+end
+
+private def source_requirement_evaluation : Celerite::Bridge::GemfileEvaluation
+  Celerite::Bridge::GemfileEvaluation.from_json(%({
+    "gemfile":"Gemfile", "dependencies":[], "sources":[], "ruby":null,
+    "ruby_version":null, "ruby_patchlevel":null, "ruby_engine":null,
+    "ruby_engine_version":null, "bundler_version":"4.0.24",
+    "gemfile_sha256":"#{"0" * 64}", "warnings":[]
+  }))
 end
 
 private def git_glob_available? : Bool
@@ -105,6 +124,31 @@ describe "git source glob" do
     ensure
       FileUtils.rm_rf(dir)
       FileUtils.rm_rf(install_root)
+    end
+  end
+
+  it "loads comma-joined rubygems requirements from a path source gemspec" do
+    dir = File.tempname("celerite-source-requirement", "checkout")
+    Dir.mkdir_p(dir)
+    begin
+      File.write(File.join(dir, "alpha.gemspec"), SOURCE_REQUIREMENT_GEMSPEC)
+      with_project({"Gemfile" => ""}) do
+        with_client do |client|
+          definition = Celerite::Definition.build
+          resolution = Celerite::Resolution.from_plan(definition, source_requirement_evaluation, client,
+            [] of Celerite::Resolution::ResolvedSpec, [] of Celerite::Resolution::ResolvedSpec, nil)
+          spec = resolution.load_source_gem_spec("alpha", dir, nil).not_nil!
+          requirement = spec.required_rubygems_version.not_nil!
+
+          requirement.to_s.should eq(">= 3.2, < 4.1.dev")
+          requirement.constraints.size.should eq(2)
+          requirement.satisfied_by?(Celerite::Gem::Version.new("3.1.9")).should be_false
+          requirement.satisfied_by?(Celerite::Gem::Version.new("3.5.0")).should be_true
+          requirement.satisfied_by?(Celerite::Gem::Version.new("4.2.0")).should be_false
+        end
+      end
+    ensure
+      FileUtils.rm_rf(dir)
     end
   end
 

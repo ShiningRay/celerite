@@ -742,14 +742,23 @@ module Celerite::PlanCache
       requirements = item["requirements"].raw.nil? ? nil : item["requirements"].as_a.map(&.as_s)
       Lockfile::SpecDependency.new(item["name"].as_s, requirements)
     end
-    ruby = row["required_ruby_version"].raw.nil? ? nil : Gem::Requirement.new(row["required_ruby_version"].as_s)
-    rubygems = row["required_rubygems_version"].raw.nil? ? nil : Gem::Requirement.new(row["required_rubygems_version"].as_s)
+    ruby = requirement_from(nullable_string(row["required_ruby_version"]))
+    rubygems = requirement_from(nullable_string(row["required_rubygems_version"]))
     Resolution::ResolvedSpec.new(row["name"].as_s, Gem::Version.new(row["version"].as_s),
       nullable_string(row["platform"]), deps, nullable_string(row["checksum"]),
       row["source_index"].as_i, row["source_type"].as_s, source_info,
       nullable_string(row["source_remote"]), ruby, rubygems, row["default_gem"].as_bool).tap do |spec|
       spec.source_declared = nullable_string(row["source_declared"])
     end
+  end
+
+  private def self.requirement_from(text : String?) : Gem::Requirement
+    return Gem::Requirement.new if text.nil? || text.empty?
+    # RubyGems renders multi-clause constraints as ">= 3.0, < 5.0"; the
+    # requirement constructor takes one clause per element.
+    requirements = text.split(",").map(&.strip).reject(&.empty?)
+    return Gem::Requirement.new if requirements.empty?
+    Gem::Requirement.new(requirements)
   end
 
   private def self.nullable(value : String?) : JSON::Any

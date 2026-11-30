@@ -753,8 +753,8 @@ module Celerite
         reqs = d["requirements"].as_a.map(&.as_s)
         reqs.empty? ? Resolver::DepSpec.new(d["name"].as_s, Gem::Requirement.new) : Resolver::DepSpec.new(d["name"].as_s, Gem::Requirement.new(reqs))
       end
-      ruby_req = info.required_ruby_version.empty? ? Gem::Requirement.new : Gem::Requirement.new(info.required_ruby_version)
-      rubygems_req = info.required_rubygems_version.empty? ? Gem::Requirement.new : Gem::Requirement.new(info.required_rubygems_version)
+      ruby_req = requirement_from(info.required_ruby_version)
+      rubygems_req = requirement_from(info.required_rubygems_version)
       Resolver::IndexSpec.new(name, version, platform, deps, ruby_req, rubygems_req, nil)
     rescue ex : Bridge::BridgeError
       nil
