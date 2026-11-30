@@ -8,7 +8,7 @@ describe "M8 L161 S2 solve_batch Ruby bridge" do
     status = Process.run("ruby", ["test/solve_batch_harness_test.rb"], chdir: root, output: output, error: error)
 
     status.success?.should be_true, "#{output}\n#{error}"
-    output.to_s.should contain("37 checks, 0 failures")
+    output.to_s.should contain("39 checks, 0 failures")
   end
 
   it "dispatches solve_batch under protocol 1 and 2 with nested solver envelopes" do
