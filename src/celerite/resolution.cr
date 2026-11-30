@@ -1313,6 +1313,15 @@ module Celerite
       return false_nil if @local_only || @prefer_local || @autoheal_locked_edges
       return false_nil if @definition.config["frozen"] == true
       return false_nil if @unlock == true
+      # Platform-editing commands (`lock --add-platform` / `--remove-platform`)
+      # are a deterministic platform-set transform followed by a resolve in
+      # Bundler's own `cli/lock.rb:49-61` path, not a batch-solve target. Keeping
+      # them on the legacy resolver preserves byte-for-byte parity with the
+      # reference on that path (progress lines and source descriptions on
+      # platform-variant failures are produced by the legacy resolver). The
+      # rubygems.org cold-lock solve_batch path sets no platform-edit flag and
+      # is unaffected.
+      return false_nil unless @added_platforms.empty? && @removed_platforms.empty?
       gem_sources = solve_batch_gem_sources
       return false_nil unless gem_sources
       if unlock = @unlock.as?(Array(String))

@@ -334,10 +334,13 @@ module Celerite
     end
 
     it "backfills chosen specs, platform extras, edges and variants from the response" do
-      with_resolution_batch_project do |_dir, definition, batch|
+      # A pre-existing lockfile supplies the `ruby` platform to resolution_platforms
+      # so the `variants` response produces a non-local extra row. Platform-edit
+      # flags (@added_platforms/@removed_platforms) intentionally take the legacy
+      # path now, so they cannot be used to stage this batch-response case.
+      with_resolution_batch_project(true) do |_dir, definition, batch|
         with_resolution_batch_server("variants") do |client, log|
           resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
-          resolution.added_platforms = ["ruby"]
           specs = resolution.resolve!
 
           specs.size.should eq(1)
@@ -523,6 +526,29 @@ module Celerite
         evaluation = Celerite::Bridge::GemfileEvaluation.from_json(raw.to_json)
         with_resolution_batch_server("success") do |client, log|
           resolution = Resolution.from_evaluation(definition, evaluation, client, batch.fingerprint)
+          resolution.resolve!.map(&.name).should eq(["alpha"])
+          entries = resolution_batch_log(log)
+          entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+          entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+        end
+      end
+    end
+
+    it "keeps platform-edit commands (add/remove platform) on the legacy path" do
+      with_resolution_batch_project do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          resolution.added_platforms = ["x86_64-linux"]
+          resolution.resolve!.map(&.name).should eq(["alpha"])
+          entries = resolution_batch_log(log)
+          entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
+          entries.count { |entry| entry["op"] == "evaluate_batch" }.should eq(0)
+        end
+      end
+      with_resolution_batch_project do |_dir, definition, batch|
+        with_resolution_batch_server("success") do |client, log|
+          resolution = Resolution.from_evaluation(definition, batch.evaluation, client, batch.fingerprint)
+          resolution.removed_platforms = ["ruby"]
           resolution.resolve!.map(&.name).should eq(["alpha"])
           entries = resolution_batch_log(log)
           entries.count { |entry| entry["op"] == "solve_batch" }.should eq(0)
