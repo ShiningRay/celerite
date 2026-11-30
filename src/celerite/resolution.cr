@@ -3312,7 +3312,9 @@ module Celerite
         candidate_sets.all? do |specs|
           variants = best_match_variants(specs, [platform])
           !variants.empty? && variants.all? { |variant|
-            variant.dependencies.all? { |dependency| resolved_names.includes?(dependency.name) }
+            variant.dependencies.all? { |dependency|
+              dependency.name == "bundler" || resolved_names.includes?(dependency.name)
+            }
           }
         end
       end.sort_by(&.to_s)

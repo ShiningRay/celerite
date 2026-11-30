@@ -41,11 +41,12 @@ private def cold_lock_resolved(name : String, version : String,
   )
 end
 
-private def cold_lock_evaluation : Celerite::Bridge::GemfileEvaluation
+private def cold_lock_evaluation(primary_name : String = "nokogiri",
+                                 primary_version : String = "1.19.7") : Celerite::Bridge::GemfileEvaluation
   Celerite::Bridge::GemfileEvaluation.from_json(%({
     "gemfile":"Gemfile",
     "dependencies":[
-      {"name":"nokogiri","requirements":["= 1.19.7"],"groups":["default"],"platforms":[],"autorequire":[],"force_ruby_platform":null,"gemspec_dev_dep":false,"source":null},
+      {"name":"#{primary_name}","requirements":["= #{primary_version}"],"groups":["default"],"platforms":[],"autorequire":[],"force_ruby_platform":null,"gemspec_dev_dep":false,"source":null},
       {"name":"prism","requirements":["= 2.1.0"],"groups":["default"],"platforms":[],"autorequire":[],"force_ruby_platform":null,"gemspec_dev_dep":false,"source":null}
     ],
     "sources":[{"name":null,"type":"Rubygems","remotes":["https://rubygems.org"]}],
@@ -127,6 +128,48 @@ describe "task-329 cold lock platform parity" do
         parsed.checksums.size.should eq(16)
         parsed.checksums.count(&.name.==("nokogiri")).should eq(8)
         parsed.checksums.count(&.name.==("prism")).should eq(8)
+      end
+    end
+  end
+
+  it "keeps native extra platforms when a resolved gem depends on metadata-only bundler" do
+    with_project({"Gemfile" => "source \"https://rubygems.org\"\n"}) do
+      with_client do |client|
+        definition = Celerite::Definition.build
+        bundler_dependency = [
+          Celerite::Resolver::DepSpec.new("bundler", Celerite::Gem::Requirement.new),
+        ]
+        candidates = {
+          "rails" => COLD_LOCK_PLATFORMS.map { |platform|
+            cold_lock_candidate("rails", "8.0.2", platform, bundler_dependency)
+          },
+          "prism" => COLD_LOCK_PLATFORMS.map { |platform|
+            cold_lock_candidate("prism", "2.1.0", platform)
+          },
+        }
+        resolved_specs = [
+          cold_lock_resolved("rails", "8.0.2"),
+          cold_lock_resolved("prism", "2.1.0"),
+        ]
+        resolution = ColdLockPlatformResolution.from_candidates(
+          definition, cold_lock_evaluation("rails", "8.0.2"), client, candidates, resolved_specs
+        )
+        resolution.add_checksums = true
+
+        parsed = Celerite::Lockfile::Parser.parse(
+          resolution.generated_lockfile(Celerite::Gem::Platform.new("x86_64-linux")).to_lock,
+          "Gemfile.lock"
+        )
+
+        parsed.platforms.should eq(COLD_LOCK_PLATFORMS)
+        parsed.platforms.should_not contain("x86_64-linux")
+        parsed.platforms.should_not contain("ruby")
+        parsed.specs.size.should eq(16)
+        parsed.specs.count(&.name.==("rails")).should eq(8)
+        parsed.specs.count(&.name.==("prism")).should eq(8)
+        parsed.specs.select(&.name.==("rails")).map(&.platform.not_nil!).sort.should eq(COLD_LOCK_PLATFORMS)
+        parsed.specs.any?(&.name.==("bundler")).should be_false
+        parsed.checksums.size.should eq(16)
       end
     end
   end
