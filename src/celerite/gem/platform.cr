@@ -18,6 +18,16 @@ module Celerite
       # The virtual platform matching every pure-Ruby gem.
       RUBY = new
 
+      # Generic platform classes used by RubyGems' `Platform.generic`
+      # (`vendor/reference/v4.0.24/rubygems_ext.rb:68-97`). Order matters:
+      # mswin64 must not collapse to the legacy mswin32 class.
+      GENERIC_PLATFORMS = [
+        new(nil, "java", nil),
+        new("x86", "mswin32", nil),
+        new(nil, "mswin64", nil),
+        new("universal", "mingw", nil),
+      ]
+
       def initialize
         @cpu = nil
         @os = nil
@@ -135,6 +145,17 @@ module Celerite
 
       def ruby? : Bool
         cpu.nil? && os.nil? && version.nil?
+      end
+
+      # Mirrors RubyGems' `Gem::Platform.generic`: Java and Windows platforms
+      # retain their generic class; every other platform (including Linux and
+      # Darwin) collapses to the virtual Ruby platform.
+      def self.generic(platform : Platform) : Platform
+        return RUBY if platform.ruby?
+        GENERIC_PLATFORMS.each do |generic|
+          return generic if platform.match?(generic)
+        end
+        RUBY
       end
 
       def ==(other : Platform) : Bool

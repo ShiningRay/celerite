@@ -30,8 +30,8 @@ private def rewrite_platforms(platforms : Array(String), local : Celerite::Gem::
                               normalize : Bool = false) : Array(String)
   pending! "ruby not available" unless ruby_available?
   result = [] of String
-  with_client do |client|
-    with_project(locked_platform_project(platforms, force_ruby)) do
+  with_project(locked_platform_project(platforms, force_ruby)) do
+    with_client do |client|
       resolution = Celerite::Resolution.new(Celerite::Definition.build, false, client)
       resolution.progress = IO::Memory.new
       resolution.added_platforms = added

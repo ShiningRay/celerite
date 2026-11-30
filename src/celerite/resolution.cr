@@ -314,6 +314,7 @@ module Celerite
     # while building the candidate index (4.0.24 profile only).
     @cooldown_skipped = [] of Tuple(String, String, Int64)
     @plan_loaded : Bool = false
+    @platform_resolution_ready : Bool = false
 
     # Clock injection for cooldown tests (unix seconds).
     property cooldown_now : Int64?
@@ -418,6 +419,7 @@ module Celerite
       @root_dependency_names = @evaluation.dependencies.map(&.name)
       @resolved = true
       @plan_loaded = true
+      @platform_resolution_ready = true
     end
 
     # Set a cache path that was independently validated by the caller. This is
@@ -1895,6 +1897,7 @@ module Celerite
       @root_dependency_names = root_dependency_names
       @current_base_requirements = base_requirements
       @current_index = current_index
+      @platform_resolution_ready = true
       true
     end
 
@@ -2110,6 +2113,7 @@ module Celerite
 
       @resolved_specs = run_resolution(deps, fallback_progress)
       @root_dependency_names = deps.map(&.name)
+      @platform_resolution_ready = true
       @resolved_specs
     end
 
@@ -2433,8 +2437,8 @@ module Celerite
     # Reference `Bundler::MatchPlatform.generic_local_platform_is_ruby?`:
     # `Gem::Platform.generic` maps non-Windows/non-Java local platforms to
     # `ruby`.
-    def generic_local_platform_is_ruby? : Bool
-      !(Gem::Platform.local.to_s =~ /mingw|mswin|java/)
+    def generic_local_platform_is_ruby?(platform : Gem::Platform = Gem::Platform.local) : Bool
+      Gem::Platform.generic(platform) == Gem::Platform::RUBY
     end
 
     private def sources_compatible?(lockfile : Lockfile::Data) : Bool
@@ -3238,14 +3242,37 @@ module Celerite
     property add_checksums : Bool = false
 
     # Resolution platform set: local + existing lockfile platforms + added.
-    def resolution_platforms : Array(Gem::Platform)
+    # On a cold generic-local resolution Bundler additionally admits every
+    # source platform that can completely satisfy the resolved graph
+    # (`definition.rb:661-663`, `:813-819`; `spec_set.rb:66-85`, `:272-299`).
+    def resolution_platforms(local_platform : Gem::Platform = Gem::Platform.local) : Array(Gem::Platform)
+      platforms = base_resolution_platforms(local_platform)
+      return platforms unless @platform_resolution_ready
+      return platforms unless should_add_extra_platforms?(local_platform)
+
+      extras = complete_extra_platforms(platforms)
+      return platforms if extras.empty?
+      platforms.concat(extras)
+
+      # `SpecSet#add_extra_platforms!` drops a less-specific local row when a
+      # newly admitted platform matches in both directions (x86_64-linux is
+      # covered by x86_64-linux-gnu, but not by an unrelated architecture).
+      if !extras.includes?(local_platform) && extras.any? { |platform|
+           !platform.ruby? && local_platform.match?(platform) && platform.match?(local_platform)
+         }
+        platforms.reject!(&.==(local_platform))
+      end
+      platforms.uniq
+    end
+
+    private def base_resolution_platforms(local_platform : Gem::Platform) : Array(Gem::Platform)
       # `BUNDLE_FORCE_RUBY_PLATFORM` resolves against the generic platform only
       # (`settings.rb:21` lists the key in `BOOL_KEYS`, `definition.rb:662`
       # short-circuits the extra-platform pass, `lazy_specification.rb:221` and
       # `match_platform.rb:28` force the ruby variant). Measured on 4.0.24 and
       # 2.7.2: the lock holds `platdemo (1.0.0)` and `PLATFORMS` has only
       # `  ruby`.
-      platforms = [force_ruby_platform? ? Gem::Platform.new("ruby") : Gem::Platform.local]
+      platforms = [force_ruby_platform? ? Gem::Platform::RUBY : local_platform]
       if @definition.lockfile_exists?
         @definition.lockfile!.platforms.each do |p|
           platform = Gem::Platform.new(p)
@@ -3261,6 +3288,61 @@ module Celerite
         platforms.reject!(&.==(platform))
       end
       platforms
+    end
+
+    private def should_add_extra_platforms?(local_platform : Gem::Platform) : Bool
+      !@definition.lockfile_exists? && generic_local_platform_is_ruby?(local_platform) && !force_ruby_platform?
+    end
+
+    private def complete_extra_platforms(base : Array(Gem::Platform)) : Array(Gem::Platform)
+      resolved = @resolved_specs.select(&.source_type.==("GEM")).uniq { |spec| "#{spec.name}-#{spec.version}" }
+      return [] of Gem::Platform if base.any?(&.==(Gem::Platform::RUBY))
+      return [Gem::Platform::RUBY] if resolved.empty?
+
+      candidate_sets = resolved.map do |spec|
+        index_specs_for(spec.name).select { |candidate| candidate.version == spec.version }
+      end
+      return [] of Gem::Platform if candidate_sets.any? { |specs| specs.empty? }
+
+      all_platforms = candidate_sets.flat_map { |specs| specs.map(&.platform) }.uniq
+      all_platforms.select do |platform|
+        next false if base.any? { |existing| existing == platform }
+        next false unless Gem::Platform.generic(platform).ruby?
+        candidate_sets.all? { |specs| !best_match_variants(specs, [platform]).empty? }
+      end.sort_by(&.to_s)
+    end
+
+    # Materialize the same extended platform set in the lock-only variant rows.
+    # The selected local rows remain in `@resolved_specs`; all other rows are
+    # lock-only extras consumed by both GEM and CHECKSUM emission.
+    private def expand_extra_platform_specs(local_platform : Gem::Platform) : Nil
+      return unless @platform_resolution_ready
+      return unless should_add_extra_platforms?(local_platform)
+
+      base = base_resolution_platforms(local_platform)
+      platforms = resolution_platforms(local_platform)
+      return if platforms == base
+
+      variants = [] of ResolvedSpec
+      @resolved_specs.select(&.source_type.==("GEM")).each do |original|
+        same_version = index_specs_for(original.name).select { |candidate| candidate.version == original.version }
+        best_match_variants(same_version, platforms).each do |variant|
+          platform = variant.platform_ruby? ? nil : variant.platform.to_s
+          next if original.platform == platform
+          variants << resolved_spec_from_index(original, variant)
+        end
+      end
+      @lock_extra_specs = variants.uniq { |spec| spec.full_name }.sort_by!(&.full_name)
+    end
+
+    private def resolved_spec_from_index(original : ResolvedSpec, variant : Resolver::IndexSpec) : ResolvedSpec
+      dependencies = variant.dependencies.map do |dependency|
+        Lockfile::SpecDependency.new(dependency.name, dependency.requirement.to_lock_requirements)
+      end
+      ResolvedSpec.new(original.name, variant.version, variant.platform_ruby? ? nil : variant.platform.to_s,
+        dependencies, variant.checksum, original.source_index, original.source_type,
+        original.source_info, original.source_remote, variant.required_ruby_version,
+        variant.required_rubygems_version, !variant.default_gem_path.nil?)
     end
 
     # `BUNDLE_FORCE_RUBY_PLATFORM` (`settings.rb:21`): resolution materializes
@@ -3411,6 +3493,7 @@ module Celerite
 
     def generated_lockfile(local_platform : Gem::Platform = Gem::Platform.local) : Lockfile::Data
       resolve! unless @resolved
+      expand_extra_platform_specs(local_platform)
 
       sections = [] of Lockfile::Section
 
@@ -3490,16 +3573,17 @@ module Celerite
           platforms << p unless platforms.includes?(p)
         end
       end
-      # `BUNDLE_FORCE_RUBY_PLATFORM` records the generic platform instead of the
-      # local one (measured: `PLATFORMS\n  ruby`, and a pre-existing native row
-      # is kept next to it).
-      platforms << local_platform.to_s unless force_ruby_platform? || Resolution.current_platform_locked?(local_platform, platforms)
-      platforms << "ruby" if force_ruby_platform?
-      # Reference `should_add_extra_platforms?`: a fresh resolution on a host
-      # whose generic local platform is `ruby` records the ruby platform too
-      # (Linux/macOS lockfiles list `ruby`; Windows lists the mingw platform).
-      if !@definition.lockfile_exists? && generic_local_platform_is_ruby?
-        platforms << "ruby" unless platforms.includes?("ruby")
+      # Reuse the resolver's extended platform set so PLATFORMS, GEM variants,
+      # and CHECKSUMS cannot disagree. Existing-lock compatibility still keeps
+      # the task-319 rule that a covered local row is not appended.
+      resolution_platforms(local_platform).each do |platform|
+        name = platform.to_s
+        if name == local_platform.to_s && @definition.lockfile_exists? &&
+           Resolution.current_platform_locked?(local_platform, @definition.lockfile!.platforms) &&
+           !force_ruby_platform?
+          next
+        end
+        platforms << name unless platforms.includes?(name)
       end
       @resolved_specs.each do |spec|
         if platform = spec.platform
