@@ -280,10 +280,18 @@ module Celerite
     # BUNDLED WITH version selection: after an auto-switch, the lockfile must
     # record the switched-to version.
     @bundler_cache_path : String?
+    # Resolution construction happens for every command, but only a lockfile
+    # that needs to *emit* the Bundler self-checksum consumes the cache path.
+    # Querying it eagerly costs one bridge RPC on installs whose lock already
+    # carries that row (`definition.rb:661-670` preloads locked checksums and
+    # `add_checksums` skips specs whose checksum is already known), so the RPC
+    # is deferred until the generator really needs it.
+    @bundler_cache_path_loaded : Bool
 
     def bridge_bundler_version=(v : String)
       @bridge_bundler_version = v
-      @bundler_cache_path = query_bundler_cache_path
+      @bundler_cache_path = nil
+      @bundler_cache_path_loaded = false
     end
 
     # `bundle update --bundler <target>` records the target in BUNDLED WITH
@@ -365,7 +373,8 @@ module Celerite
       @current_base_requirements = {} of String => Gem::Requirement
       @current_index = {} of String => Array(Resolver::IndexSpec)
       @prerelease_available = Set(String).new
-      @bundler_cache_path = query_cache ? query_bundler_cache_path : nil
+      @bundler_cache_path = nil
+      @bundler_cache_path_loaded = !query_cache
       @resolved_specs = [] of ResolvedSpec
       @lock_extra_specs = [] of ResolvedSpec
       @root_dependency_names = [] of String
@@ -382,7 +391,8 @@ module Celerite
       @current_base_requirements = {} of String => Gem::Requirement
       @current_index = {} of String => Array(Resolver::IndexSpec)
       @prerelease_available = Set(String).new
-      @bundler_cache_path = query_bundler_cache_path
+      @bundler_cache_path = nil
+      @bundler_cache_path_loaded = false
       @resolved_specs = [] of ResolvedSpec
       @lock_extra_specs = [] of ResolvedSpec
       @root_dependency_names = [] of String
@@ -416,6 +426,7 @@ module Celerite
       @current_base_requirements = {} of String => Gem::Requirement
       @current_index = {} of String => Array(Resolver::IndexSpec)
       @prerelease_available = Set(String).new
+      @bundler_cache_path_loaded = true
       @root_dependency_names = @evaluation.dependencies.map(&.name)
       @resolved = true
       @plan_loaded = true
@@ -426,6 +437,18 @@ module Celerite
     # deliberately separate from bridge_bundler_version=, which performs RPC.
     def bundler_cache_path=(path : String?) : String?
       @bundler_cache_path = path
+      @bundler_cache_path_loaded = true
+      path
+    end
+
+    # The Bundler cache path is only needed when the generator emits a new
+    # `bundler` checksum row; locked checksums win (`definition.rb:661-670`).
+    private def bundler_cache_path_for_lock : String?
+      unless @bundler_cache_path_loaded
+        @bundler_cache_path_loaded = true
+        @bundler_cache_path = query_bundler_cache_path
+      end
+      @bundler_cache_path
     end
 
     def locked_plan_rows : Tuple(Array(ResolvedSpec), Array(ResolvedSpec))
@@ -3682,11 +3705,22 @@ module Celerite
           checksum_section.entries << Lockfile::ChecksumEntry.new(spec.name, spec.version.to_s, spec.platform, checksums)
         end
         # The bundler self-checksum entry is 4.0.24-only (2.7.x never records
-        # one — pinned generator diff, vendor/reference/MANIFEST.md).
-        if !profile_is_2_x? && (path = @bundler_cache_path)
-          if File.file?(path)
-            sha = Digest::SHA256.hexdigest(File.read(path))
-            checksum_section.entries << Lockfile::ChecksumEntry.new("bundler", (@bundler_version_to_lock || @bridge_bundler_version), nil, ["sha256=#{sha}"])
+        # one — pinned generator diff, vendor/reference/MANIFEST.md). A locked
+        # row wins over recomputation: `definition.rb:661-670` preloads locked
+        # checksums and `add_checksums` (`:564-581`) only fills missing ones, so
+        # an unchanged lock must not pay the `bundler_cache_file` RPC again.
+        unless profile_is_2_x?
+          bundler_version = @bundler_version_to_lock || @bridge_bundler_version
+          existing_bundler = existing_checksums.find do |c|
+            c.name == "bundler" && c.version == bundler_version && !c.checksums.empty?
+          end
+          if existing_bundler
+            checksum_section.entries << existing_bundler
+          elsif path = bundler_cache_path_for_lock
+            if File.file?(path)
+              sha = Digest::SHA256.hexdigest(File.read(path))
+              checksum_section.entries << Lockfile::ChecksumEntry.new("bundler", bundler_version, nil, ["sha256=#{sha}"])
+            end
           end
         end
         # Dedupe defense: collapse any duplicate (name, version, platform)

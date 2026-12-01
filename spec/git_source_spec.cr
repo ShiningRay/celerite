@@ -44,7 +44,7 @@ end
 
 describe Celerite::GitSource do
   it "resolves branch, tag and ref to their own commits" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     root = File.tempname("celerite-git", "repo")
     begin
@@ -71,7 +71,7 @@ describe Celerite::GitSource do
   end
 
   it "raises a clear error for an unknown ref" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     root = File.tempname("celerite-git", "repo")
     begin
@@ -91,7 +91,7 @@ describe Celerite::GitSource do
   end
 
   it "checks out the requested revision into the bundle layout" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     root = File.tempname("celerite-git", "repo")
     begin
@@ -117,7 +117,7 @@ describe Celerite::GitSource do
   end
 
   it "initializes submodules only when requested" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     sub = File.tempname("celerite-git", "sub")
     root = File.tempname("celerite-git", "repo")
@@ -144,7 +144,7 @@ describe Celerite::GitSource do
   end
 
   it "falls back to cached git data when the remote fails" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     root = File.tempname("celerite-git", "repo")
     begin
@@ -175,7 +175,7 @@ describe Celerite::GitSource do
   end
 
   it "does not fall back when the revision is not cached" do
-    next pending "git is not available" unless git_available?
+    pending! "git is not available" unless git_available?
 
     root = File.tempname("celerite-git", "repo")
     begin

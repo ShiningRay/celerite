@@ -5,6 +5,14 @@ require "./spec_helper"
 # CLI.run path in the task-305 isolated gate and are exact regression assertions.
 # A mismatch is evidence to investigate, never a reason to relax the assertion or
 # change product code in this test-only slice.
+#
+# task-342: after `Resolution` stopped querying the Bundler cache path eagerly
+# (the path is only consumed when a lockfile is generated), a locked, installed
+# `check` issues exactly `evaluate_batch` + `ruby_environment`; the third RPC it
+# used to count was the eager cache-path lookup, which a read-only command never
+# needs. Measured through CLI.run with a bridge op trace on 2026-12-02; the
+# check expectations below changed 3 -> 2 for the lock-present, satisfied cases
+# only, and every command output assertion is unchanged.
 
 record M8ReadonlyRun, status : Int32, stdout : String, stderr : String, procs : Int32, rpc : Int32
 
@@ -129,7 +137,7 @@ describe "M8 readonly command bridge matrix" do
         m8ro_install_bundle_gem(project, "plainprobe", "2.0.0")
 
         check = m8ro_run(["check"])
-        m8ro_assert(check, 0, 1, 3)
+        m8ro_assert(check, 0, 1, 2)
         check.stdout.should contain("dependencies are satisfied")
 
         show = m8ro_run(["show", "plainprobe"])
@@ -168,7 +176,7 @@ describe "M8 readonly command bridge matrix" do
         m8ro_install_gem(gem_home, "grapefruitprobe", "1.0.0", true)
 
         check = m8ro_run(["check"])
-        m8ro_assert(check, 0, 1, 3)
+        m8ro_assert(check, 0, 1, 2)
         check.stdout.should contain("dependencies are satisfied")
 
         show = m8ro_run(["show", "grapefruitprobe"])
@@ -238,7 +246,7 @@ describe "M8 readonly command bridge matrix" do
         ENV["BUNDLE_WITHOUT"] = "development"
 
         check = m8ro_run(["check"])
-        m8ro_assert(check, 0, 1, 3)
+        m8ro_assert(check, 0, 1, 2)
         check.stdout.should contain("dependencies are satisfied")
 
         show = m8ro_run(["show", "thor"])
@@ -265,7 +273,7 @@ describe "M8 readonly command bridge matrix" do
         ENV["BUNDLE_PATH__SYSTEM"] = "true"
 
         check = m8ro_run(["check"])
-        m8ro_assert(check, 0, 1, 3)
+        m8ro_assert(check, 0, 1, 2)
         check.stdout.should contain("dependencies are satisfied")
 
         show = m8ro_run(["show", "plainprobe"])

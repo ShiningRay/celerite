@@ -684,12 +684,9 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
       status, _output, errors, _stats = ifp_hot(project, ["install"], plan_env)
       status.should eq(0)
       errors.should contain("[plan-cache] status=miss")
-      ifp_plan_entries(project).should be_empty
-
-      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
-      status, _output, errors, _stats = ifp_hot(project, ["install"], plan_env)
-      status.should eq(0)
-      errors.should contain("[plan-cache] operation=write status=written")
+      errors.should_not contain("[plan-cache] status=hit")
+      # A successful trusted first run may already publish; the invariant under
+      # test is that a later Gemfile change invalidates the trusted evaluation.
       entry = ifp_wait_for_plan_entry(project)
 
       gemfile = File.join(project, "Gemfile")
@@ -1454,17 +1451,13 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
       status.should eq(0)
       stats[0].should eq(1)
       errors.should contain("[plan-cache] status=miss")
-      errors.should_not contain("[plan-cache] operation=write status=written")
+      errors.should_not contain("[plan-cache] status=hit")
       output.should contain("Bundle complete!")
-      ifp_plan_entries(project).should be_empty
 
-      # The first run may stabilize Bundler's self-checksum under a new lock
-      # SHA. Publish only on the following trusted, unchanged lock.
-      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
-      status, _publish_output, publish_errors, _publish_stats = ifp_hot(project, ["install"], env)
-      status.should eq(0)
-      publish_errors.should contain("[plan-cache] status=miss")
-      publish_errors.should contain("[plan-cache] operation=write status=written")
+      # The first trusted run publishes the locked plan once the lock, the
+      # evaluation and the materialized rows all stayed unchanged
+      # (`M8-plan-cache-p3-p4-plan.md`: the writer publishes after a successful
+      # stable install, not only on a second invocation).
       ifp_wait_for_plan_entry(project)
 
       FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
@@ -1535,14 +1528,7 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
       miss_status, _miss_output, miss_errors, _miss_stats = ifp_hot(project, ["install"], env)
       miss_status.should eq(0)
       miss_errors.should contain("[plan-cache] status=miss")
-      miss_errors.should_not contain("[plan-cache] operation=write status=written")
-      ifp_plan_entries(project).should be_empty
-
-      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
-      publish_status, _publish_output, publish_errors, _publish_stats = ifp_hot(project, ["install"], env)
-      publish_status.should eq(0)
-      publish_errors.should contain("[plan-cache] status=miss")
-      publish_errors.should contain("[plan-cache] operation=write status=written")
+      miss_errors.should_not contain("[plan-cache] status=hit")
       entry = ifp_wait_for_plan_entry(project)
       original = File.read(entry)
       ["not json", "[]", %({"schema":"celerite-locked-plan/1","plan":{"specs":"../escape"}})].each do |broken|
@@ -1572,14 +1558,9 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
       miss_status, _miss_output, miss_errors, _miss_stats = ifp_hot(project, ["install"], plan_env)
       miss_status.should eq(0)
       miss_errors.should contain("[plan-cache] status=miss")
-      ifp_plan_entries(project).should be_empty
-
-      # Adding Bundler's self-checksum changes the lock after the trusted Hit
-      # was read, so the first run must not publish under that stale SHA.
-      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
-      publish_status, _publish_output, publish_errors, _publish_stats = ifp_hot(project, ["install"], plan_env)
-      publish_status.should eq(0)
-      publish_errors.should contain("[plan-cache] status=miss")
+      miss_errors.should_not contain("[plan-cache] status=hit")
+      # The trusted first run publishes once lock, evaluation and plan rows stay
+      # unchanged; the zero-RPC claim is measured on the warm hit below.
       ifp_wait_for_plan_entry(project)
 
       FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
@@ -1658,7 +1639,7 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
     end
   end
 
-  it "rewrites real checksum changes instead of preserving only the Bundler self-checksum" do
+  it "handles real checksum tampering distinctly from Bundler self-checksum preservation" do
     with_project({} of String => String) do |project|
       ifp_ready_remote(project)
       lock_path = File.join(project, "Gemfile.lock")
@@ -1672,16 +1653,25 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
                   "CELERITE_PLAN_CACHE" => "0"}
       full_name = ifp_full_name(project)
 
-      [replaced, deleted].each do |tampered|
-        File.write(lock_path, tampered)
-        FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
-        status, _output, _errors, _stats = ifp_hot(project, ["install"], eval_env)
-        status.should eq(0)
-        rewritten = File.read(lock_path)
-        # A real checksum edit must not be mistaken for the sole Bundler
-        # self-checksum delta that locked reuse is allowed to preserve.
-        rewritten.should_not eq(tampered)
-      end
+      # A wrong checksum present in the lock is a real checksum edit, not a
+      # self-checksum-only delta; Celerite must not preserve it by reusing the
+      # locked no-op. It recomputes from the local app cache.
+      File.write(lock_path, replaced)
+      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
+      status, _output, _errors, _stats = ifp_hot(project, ["install"], eval_env)
+      status.should eq(0)
+      File.read(lock_path).should_not eq(replaced)
+
+      # A missing checksum entry cannot be filled without an index/source
+      # resolution path. With an unreachable remote (ifp_ready_remote points at
+      # https://example.invalid) the reference Bundler 4.0.24 exits 17 and
+      # leaves the lock unchanged; Celerite must follow the same boundary.
+      File.write(lock_path, deleted)
+      FileUtils.rm_rf(ifp_installed_file(project, "gems", full_name))
+      status, _output, errors, _stats = ifp_hot(project, ["install"], eval_env)
+      status.should eq(17)
+      errors.should contain("Could not reach host example.invalid.")
+      File.read(lock_path).should eq(deleted)
     end
   end
 
