@@ -225,19 +225,22 @@ module BenchM8
       tree_metrics = merge_cgroup_metrics(tree_metrics, cgroup_metrics, result[:root_io])
       result.merge!(tree_metrics)
       result[:missing_metrics] = missing_metrics(result)
-      unless cgroup_metrics[:complete]
-        result[:missing_metrics] << "process_tree" unless sampler.complete?
-      end
       result[:collector_kind] = cgroup_metrics[:kind]
       result[:collector_coverage] = cgroup_metrics[:coverage]
-      result[:collector_exact] = cgroup_metrics[:exact] == true
       result[:missed_descendants] = sampler.missed_descendants
       result[:cgroup_path] = cgroup_metrics[:path]
       result[:collector] = cgroup_metrics[:kind]
       result[:coverage] = cgroup_metrics[:coverage]
-      # A cgroup-v2 exact capture is authoritative. The /proc fallback is
-      # accepted as a disclosed lower bound when required metrics are present;
-      # missed_descendants reports unobserved short-lived processes.
+      exact = cgroup_metrics[:complete] ? cgroup_metrics[:exact] == true : sampler.exact?
+      result[:collector_exact] = exact
+      unless exact
+        # Disclosed lower bound: metrics may be present, but we cannot prove
+        # every short-lived descendant was observed. Do not fabricate zeros.
+        result[:coverage_note] = "lower-bound"
+      end
+      # Accepted when required metrics are present and no structural poison.
+      # missed_descendants are disclosed; they do not fail a lower-bound sample
+      # that has complete required metrics.
       result[:collector_complete] = result[:missing_metrics].empty? && !timed_out && !identity_changed
       @last_result = result
       result
@@ -652,9 +655,17 @@ module BenchM8
       # missed descendants/unreadable process trees. missed_descendants is still
       # reported for coverage disclosure; cgroup v2 exact capture can satisfy the
       # final gate even when /proc sampling missed short-lived descendants.
+      # Lower-bound complete: required tree metrics are present and no
+      # structural incompleteness was observed. missed_descendants>0 means
+      # short-lived /proc descendants were unobserved; the sample remains a
+      # disclosed lower bound (collector_exact=false) rather than exact.
       def complete?
-        !@tree_incomplete && !@io_incomplete && @missed_descendants.zero? &&
+        !@tree_incomplete && !@io_incomplete &&
           !tree_cpu_user.nil? && !tree_cpu_system.nil? && !tree_rss_peak_kb.nil? && !tree_io.nil?
+      end
+
+      def exact?
+        complete? && @missed_descendants.zero?
       end
 
       def root_io

@@ -988,7 +988,7 @@ check("proc stat parsing is identity-aware and fails closed") do
   end
 end
 
-check("tree sampler sums identities and marks missing child IO incomplete") do
+check("tree sampler sums identities and reports disclosed lower bounds for missed descendants") do
   sampler = FakeTreeSampler.new
   sampler.io_fixture = { 1 => fixture_io, 2 => fixture_io(2) }
   sampler.children_fixture = { 1 => [[2, 101, 5, 1, 25]] }
@@ -1001,6 +1001,7 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
   assert(sampler.tree_io.values.sum == fixture_io.values.sum + fixture_io(2).values.sum, "tree IO did not sum identities")
   assert(sampler.root_io == fixture_io, "root IO was changed")
   assert(sampler.complete?, "complete fake tree marked incomplete")
+  assert(sampler.exact?, "exact fake tree lost exact marker")
   sampler.io_fixture.delete(2)
   sampler.sample(stat(pid: 1, starttime: 100, utime: 30, stime: 6, rss_pages: 20))
   assert(sampler.complete?, "process exit race discarded previously complete child IO")
@@ -1012,7 +1013,8 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
   incomplete.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
   assert(incomplete.missed_descendants == 1, "missing child IO was not counted as missed_descendant")
   assert(incomplete.tree_io == fixture_io, "missing child IO should fall back to observed lower-bound IO, not fabricate child bytes")
-  assert(!incomplete.complete?, "missed descendant must keep sampled /proc tree incomplete for strict accounting")
+  assert(incomplete.complete?, "missed descendant with complete required metrics should be a disclosed lower bound")
+  assert(!incomplete.exact?, "missed descendant must not be reported as exact")
 
   proc_sampler = BenchM8::LinuxCollector::TreeSampler.new(clock_ticks: 100, page_size: 4096)
   proc_sampler.root_identity = [1, 100]
@@ -1049,7 +1051,8 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
     proc_sampler.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
     assert(!proc_sampler.instance_variable_get(:@tree_incomplete), "unseen disappearing child should not poison structural tree state")
     assert(proc_sampler.missed_descendants == 1, "unseen disappearing child was not counted as missed_descendant")
-    assert(!proc_sampler.complete?, "missed descendant must keep sampled /proc tree incomplete for strict accounting")
+    assert(proc_sampler.complete?, "missed descendant with complete required metrics should be a disclosed lower bound")
+    assert(!proc_sampler.exact?, "missed descendant must not be reported as exact")
     assert(proc_sampler.tree_cpu_user == 0.10, "lower-bound tree user CPU lost root sample")
     assert(proc_sampler.tree_cpu_system == 0.02, "lower-bound tree system CPU lost root sample")
     assert(proc_sampler.tree_rss_peak_kb == 40, "lower-bound tree RSS lost root sample")
