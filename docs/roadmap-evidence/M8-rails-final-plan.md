@@ -176,9 +176,9 @@ jobs:
 - 每个样本新建 process group/session；timeout 到期后 kill 整个组并等待 reap，记录 `timed_out=true`，不得把超时当成有效快样本。
 - root exact CPU/RSS 可用 `wait4`/`getrusage` 或 `/usr/bin/time`；树指标从 `/proc` 的 `stat`、`status`、`io`、`task/*/children` 采集。
 - 采样周期默认 20 ms，可配置但必须写入 manifest。树 CPU 对已观察进程使用累计值最大值，RSS 使用同一采样时刻的树和，避免把不同生命周期的峰值错误相加。
-- `/proc` 轮询可能漏掉短命子进程。若使用 cgroup v2 隔离，则记录 cgroup 路径和 `io.stat`/`memory.peak`/`cpu.stat`；若 runner 无 cgroup 委托权限，明确记录 collector 类型与覆盖范围。
+- `/proc` 轮询可能漏掉短命子进程。collector 优先使用 cgroup v2 私有子 cgroup（`cpu.stat`/`memory.peak`/`io.stat`）获取进程组精确 CPU/RSS/IO，并记录 cgroup 路径；此时短命子进程覆盖由 cgroup 保证。若 runner 无 cgroup 委托权限，则回退到 `/proc` pid+starttime 采样，并记录 `collector_kind`/`collector_coverage`/`collector_exact=false`/`missed_descendants`；采样到的值是 lower bound，不得伪造为 0。
 - run 前执行 collector self-test：启动已知会创建子进程并做 read/write 的 fixture，断言 CPU/RSS/IO 非空且树计数大于 root。self-test 失败则最终矩阵不启动。
-- 任何指标缺失写空值并标 `incomplete`；不得以 0 代替。最终 L168 验收要求完整树 IO，因此 `incomplete` 行不能通过最终门禁。
+- 任何指标缺失写空值并标 `incomplete`；不得以 0 代替。最终 L168 验收要求完整树 IO。cgroup v2 exact 采集满足完整树 IO；`/proc` lower-bound 样本若缺失 required metrics 或无法证明覆盖，则 `collector_complete=false`，不能通过最终门禁。
 
 ### 7.3 超时与采样参数
 
@@ -246,7 +246,7 @@ checksums.sha256
 2. Ruby 精确为 `4.0.6`，Bundler 精确为 `4.0.24`，Crystal 版本已记录。
 3. YJIT-on 单元探针为 true；YJIT-off 单元实际 enabled 为 false。探针失败不得降级。
 4. 12 个主单元齐全；每单元 measured rows 恰好 `n=5`，warmup 不混入。
-5. 无 missing executable、DLL/loader failure、timeout、collector incomplete 或 unexpected exit。
+5. 无 missing executable、DLL/loader failure、timeout、collector incomplete 或 unexpected exit。`collector_complete=true` 仅在 required metrics 完整且无 timeout/identity change；exact cgroup v2 或有覆盖声明的 lower-bound 样本都必须显式记录 `collector_kind/coverage/exact/missed_descendants`。
 6. wall/CPU/RSS/IO 完整；bundle 的 RPC 为 `N/A`，celerite 的 RPC 为数值。
 7. 每样本 lock SHA 相同；stdout/exit 一致；gemspec 原始与规范化 diff 已审查且通过。
 8. raw、logs、manifest、validator、summary 和 checksums 齐全；artifact 名与 manifest 的 run/baseline 完全一致。
@@ -276,7 +276,7 @@ checksums.sha256
 ## 11. 当前未验证项
 
 - setup-ruby 的 Ruby 4.0.6 Ubuntu 预编译包是否实际包含 YJIT；本任务没有触发 workflow。
-- Linux 进程树 collector 的短命子进程覆盖、cgroup 权限和 IO 精度。
+- Ubuntu runner 上 cgroup v2 私有子 cgroup 委托/权限是否可用；不可用时 `/proc` lower-bound 的 `missed_descendants` 覆盖率与最终矩阵通过率仍需实测。
 - 当前 `0215cd0` 在 Ubuntu 上构建、Rails 8.0.2 cold 安装及 native extension 行为。
 - cold-yjit 驱动扩展、交错采样和真实 POSIX timeout 尚未实现。
 - 两侧 gemspec 差异的精确内容与可接受规范化规则；旧 65/64 只说明必须调查，不证明应排除哪一项。

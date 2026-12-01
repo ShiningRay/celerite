@@ -903,6 +903,11 @@ module BenchM8
         "yjit_enabled" => @probes.fetch(mode)["enabled"],
         "collector_complete" => metrics[:collector_complete],
         "missing_metrics" => metrics[:missing_metrics],
+        "collector_kind" => metrics[:collector_kind],
+        "collector_coverage" => metrics[:collector_coverage],
+        "collector_exact" => metrics[:collector_exact],
+        "missed_descendants" => metrics[:missed_descendants],
+        "cgroup_path" => metrics[:cgroup_path],
         "raw_dir" => relative_raw.tr("\\", "/")
       }
       File.binwrite(File.join(raw, "exit.txt"), "exit_status=#{row['exit_status'].inspect}\nsignal=#{row['signal'].inspect}\ntimed_out=#{row['timed_out']}\n")

@@ -2,17 +2,23 @@
 # frozen_string_literal: true
 
 require "etc"
+require "fileutils"
 require "json"
+require "securerandom"
 require "tmpdir"
 
 module BenchM8
   class CollectionError < StandardError; end
 
   # Linux-only process-tree collector. Root CPU/RSS come from GNU time's wait4
-  # rusage for the measured command; tree values are sampled from /proc using
-  # pid + stat starttime identities. Missing observations stay nil. Only the
-  # expected /proc disappearance/permission errors are degraded; malformed data
-  # and other exceptions remain visible.
+  # rusage for the measured command. When a private cgroup v2 can be created and
+  # delegated, tree CPU/RSS/IO come from cgroup cpu.stat/memory.peak/io.stat for
+  # exact process-group coverage (short-lived descendants included). Otherwise
+  # the collector falls back to /proc sampling with pid+starttime identities;
+  # missed descendants are counted and reported as lower-bound coverage, not
+  # silently fabricated. Missing observations stay nil. Only expected
+  # disappearance/permission/race errors are degraded; malformed data and other
+  # exceptions remain visible.
   class LinuxCollector
     Stat = Struct.new(:pid, :starttime, :state, :utime, :stime, :rss_pages, keyword_init: true)
     IO_KEYS = %i[rchar wchar syscr syscw read_bytes write_bytes cancelled_write_bytes].freeze
@@ -30,6 +36,7 @@ module BenchM8
       @page_size = Etc.sysconf(Etc::SC_PAGESIZE)
       raise CollectionError, "Linux collector requires /proc" unless File.directory?("/proc")
       raise CollectionError, "GNU time is required at #{@time_exe}" unless File.executable?(@time_exe)
+      @cgroup = CgroupV2Probe.new
     end
 
     def self.self_test(poll_ms: 20, ruby: RbConfig.ruby)
@@ -76,7 +83,8 @@ module BenchM8
 
         result.slice(:wall_s, :root_cpu_user_s, :root_cpu_system_s, :tree_cpu_user_s,
           :tree_cpu_system_s, :root_rss_peak_kb, :tree_rss_peak_kb, :root_io, :tree_io,
-          :collector_complete, :missing_metrics, :exit_status, :timed_out)
+          :collector_complete, :missing_metrics, :collector_kind, :collector_coverage,
+          :collector_exact, :missed_descendants, :cgroup_path, :exit_status, :timed_out)
       end
     end
 
@@ -137,8 +145,10 @@ module BenchM8
       reaped = false
       timed_out = false
       identity_changed = false
+      @cgroup.prepare
       begin
         pid = Process.spawn(env, *wrapped, chdir: chdir, out: stdout, err: stderr, pgroup: true)
+        @cgroup.attach(pid)
         root_pid = nil
         loop do
           root_pid ||= discover_root(pid)
@@ -211,11 +221,28 @@ module BenchM8
         collector: "linux-proc-tree+gnu-time",
         coverage: "sampled descendants + root lower-bound normalization; short-lived processes may be missed"
       }
+      cgroup_metrics = @cgroup.capture
+      tree_metrics = merge_cgroup_metrics(tree_metrics, cgroup_metrics, result[:root_io])
+      result.merge!(tree_metrics)
       result[:missing_metrics] = missing_metrics(result)
-      result[:missing_metrics] << "process_tree" unless sampler.complete?
+      unless cgroup_metrics[:complete]
+        result[:missing_metrics] << "process_tree" unless sampler.complete?
+      end
+      result[:collector_kind] = cgroup_metrics[:kind]
+      result[:collector_coverage] = cgroup_metrics[:coverage]
+      result[:collector_exact] = cgroup_metrics[:exact] == true
+      result[:missed_descendants] = sampler.missed_descendants
+      result[:cgroup_path] = cgroup_metrics[:path]
+      result[:collector] = cgroup_metrics[:kind]
+      result[:coverage] = cgroup_metrics[:coverage]
+      # A cgroup-v2 exact capture is authoritative. The /proc fallback is
+      # accepted as a disclosed lower bound when required metrics are present;
+      # missed_descendants reports unobserved short-lived processes.
       result[:collector_complete] = result[:missing_metrics].empty? && !timed_out && !identity_changed
       @last_result = result
       result
+    ensure
+      @cgroup.cleanup
     end
 
     private
@@ -247,6 +274,39 @@ module BenchM8
         tree_rss_peak_kb: lower_bound(sampler.tree_rss_peak_kb, root_values[:rss_kb]),
         tree_io: normalized_io
       }
+    end
+
+    def merge_cgroup_metrics(tree_metrics, cgroup_metrics, root_io)
+      return tree_metrics unless cgroup_metrics[:complete]
+
+      io = merge_cgroup_io(tree_metrics[:tree_io], cgroup_metrics[:tree_io], root_io)
+      tree_metrics.merge(
+        tree_cpu_user_s: cgroup_metrics[:tree_cpu_user_s],
+        tree_cpu_system_s: cgroup_metrics[:tree_cpu_system_s],
+        tree_rss_peak_kb: cgroup_metrics[:tree_rss_peak_kb],
+        tree_io: io
+      )
+    end
+
+    # cgroup v2 io.stat provides rbytes/wbytes only. Keep sampled rchar/wchar/
+    # syscr/syscw/cancelled_write_bytes as disclosed lower bounds when present;
+    # never fabricate them. Prefer sampled tree IO; fall back to root IO.
+    def merge_cgroup_io(sampled_io, cgroup_io, root_io)
+      return sampled_io unless complete_io?(cgroup_io)
+
+      base = if complete_io?(sampled_io)
+        sampled_io
+      elsif complete_io?(root_io)
+        root_io
+      else
+        nil
+      end
+      return sampled_io unless base
+
+      base.merge(
+        read_bytes: cgroup_io[:read_bytes],
+        write_bytes: cgroup_io[:write_bytes]
+      )
     end
 
     def lower_bound(sampled, root)
@@ -309,9 +369,223 @@ module BenchM8
       )
     end
 
+    # cgroup v2 private scope: move the measured process group into a fresh
+    # child cgroup, read cpu.stat/memory.peak/io.stat after exit, then remove
+    # the child cgroup. When delegation is unavailable, callers fall back to
+    # the /proc lower-bound sampler and record coverage explicitly.
+    class CgroupV2Probe
+      CONTROLLERS = %w[cpu memory io].freeze
+
+      attr_reader :path, :reason
+
+      def initialize
+        @path = nil
+        @reason = nil
+        @prepared = false
+        @available = false
+      end
+
+      def available?
+        @prepared ? @available : prepare
+      end
+
+      def prepare
+        return @available if @prepared
+
+        @prepared = true
+        @available = false
+        begin
+          mount = "/sys/fs/cgroup"
+          unless File.file?(File.join(mount, "cgroup.controllers"))
+            @reason = "cgroup v2 controllers file missing"
+            return false
+          end
+          controllers = File.read(File.join(mount, "cgroup.controllers")).split
+          missing = CONTROLLERS - controllers
+          unless missing.empty?
+            @reason = "missing cgroup controllers: #{missing.join(',')}"
+            return false
+          end
+          self_path = process_cgroup_path
+          unless self_path
+            @reason = "process cgroup path unavailable"
+            return false
+          end
+          base = File.join(mount, self_path.delete_prefix("/"))
+          unless File.directory?(base)
+            @reason = "process cgroup directory missing"
+            return false
+          end
+          enable_controllers(base)
+          child = File.join(base, "bench-m8-#{Process.pid}-#{SecureRandom.hex(6)}")
+          Dir.mkdir(child)
+          File.write(File.join(child, "cgroup.procs"), "#{Process.pid}\n")
+          @path = child
+          @available = true
+          @reason = nil
+          true
+        rescue StandardError => error
+          @reason = "#{error.class}: #{error.message}"
+          cleanup
+          @available = false
+          false
+        end
+      end
+
+      def attach(pid)
+        return false unless available?
+
+        File.write(File.join(@path, "cgroup.procs"), "#{pid}\n")
+        true
+      rescue StandardError => error
+        @reason = "#{error.class}: #{error.message}"
+        @available = false
+        false
+      end
+
+      def capture
+        unless @available && @path && File.directory?(@path)
+          return unavailable_result
+        end
+
+        cpu = read_key_value_file(File.join(@path, "cpu.stat"))
+        mem_current = read_scalar(File.join(@path, "memory.current"))
+        mem_peak = read_scalar(File.join(@path, "memory.peak"))
+        io = read_io_stat(File.join(@path, "io.stat"))
+
+        unless cpu["usage_usec"] && cpu["user_usec"] && cpu["system_usec"] && (mem_peak || mem_current)
+          @reason = "cgroup metrics incomplete"
+          return unavailable_result
+        end
+
+        user_s = cpu.fetch("user_usec").to_f / 1_000_000.0
+        system_s = cpu.fetch("system_usec").to_f / 1_000_000.0
+        rss_peak_kb = ((mem_peak || mem_current).to_f / 1024.0).ceil
+        result = {
+          complete: true,
+          exact: true,
+          kind: "linux-cgroup-v2+gnu-time",
+          coverage: "cgroup v2 cpu.stat/memory.peak/io.stat for the measured process group; root CPU/RSS remain GNU time lower-bound maxima",
+          path: @path,
+          tree_cpu_user_s: user_s,
+          tree_cpu_system_s: system_s,
+          tree_rss_peak_kb: rss_peak_kb,
+          tree_io: io
+        }
+        result[:complete] = false unless io
+        result
+      rescue StandardError => error
+        @reason = "#{error.class}: #{error.message}"
+        unavailable_result
+      end
+
+      def cleanup
+        return unless @path
+
+        begin
+          File.write(File.join(File.dirname(@path), "cgroup.procs"), "#{Process.pid}\n")
+        rescue StandardError
+          nil
+        end
+        begin
+          Dir.rmdir(@path)
+        rescue StandardError
+          nil
+        end
+        @path = nil
+      end
+
+      private
+
+      def unavailable_result
+        {
+          complete: false,
+          exact: false,
+          kind: "linux-proc-tree+gnu-time",
+          coverage: "sampled /proc pid+starttime process tree with GNU time lower-bound normalization; short-lived descendants may be missed; cgroup v2 unavailable: #{@reason || 'unknown'}",
+          path: @path
+        }
+      end
+
+      def process_cgroup_path
+        File.foreach("/proc/self/cgroup") do |line|
+          # cgroup v2 unified hierarchy: 0::/path
+          if line.start_with?("0::")
+            return line.strip.split("::", 2)[1]
+          end
+        end
+        nil
+      rescue StandardError
+        nil
+      end
+
+      def enable_controllers(base)
+        controllers_path = File.join(base, "cgroup.controllers")
+        subtree_path = File.join(base, "cgroup.subtree_control")
+        controllers = File.exist?(controllers_path) ? File.read(controllers_path).split : []
+        needed = CONTROLLERS & controllers
+        return if needed.empty?
+
+        desired = "+#{needed.join(' +')}"
+        File.write(subtree_path, desired)
+      rescue StandardError
+        # Best-effort: the controllers may already be enabled or delegation may
+        # not allow changing subtree_control; capture() will report availability.
+      end
+
+      def read_key_value_file(path)
+        values = {}
+        File.foreach(path) do |line|
+          key, value = line.strip.split(/\s+/, 2)
+          next unless key && value && value.match?(/\A\d+\z/)
+
+          values[key] = value.to_i
+        end
+        values
+      rescue StandardError
+        {}
+      end
+
+      def read_scalar(path)
+        value = File.read(path).strip
+        return nil unless value.match?(/\A\d+\z/)
+
+        value.to_i
+      rescue StandardError
+        nil
+      end
+
+      def read_io_stat(path)
+        totals = Hash.new(0)
+        seen = false
+        File.foreach(path) do |line|
+          seen = true
+          line.strip.split(/\s+/).drop(1).each do |pair|
+            key, value = pair.split("=", 2)
+            next unless key && value && value.match?(/\A\d+\z/)
+
+            totals[key] += value.to_i
+          end
+        end
+        return nil unless seen
+
+        {
+          rchar: 0,
+          wchar: 0,
+          syscr: 0,
+          syscw: 0,
+          read_bytes: totals["rbytes"],
+          write_bytes: totals["wbytes"],
+          cancelled_write_bytes: 0
+        }
+      rescue StandardError
+        nil
+      end
+    end
+
     class TreeSampler
       attr_accessor :root_identity
-      attr_reader :observed_count
+      attr_reader :observed_count, :missed_descendants
 
       def initialize(clock_ticks:, page_size:)
         @clock_ticks = clock_ticks
@@ -325,6 +599,7 @@ module BenchM8
         @rss_peak_kb = 0
         @root_io = nil
         @observed_count = 0
+        @missed_descendants = 0
       end
 
       def sample(root_stat)
@@ -345,7 +620,10 @@ module BenchM8
             @io[identity] = merge_io(@io[identity], io)
             @root_io = merge_io(@root_io, io) if root_identity == identity
           elsif !@io.key?(identity)
-            @io_incomplete = true
+            # Missed a process before /proc/<pid>/io became readable. Keep the
+            # observed lower bound and report coverage separately; cgroup v2 can
+            # still provide exact tree IO for the whole process group.
+            @missed_descendants += 1
           end
           rss_kb += stat.rss_pages * @page_size / 1024
           queue.concat(child_stats(stat.pid))
@@ -370,9 +648,13 @@ module BenchM8
         @rss_peak_kb.positive? ? @rss_peak_kb : nil
       end
 
+      # Strict sampled completeness: every required metric present and no
+      # missed descendants/unreadable process trees. missed_descendants is still
+      # reported for coverage disclosure; cgroup v2 exact capture can satisfy the
+      # final gate even when /proc sampling missed short-lived descendants.
       def complete?
-        !@tree_incomplete && !@io_incomplete && !tree_cpu_user.nil? &&
-          !tree_cpu_system.nil? && !tree_rss_peak_kb.nil? && !tree_io.nil?
+        !@tree_incomplete && !@io_incomplete && @missed_descendants.zero? &&
+          !tree_cpu_user.nil? && !tree_cpu_system.nil? && !tree_rss_peak_kb.nil? && !tree_io.nil?
       end
 
       def root_io
@@ -395,7 +677,7 @@ module BenchM8
         Dir.glob("/proc/#{pid}/task/*/children").each do |path|
           children.concat(File.read(path).split.map(&:to_i))
         rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
-          @tree_incomplete = true unless @seen_pids.key?(pid)
+          @missed_descendants += 1 unless @seen_pids.key?(pid)
         end
         children.filter_map do |child|
           stat = read_stat(child)
@@ -403,12 +685,12 @@ module BenchM8
             @seen_pids[child] = true
             stat
           else
-            @tree_incomplete = true unless @seen_pids.key?(child)
+            @missed_descendants += 1
             nil
           end
         end
       rescue Errno::ENOENT, Errno::EACCES, Errno::ESRCH
-        @tree_incomplete = true unless @seen_pids.key?(pid)
+        @missed_descendants += 1 unless @seen_pids.key?(pid)
         []
       end
 

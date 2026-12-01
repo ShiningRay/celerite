@@ -179,7 +179,9 @@ def smoke_fixture(directory)
             "wall_s" => 1.0, "root_cpu_user_s" => 0.1, "root_cpu_system_s" => 0.2,
             "root_rss_peak_kb" => 100, "tree_cpu_user_s" => 0.3, "tree_cpu_system_s" => 0.4,
             "tree_rss_peak_kb" => 200, "root_io" => root_io, "tree_io" => tree_io,
-            "collector_complete" => true, "missing_metrics" => [], "identity_changed" => false,
+            "collector_complete" => true, "missing_metrics" => [],
+            "collector_kind" => "linux-cgroup-v2+gnu-time", "collector_coverage" => "cgroup v2 exact",
+            "collector_exact" => true, "missed_descendants" => 0, "cgroup_path" => "/sys/fs/cgroup/test", "identity_changed" => false,
             "root_pid" => 123, "root_starttime" => 456, "observed_process_count" => 2,
             "yjit_compiled" => true, "yjit_requested" => ruby_mode, "yjit_enabled" => ruby_mode == "on",
             "lock_sha256" => manifest["lock_sha256"], "gemspec_count" => 2,
@@ -374,7 +376,9 @@ check("YJIT probe state flows correctly into logs, manifest and sample metrics")
       tree_cpu_user_s: 0.3, tree_cpu_system_s: 0.4,
       root_rss_peak_kb: 100, tree_rss_peak_kb: 200,
       root_io: fixture_io, tree_io: fixture_io(2),
-      collector_complete: true, missing_metrics: []
+      collector_complete: true, missing_metrics: [],
+      collector_kind: "linux-cgroup-v2+gnu-time", collector_coverage: "cgroup v2 exact",
+      collector_exact: true, missed_descendants: 0, cgroup_path: "/sys/fs/cgroup/test"
     }
     fake_collector = Object.new
     fake_collector.define_singleton_method(:run) do |_command, **kwargs|
@@ -1006,8 +1010,9 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
   incomplete.children_fixture = { 1 => [[2, 101, 5, 1, 25]] }
   incomplete.root_identity = [1, 100]
   incomplete.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
-  assert(incomplete.tree_io.nil?, "missing child IO was silently replaced with root-only IO")
-  assert(!incomplete.complete?, "missing child IO was marked complete")
+  assert(incomplete.missed_descendants == 1, "missing child IO was not counted as missed_descendant")
+  assert(incomplete.tree_io == fixture_io, "missing child IO should fall back to observed lower-bound IO, not fabricate child bytes")
+  assert(!incomplete.complete?, "missed descendant must keep sampled /proc tree incomplete for strict accounting")
 
   proc_sampler = BenchM8::LinuxCollector::TreeSampler.new(clock_ticks: 100, page_size: 4096)
   proc_sampler.root_identity = [1, 100]
@@ -1042,11 +1047,13 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
     assert(proc_sampler.send(:read_stat, 2).nil?, "child /proc stat ESRCH did not degrade to nil")
     assert(proc_sampler.send(:read_io, 2).nil?, "child /proc IO ESRCH did not degrade to nil")
     proc_sampler.sample(stat(pid: 1, starttime: 100, utime: 10, stime: 2, rss_pages: 10))
-    assert(proc_sampler.instance_variable_get(:@tree_incomplete), "unseen disappearing child did not mark the tree incomplete")
-    assert(!proc_sampler.complete?, "unseen disappearing child left the collector complete")
-    assert(proc_sampler.tree_cpu_user.nil? && proc_sampler.tree_cpu_system.nil? &&
-      proc_sampler.tree_rss_peak_kb.nil? && proc_sampler.tree_io.nil?,
-      "unseen disappearing child fabricated tree metrics")
+    assert(!proc_sampler.instance_variable_get(:@tree_incomplete), "unseen disappearing child should not poison structural tree state")
+    assert(proc_sampler.missed_descendants == 1, "unseen disappearing child was not counted as missed_descendant")
+    assert(!proc_sampler.complete?, "missed descendant must keep sampled /proc tree incomplete for strict accounting")
+    assert(proc_sampler.tree_cpu_user == 0.10, "lower-bound tree user CPU lost root sample")
+    assert(proc_sampler.tree_cpu_system == 0.02, "lower-bound tree system CPU lost root sample")
+    assert(proc_sampler.tree_rss_peak_kb == 40, "lower-bound tree RSS lost root sample")
+    assert(proc_sampler.tree_io == fixture_io, "lower-bound tree IO lost root sample")
   ensure
     Dir.define_singleton_method(:glob, original_glob)
     File.define_singleton_method(:read, original_read)
@@ -1072,6 +1079,8 @@ check("tree sampler sums identities and marks missing child IO incomplete") do
 
   self_test_result = {
     exit_status: 0, timed_out: false, collector_complete: true, missing_metrics: [],
+    collector_kind: "linux-cgroup-v2+gnu-time", collector_coverage: "cgroup v2 exact",
+    collector_exact: true, missed_descendants: 0, cgroup_path: "/sys/fs/cgroup/test",
     root_cpu_user_s: 0.03, root_cpu_system_s: 0.05,
     tree_cpu_user_s: 0.03, tree_cpu_system_s: 0.05,
     root_rss_peak_kb: 100, tree_rss_peak_kb: 101,
@@ -1226,6 +1235,22 @@ check("validator ignores an independent solver evidence subtree") do
       "solver subtree changed validated matrix units")
     assert(after["validated_sample_count"] == 8 && isolated_validator.rows.length == 16,
       "solver subtree changed validated matrix sample counts")
+  end
+end
+
+check("validator rejects missing collector coverage metadata") do
+  Dir.mktmpdir("m8-collector-meta") do |directory|
+    smoke_fixture(directory)
+    rows = File.readlines(File.join(directory, "samples.jsonl")).map { |line| JSON.parse(line) }
+    rows.first.delete("missed_descendants")
+    rows.first.delete("collector_kind")
+    rows.first.delete("collector_coverage")
+    File.binwrite(File.join(directory, "samples.jsonl"), rows.map { |row| JSON.generate(row) }.join("\n") + "\n")
+    validator = BenchM8::Validator.new(directory)
+    assert(!validator.validate(write: false), "missing collector metadata passed validation")
+    assert(validator.errors.any? { |e| e.include?("missed_descendants") }, "missing missed_descendants error not reported")
+    assert(validator.errors.any? { |e| e.include?("collector_kind") }, "missing collector_kind error not reported")
+    assert(validator.errors.any? { |e| e.include?("collector_coverage") }, "missing collector_coverage error not reported")
   end
 end
 

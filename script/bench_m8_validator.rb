@@ -208,6 +208,12 @@ module BenchM8
         @errors << "#{id}: unexpected signal #{row['signal'].inspect}" unless row["signal"].nil?
         @errors << "#{id}: collector incomplete" unless row["collector_complete"] == true
         @errors << "#{id}: missing metrics recorded" unless row["missing_metrics"] == []
+        missed = row["missed_descendants"]
+        @errors << "#{id}: missed_descendants must be non-negative Integer" unless missed.is_a?(Integer) && missed >= 0
+        kind = row["collector_kind"]
+        @errors << "#{id}: collector_kind missing" if kind.to_s.empty?
+        coverage = row["collector_coverage"]
+        @errors << "#{id}: collector_coverage missing" if coverage.to_s.empty?
         @errors << "#{id}: lock SHA mismatch" unless row["lock_sha256"] == @manifest["lock_sha256"]
 
         NUMERIC_METRICS.each do |key|
