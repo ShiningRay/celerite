@@ -38,7 +38,20 @@ module Celerite
         # process would otherwise be ignored. Loading it explicitly here keeps
         # the variable meaningful whether it was inherited or set at runtime.
         if cert_file = ENV["SSL_CERT_FILE"]?
-          ctx.ca_certificates = cert_file unless cert_file.empty?
+          unless cert_file.empty?
+            begin
+              ctx.ca_certificates = cert_file
+            rescue OpenSSL::Error
+              # This explicit load is a Windows compensation, not reference
+              # behavior: Ruby/OpenSSL only consults SSL_CERT_FILE when the TLS
+              # handshake runs. An unreadable bundle must not abort before the
+              # connection attempt, or a plain DNS/connect failure would be
+              # reported as an internal error (exit 1) instead of
+              # NetworkDownError (exit 17). Verification is not weakened: the
+              # handshake still fails with `certificate verify failed`
+              # (CertificateFailureError, exit 17) when TLS is actually used.
+            end
+          end
         end
       elsif File.directory?(path)
         ctx.ca_certificates_path = path
