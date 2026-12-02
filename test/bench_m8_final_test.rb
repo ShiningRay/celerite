@@ -190,7 +190,7 @@ def smoke_fixture(directory)
             "normalized_gemspec_manifest_sha256" => manifest_digest(normalized_specs),
             "stdout_sha256" => sha256(stdout), "stderr_sha256" => sha256(stderr),
             "stdout_bytes" => stdout.bytesize, "stderr_bytes" => 0,
-            "normalized_stdout_sha256" => sha256(stdout),
+            "normalized_stdout_sha256" => sha256(stdout.gsub(/^(Fetching gem metadata from \S+?)\.+$/, "\\1.")),
             "rpc_procs" => rpc[0], "rpc_count" => rpc[1],
             "rpc_req_bytes" => rpc[2], "rpc_resp_bytes" => rpc[3],
             "raw_dir" => raw

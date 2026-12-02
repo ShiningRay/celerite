@@ -1033,9 +1033,17 @@ module BenchM8
     def normalize_output(text, work)
       normalized = text.gsub(work, "<SCRATCH>")
       real = File.realpath(work)
-      normalized.gsub(real, "<SCRATCH>")
+      normalized = normalized.gsub(real, "<SCRATCH>")
+      normalize_bundler_progress(normalized)
     rescue Errno::ENOENT
-      normalized
+      normalize_bundler_progress(normalized)
+    end
+
+    def normalize_bundler_progress(text)
+      # Bundler prints a variable number of dots while fetching source indexes;
+      # Celerite currently emits a single dot. Collapse the progress indicator to
+      # a stable form so parity compares semantic output, not progress rendering.
+      text.gsub(/^(Fetching gem metadata from \S+?)\.+$/, "\\1.")
     end
 
     def persist_samples!
