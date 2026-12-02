@@ -294,3 +294,81 @@ git diff --check
 | blocker #2 Focused matrix supplement | 未满足 |
 
 **建议：继续保持 `docs/roadmap.md:166` 未勾**，待 blocker #2 的整命令 spawn/RPC 矩阵与逐键缓存失效断言补齐后再评估；M9/M10 未开始，M8 总体未完成。
+
+## L166 字面口径裁定（task-362）
+
+> 本节记录首辅对 L166 的字面口径裁定。本轮**不勾选** `docs/roadmap.md:166`；勾选留待 task-363 证据回收后由首辅裁定。
+
+### 1. L166 原文逐子句对照
+
+依据 `docs/roadmap.md:166`（M8 任务清单第 166 行）：
+
+> - [ ] 让 `check/list/show` 等只读命令复用已安装 gem 索引；为真实 Rails 规模冷/热/无变化运行建立性能对照，包含 Bundler + YJIT。
+
+| 子句 | 原文 | 判定 |
+| --- | --- | --- |
+| (a) | 让 `check/list/show` 等只读命令复用已安装 gem 索引 | **字面满足**（见 §2） |
+| (b) | 为真实 Rails 规模冷/热/无变化运行建立性能对照，包含 Bundler + YJIT | **字面满足**（见 §3；有限制披露，见 §4） |
+
+### 2. 子句 (a) 判定：字面满足
+
+**判定**：字面满足。`check/list/show` 等只读命令已复用已安装 gem 索引（`InstalledIndex`）进入生产判定路径。
+
+**索引进入生产判定路径的具体位置**（代码实读，行号以当前工作树为准）：
+
+| 位置 | 代码 | 生产作用 |
+| --- | --- | --- |
+| `src/celerite/installed_index.cr:86-117` | `def self.load(roots : Enumerable(String)) : InstalledIndex` | 从 `specifications/*.gemspec` 与 `specifications/default/*.gemspec` 加载已安装 gem 索引条目（`Entry` 含 name/version/platform/full_name/spec_path/gem_dir/default_gem）。 |
+| `src/celerite/installed_index.cr:128-133` | `def find_full_name(full_name : String) : Entry?` | 按精确 `full_name` 查找非默认 spec；生产路径用它避免 `find(name)` 在多版本/多平台下的偏好漂移。 |
+| `src/celerite/installed_index.cr:145-152` | `def default_gem(name : String) : Entry?` | 查找默认 gem 条目。 |
+| `src/celerite/cli/commands_surface.cr:1905-1921` | `installed_index` / `installed_index(roots)` | 以规范化 roots + ENV 签名（含 `GEM_HOME/GEM_PATH/HOME/USERPROFILE`，见 `:1890-1902`）缓存单进程索引；生产命令复用该索引。 |
+| `src/celerite/cli/commands_surface.cr:1925-1927` | `installed_non_default_index_entry` 调用 `installed_index(roots).find_full_name(spec.full_name)` | 非默认已安装 spec 的生产索引查找入口。 |
+| `src/celerite/cli/commands_surface.cr:1740-1742` | `if entry = installed_non_default_index_entry(...) ; return installed_index_gem_dir(entry)` | `installed_gem_dir` 生产判定：bundle-only roots 优先命中索引后直接返回 gem 目录。 |
+| `src/celerite/cli/commands_surface.cr:1784-1786` | 同上，system fallback 分支 | 系统 gem fallback 场景下命中索引后直接返回。 |
+| `src/celerite/cli/commands_surface.cr:1806-1815` | `if entry = installed_index.default_gem(spec.name) ... return entry.gem_dir` | 默认 gem 已安装判定走磁盘索引，无需 Ruby 进程。 |
+| `src/celerite/cli/commands.cr:1990-2001` | `lookup_default_gem` 中 `installed_index.default_gem(name)` | `show/info` 默认 gem 查找的生产路径优先消费索引。 |
+| `src/celerite/cli/commands.cr:2732-2735` | `default_gem?` 中 `installed_index.default_gem(name)` | `show/info` “Default Gem: yes” 判定的生产路径优先消费索引。 |
+
+**边界声明（必须）**：**「复用索引」≠「整命令零 Ruby spawn」；后者是审计加严，不是 L166 字面要求。** L166 子句 (a) 要求“复用已安装 gem 索引”；task-357 whole-command matrix 已实测 plain+complete-bundle-path `list` 可 `0/0`，而 `check/show/info` 多数场景仍有 bridge spawn（见 `docs/compat-evidence/2026-12-02.md` task-357 节与本审计前文）。整命令零 spawn 属于审计加严与产品性能缺口跟踪，不构成 L166 字面不满足的理由；L168 的“无变化 lock/install 的 Ruby 启动次数为零”另有范围限定（见 §4、§5）。
+
+### 3. 子句 (b) 判定：字面满足
+
+**判定**：字面满足。已为真实 Rails 规模冷/热/无变化运行建立性能对照，包含 Bundler + YJIT。
+
+**证据**（run `46813624406`，workflow `M8 Rails final benchmark`，status `completed` / conclusion `success`，artifact `.tmp-ci-full353/m8-rails-final-46813624406-1-c1c6f8f31fdbd146a7ff54228b3b9b2efdaa5694/`；validator `ok=true, sample_count=72, errors=[]`；`summary.json` `matrix_mode=full, validated_sample_count=60, units=12`；manifest 记录 `warmup=1, runs=5`）：
+
+- **tier 语义**：`script/bench_m8.rb:946-947` 定义 `command_for`：`when "cold", "noop", "install" then ["install"]`；`when "hot" then ["check"]`。即 cold = 全新安装 `install`（每轮独立工作树）、hot = `check`（先 seed）、noop = 无变化 `install`（先 seed 后重复 install）。矩阵定义见 `docs/roadmap-evidence/M8-rails-final-plan.md:24`（主矩阵表头：side / Ruby 模式 / cold / hot / noop / 含义，2 侧 × 3 档 × 2 Ruby 模式 = 12 单元）。
+- **规模与样本**：12 units × n=5 = 60 measured samples；另有 warmup=1/单元（12 warmup）；validator 合计 `sample_count=72`，`ok=true`。72/72 `exit_status=0`、`timed_out=false`、`collector_complete=true`、`missing_metrics=[]`。
+- **包含 Bundler + YJIT**：12 单元覆盖 bundle/celerite × off/on × cold/hot/noop；manifest YJIT probes off `compiled=true/enabled=false`、on `compiled=true/enabled=true`；Ruby 4.0.6 +YJIT，Bundler 4.0.24，Crystal 1.22.1，Ubuntu 24.04.5。
+- **`:168` 报告字段对应（summary.json）**：`docs/roadmap.md:168` 要求“基准报告包含 wall/CPU/RSS、RPC 和 I/O，而不只是加速倍数”。对应 `summary.json` 单元 `metrics` 字段如下：
+
+| `:168` 要求 | `summary.json` 字段（每样本统计含 median/mean/min/max；bundle RPC 为 `N/A`） |
+| --- | --- |
+| wall | `wall_s` |
+| CPU | `root_cpu_user_s`、`root_cpu_system_s`、`tree_cpu_user_s`、`tree_cpu_system_s` |
+| RSS | `root_rss_peak_kb`、`tree_rss_peak_kb` |
+| RPC | `rpc_procs`、`rpc_count`、`rpc_req_bytes`、`rpc_resp_bytes` |
+| I/O | `tree_io_read_bytes`、`root_io_read_bytes`、`tree_io_write_bytes`、`root_io_write_bytes`、`tree_io_syscr`、`root_io_syscr`、`tree_io_syscw`、`root_io_syscw` |
+
+关键实测（median）：`celerite/off/hot` rpc_procs=1, rpc_count=2；`celerite/off/noop` rpc_procs=1, rpc_count=71；`celerite/on/hot` rpc_procs=1, rpc_count=2；`celerite/on/noop` rpc_procs=1, rpc_count=71；bundle 侧各 tier RPC 为 `N/A`。
+
+### 4. 限制披露（必须）
+
+- bench 未启用 `CELERITE_FAST_PATH`/`CELERITE_EVAL_CACHE`。manifest `environment_keys` 包含 `HOME, USERPROFILE, BUNDLE_PATH, BUNDLE_APP_CONFIG, TMPDIR, TMP, TEMP, BUNDLE_JOBS, RUBYOPT, RUBY_YJIT_ENABLE, LC_ALL, CELERITE_BRIDGE_STATS, CELERITE_PROFILE_BUNDLER_VERSION, CELERITE_BRIDGE_SERVER, CELERITE_REFERENCE_BUNDLER_LIB`，**不包含** `CELERITE_FAST_PATH`、`CELERITE_EVAL_CACHE`。
+- noop celerite procs=1 rpc=71、hot celerite procs=1 rpc=2、bundle 侧 RPC=N/A（见 §3 实测）。因此本 run **不能**证明 `docs/roadmap.md:168` 的“无变化 lock/install 的 Ruby 启动次数为零”，也**不得**据此宣称 M8 完成。
+- 本 run 的 parity 范围为 lock SHA + normalized stdout + normalized gemspec manifest/count + exit status；**不含 stderr parity**（celerite 侧在 `CELERITE_BRIDGE_STATS` 开启时输出 `bridge: ...` 行）。
+
+### 5. blocker 对账表
+
+| blocker | 是否路标明文 | 依据 |
+| --- | --- | --- |
+| #1 benchmark closure | 路标明文 | `docs/roadmap.md:166` 子句 (b) 要求“为真实 Rails 规模冷/热/无变化运行建立性能对照，包含 Bundler + YJIT”；`docs/roadmap.md:168` 要求基准报告包含 wall/CPU/RSS、RPC 和 I/O。run 46813624406 提供了该对照与报告字段（§3）。 |
+| #2.a 整命令 spawn 矩阵（check/show/info/list 整命令 procs/RPC） | 审计加严 | `docs/roadmap.md:166` 子句 (a) 仅要求“复用已安装 gem 索引”，未要求整命令零 spawn；`docs/roadmap.md:168` 的“无变化 lock/install 的 Ruby 启动次数为零”明确限定于 lock/install，不是 check/list/show 的字面门槛。 |
+| #2.b 三 ENV 键缓存失效（`GEM_PATH`/`HOME`/`USERPROFILE`） | 已勾 `:162` 的强化，非 L166 门槛 | `docs/roadmap.md:162` 已勾选，要求“任一输入变化必须使缓存失效，不使用内容哈希代替完整环境指纹”；逐键可观察断言是对 `:162` 的强化证据，非 L166 字面新增门槛。 |
+| #2.c list/show/info 各自三档复核 | 审计加严 | `docs/roadmap.md:166` 子句 (b) 要求“真实 Rails 规模冷/热/无变化运行建立性能对照”，未点名要求 list/show/info 各自入 cold/hot/noop 对照；将只读命令逐一纳入 Rails 规模三档是审计加严。 |
+
+### 6. 本轮裁定
+
+**本轮裁定：不勾选 `docs/roadmap.md:166`。**
+
+理由：子句 (a) 与子句 (b) 按字面均有证据支撑，但子句 (b) 尚有解释性缺口——run 46813624406 的 Rails 规模 cold/hot/noop 对照以 `install`/`check` tier 覆盖性能对照，花名册未覆盖 `list/show/info` 各自的 Rails 规模三档复核；该缺口已排入 task-363 补强。勾选留待 task-363 证据回收后由首辅裁定。本裁定不改变 `docs/roadmap.md:161`/`:165`/`:166` 的未勾状态，不得据此宣称 M8 完成。
