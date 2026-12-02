@@ -61,6 +61,9 @@ jobs:
           test -f "$binary"
           echo "CELERITE_TEST_BINARY=$binary" >> "$GITHUB_ENV"
 
+      - name: Plan cache and process lock specs
+        run: crystal spec spec/m8_plan_cache_spec.cr spec/process_lock_spec.cr
+
       - name: Run fast-path CI gates
         env:
           BUNDLER_REF_VERSION: ${{ matrix.bundler_ref }}
