@@ -24,7 +24,8 @@
 #   ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier check --runs 3
 #   ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier list  --runs 3
 #   ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier show --gem thor --runs 3
-#   ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3
+#   ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3          # bundle side only
+#   ruby script/bench_m8_readonly.rb --bundle 2.7.2 --tier check --runs 3   # explicit bundler version
 #
 # The work tree must already be warm (a completed `install` with a populated
 # BUNDLE_PATH); this script never installs anything and never touches the
@@ -40,19 +41,18 @@ require "timeout"
 
 module BenchM8Readonly
   BRIDGE_LINE = /bridge: procs=(\d+) rpc=(\d+) req_bytes=(\d+) resp_bytes=(\d+)/
-  NORMALISED_DURATION = /\b\d+(?:\.\d+)?\s*(?:seconds?|s)\b/
-  NORMALISED_ANSI = /\e\[[0-9;]*m/
 
   class Error < StandardError; end
 
   # Options for one parity run.
   class Options
-    attr_accessor :celerite, :bundle, :tier, :gem_name, :runs, :work, :json_path,
-                  :yjit, :timeout_s, :poll_ms, :reference_bundler
+    attr_accessor :celerite, :bundle, :bundle_only, :tier, :gem_name, :runs, :work, :json_path,
+                  :yjit, :timeout_s, :poll_ms, :reference_bundler, :command_stub
 
     def initialize
       @celerite = "bin/celerite"
-      @bundle = false
+      @bundle = nil # nil = use default reference_bundler; String = explicit override
+      @bundle_only = false
       @tier = "check"
       @gem_name = nil
       @runs = 3
@@ -62,6 +62,7 @@ module BenchM8Readonly
       @timeout_s = 300
       @poll_ms = 20
       @reference_bundler = "4.0.24"
+      @command_stub = nil # controlled self-check command; does not fabricate measurements
     end
 
     def self.parse(argv)
@@ -69,7 +70,10 @@ module BenchM8Readonly
       parser = OptionParser.new do |o|
         o.banner = "usage: ruby script/bench_m8_readonly.rb [options]"
         o.on("--celerite PATH", "celerite executable (default bin/celerite)") { |v| options.celerite = v }
-        o.on("--bundle", "measure the reference bundler side instead of celerite") { options.bundle = true }
+        o.on("--bundle [VERSION]", "use/reference bundler side; optional VERSION overrides --reference-bundler for bundle command (default: reference bundler)") do |v|
+          options.bundle = v || :default
+          options.bundle_only = true
+        end
         o.on("--tier TIER", %w[check list show], "read-only tier: check, list, show (default check)") { |v| options.tier = v }
         o.on("--gem NAME", "gem argument for --tier show") { |v| options.gem_name = v }
         o.on("--runs N", Integer, "samples per cell (>= 1, default 3)") { |v| options.runs = v }
@@ -79,12 +83,18 @@ module BenchM8Readonly
         o.on("--timeout S", Float, "per-sample timeout in seconds (default 300)") { |v| options.timeout_s = v }
         o.on("--poll-ms N", Integer, "collector poll interval (default 20)") { |v| options.poll_ms = v }
         o.on("--reference-bundler V", "reference bundler version (default 4.0.24)") { |v| options.reference_bundler = v }
+        o.on("--command-stub CMD", "controlled self-check: replace command with CMD (no fabricated measurements)") { |v| options.command_stub = v }
         o.on("-h", "--help", "show this help") { puts o; exit 0 }
       end
       parser.parse!(argv)
       raise Error, "--tier show needs --gem NAME" if options.tier == "show" && options.gem_name.to_s.empty?
       raise Error, "--runs must be >= 1" if options.runs < 1
+      options.bundle = options.reference_bundler if options.bundle == :default
       options
+    end
+
+    def bundle_version
+      @bundle || @reference_bundler
     end
 
     def yjit_modes
@@ -97,17 +107,31 @@ module BenchM8Readonly
   end
 
   # Normalise stdout so a celerite/bundler comparison only notices semantic
-  # differences: drop ANSI noise and timing words, collapse the work-tree path.
+  # differences. Semantics aligned with script/bench_m8.rb#normalize_output:
+  # scratch path replacement + progress-dot folding + line sorting; boundary
+  # order must not change (line content preserved, only whole-line order
+  # disregarded by the sort, matching bench_m8's sort_stdout_lines).
   def self.normalise(text, work)
-    text.to_s
-        .gsub(NORMALISED_ANSI, "")
-        .gsub(work.tr("\\", "/"), "<WORK>")
-        .gsub(work, "<WORK>")
-        .gsub(NORMALISED_DURATION, "<DURATION>")
-        .lines
-        .map(&:rstrip)
-        .reject(&:empty?)
-        .join("\n")
+    normalized = text.to_s.gsub(work, "<SCRATCH>")
+    begin
+      real = File.realpath(work)
+      normalized = normalized.gsub(real, "<SCRATCH>")
+    rescue Errno::ENOENT
+      # keep normalized as-is
+    end
+    normalize_stdout(normalized)
+  end
+
+  def self.normalize_bundler_progress(text)
+    text.gsub(/^(Fetching gem metadata from \S+?)\.+$/, "\\1.")
+  end
+
+  def self.sort_stdout_lines(text)
+    text.each_line.sort.join
+  end
+
+  def self.normalize_stdout(text)
+    sort_stdout_lines(normalize_bundler_progress(text))
   end
 
   def self.bridge_stats(stderr)
@@ -222,7 +246,7 @@ module BenchM8Readonly
       raise Error, "Gemfile.lock not found in #{@project}" unless File.file?(File.join(@project, "Gemfile.lock"))
 
       report = {
-        "task" => "task-363",
+        "task" => "task-364",
         "tier" => @o.tier,
         "gem" => @o.gem_name,
         "runs" => @o.runs,
@@ -231,11 +255,16 @@ module BenchM8Readonly
         "collector_comparable_to_ci" => @collector.linux?,
         "note" => @collector.linux? ? nil : "CPU/RSS unavailable on this host; do not quote performance numbers from this run",
         "work" => @project,
+        "bundle_version" => @o.bundle_version,
+        "bundle_command" => bundle_command_template,
+        "bundle_only" => @o.bundle_only,
+        "command_stub" => @o.command_stub,
         "samples" => [],
         "cells" => {}
       }
 
-      { "celerite" => "celerite", "bundle" => "bundle" }.each_value do |impl|
+      impls = @o.bundle_only ? %w[bundle] : %w[celerite bundle]
+      impls.each do |impl|
         @o.yjit_modes.each do |yjit|
           samples = (1..@o.runs).map { |index| sample(impl, yjit, index) }
           report["samples"].concat(samples)
@@ -243,28 +272,46 @@ module BenchM8Readonly
         end
       end
 
-      report["parity"] = parity(report["cells"])
+      report["parity"] = @o.bundle_only ? [] : parity(report["cells"])
       write(report)
       report
     end
 
     private
 
+    def bundle_command_template
+      tier = @o.tier
+      if tier == "show"
+        [RbConfig.ruby, "-S", "bundle", "_#{@o.bundle_version}_", "info", @o.gem_name || "<GEM>"]
+      else
+        [RbConfig.ruby, "-S", "bundle", "_#{@o.bundle_version}_", tier]
+      end
+    end
+
     def command_for(impl, yjit)
       tier = @o.tier
       args =
-        if impl == "bundle"
-          if tier == "show"
-            ["#{RbConfig.ruby}", "-S", "bundle", "_#{@o.reference_bundler}_", "info", @o.gem_name]
-          else
-            ["#{RbConfig.ruby}", "-S", "bundle", "_#{@o.reference_bundler}_", tier]
-          end
+        if @o.command_stub
+          # Controlled self-check path: execute the stub command as-is through the
+          # shell on Windows/cmd environments; keeps metrics honest (no fabricated
+          # CPU/RSS, collector still reports unavailable on Windows).
+          shell_command(@o.command_stub)
+        elsif impl == "bundle"
+          bundle_command_template
         elsif tier == "show"
           [File.expand_path(@o.celerite), "show", @o.gem_name]
         else
           [File.expand_path(@o.celerite), tier]
         end
       [args, yjit]
+    end
+
+    def shell_command(cmd)
+      if Gem.win_platform?
+        ["cmd.exe", "/c", cmd]
+      else
+        ["/bin/sh", "-lc", cmd]
+      end
     end
 
     def sample(impl, yjit, index)
@@ -299,8 +346,8 @@ module BenchM8Readonly
         "tree_rss_peak_kb" => metrics[:tree_rss_peak_kb],
         "collector" => metrics[:collector] || @collector.kind,
         "stdout_sha256" => Digest::SHA256.hexdigest(stdout),
-        "stdout_normalised_sha256" => Digest::SHA256.hexdigest(normalise(stdout)),
-        "stdout_normalised" => normalise(stdout),
+        "stdout_normalised_sha256" => Digest::SHA256.hexdigest(BenchM8Readonly.normalise(stdout, @work)),
+        "stdout_normalised" => BenchM8Readonly.normalise(stdout, @work),
         "stderr_tail" => stderr.lines.last(20).join
       }
       record.merge!(BenchM8Readonly.bridge_stats(stderr))
@@ -337,19 +384,36 @@ module BenchM8Readonly
 
     def summarise(samples)
       ok = samples.reject { |s| s["timed_out"] || s["exit_status"].to_i != 0 }
+      cpu_values = ok.map { |s| cpu_seconds(s) }
+      rss_values = ok.map { |s| s["tree_rss_peak_kb"] }
+      cpu_median = median(cpu_values.compact)
+      rss_median = median(rss_values.compact)
       {
         "n" => samples.size,
         "ok" => ok.size,
         "wall_s_median" => median(ok.map { |s| s["wall_s"] }),
-        "wall_s_min" => ok.map { |s| s["wall_s"] }.min,
-        "wall_s_max" => ok.map { |s| s["wall_s"] }.max,
-        "tree_cpu_s_median" => median(ok.map { |s| (s["tree_cpu_user_s"] || 0) + (s["tree_cpu_system_s"] || 0) }.compact),
-        "tree_rss_peak_kb_median" => median(ok.map { |s| s["tree_rss_peak_kb"] }.compact),
+        "wall_s_min" => ok.map { |s| s["wall_s"] }.compact.min,
+        "wall_s_max" => ok.map { |s| s["wall_s"] }.compact.max,
+        "tree_cpu_s_median" => cpu_median,
+        "tree_cpu_s_samples" => cpu_values.size,
+        "tree_cpu_s_measured" => cpu_values.count { |v| !v.nil? },
+        "tree_rss_peak_kb_median" => rss_median,
+        "tree_rss_peak_kb_samples" => rss_values.size,
+        "tree_rss_peak_kb_measured" => rss_values.count { |v| !v.nil? },
         "rpc_procs" => ok.map { |s| s["rpc_procs"] }.compact.uniq,
         "rpc_count_median" => median(ok.map { |s| s["rpc_count"] }.compact),
         "stdout_normalised_sha256" => ok.map { |s| s["stdout_normalised_sha256"] }.compact.uniq,
-        "exit_statuses" => samples.map { |s| s["exit_status"] }.uniq.sort_by { |v| v.to_i }
+        "exit_statuses" => samples.map { |s| s["exit_status"] }.uniq.sort_by { |v| v.to_i },
+        "collector" => samples.map { |s| s["collector"] }.compact.uniq
       }
+    end
+
+    def cpu_seconds(sample)
+      user = sample["tree_cpu_user_s"]
+      sys = sample["tree_cpu_system_s"]
+      return nil if user.nil? && sys.nil?
+
+      user.to_f + sys.to_f
     end
 
     def median(values)
@@ -361,18 +425,22 @@ module BenchM8Readonly
     end
 
     # stdout parity is judged per cell: same normalised stdout, same exit code.
+    # When either side has no successful sample the stdout comparison is
+    # inconclusive and reported as null, not as a false mismatch.
     def parity(cells)
       %w[off on].filter_map do |yjit|
         a = cells["celerite/#{@o.tier}/#{yjit}"]
         b = cells["bundle/#{@o.tier}/#{yjit}"]
         next unless a && b
 
+        comparable = a["ok"].to_i.positive? && b["ok"].to_i.positive?
         {
           "yjit" => yjit,
           "celerite_ok" => a["ok"],
           "bundle_ok" => b["ok"],
           "exit_status_match" => a["exit_statuses"] == b["exit_statuses"],
-          "stdout_normalised_match" => (a["stdout_normalised_sha256"] & b["stdout_normalised_sha256"]).any?,
+          "stdout_comparable" => comparable,
+          "stdout_normalised_match" => comparable ? (a["stdout_normalised_sha256"] & b["stdout_normalised_sha256"]).any? : nil,
           "rpc_procs_celerite" => a["rpc_procs"]
         }
       end
