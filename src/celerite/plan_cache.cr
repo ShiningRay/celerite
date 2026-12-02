@@ -11,8 +11,9 @@ require "uri"
 
 # Opt-in persistent cache for parsed/install plans. P1 supplies canonical keys
 # and read-only validation; P2 adds a fail-closed writer and namespace-local
-# pruning. There is still no command integration: callers must opt in and no
-# result is used to change resolution or installation behaviour.
+# pruning. P3 is wired into install: locked-plan read
+# (src/celerite/cli/commands_install.cr:553-574) and post-install publish
+# (src/celerite/cli/commands_install.cr:1171-1191), both behind P3 trust gates.
 module Celerite::PlanCache
   FORMAT       = "celerite-plan-cache/1"
   LAYOUT       = "plan/v1"

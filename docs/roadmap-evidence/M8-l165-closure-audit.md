@@ -333,3 +333,74 @@ PlanCache 自身使用原子 rename，但安装证书与 P3 writer 都依赖 `Pr
 - **可确认：** 当前 HEAD 已静态修复 task-278 的 G1/G2/G3；六成分、unknown/corrupt 回落、remote-only P3 上下文与“PlanCache 不授予命令信任”均有源码依据。
 - **仍不可确认：** 最新全量 spec、全量差分、第二 ABI、Unix/其它平台、真 ACL/崩溃/并发与当前性能均未验证。
 - **建议：当前 HEAD 暂不勾选 L165。** 先取得绑定 `2ebcebd` 或其后续 docs-only 提交的全量 spec 与差分绿灯，再补平台/故障边界证据；P4b 可继续作为可选增强，不构成阻断。本复审不自行修改 roadmap 复选框。
+
+## task-371 复核（HEAD 0276df2）
+
+- 复核人：工部尚书 gongbu-shangshu（task-371，首辅明令，范围锁定注释+本节）
+- 复核时间：2026-12-03（Asia/Shanghai，会话上下文）
+- 基线：`HEAD=0276df290961a0823f66db90125b9a03d5ab8a8d`（`git rev-parse HEAD`），`origin/main=0276df290961a0823f66db90125b9a03d5ab8a8d`（`git rev-parse origin/main`），二者一致；工作树有既存 untracked `.tmp-*` / `docs/roadmap-gantt.*`，无 tracked 修改（`git status --short --branch`）。
+
+### 1. HEAD 前进与 L165 相关代码无变更
+
+- `26ea25e` = `docs(m8): record 5-tier smoke on platform-convergence fix (task-369)`（`git log --oneline -1 26ea25e`）
+- `0276df2` = `docs(m8): record 5-tier smoke success and dispatch full matrix (task-370)`（`git log --oneline -1 0276df2`）
+- 证据：`git diff --name-status 26ea25e 0276df2 -- src spec` 输出为空，`git diff --stat 26ea25e 0276df2 -- src spec` 输出为空。结论：**L165 相关代码（src/spec）无变更**。
+
+### 2. G1/G2/G3 代码锚点复证（HEAD 0276df2）
+
+| 缺口 | 锚点（文件:行号） | 复证事实 |
+| --- | --- | --- |
+| G1 锁内信任复验 / stale 清理 / 重取锁 / 写后门 | `src/celerite/cli/commands_install.cr:1253-1268` | `trusted_evaluation_current?`：要求 deterministic fingerprint、digest 与 trusted.digest 一致、evaluation 与 trusted.evaluation 一致，并通过 `EvalFingerprint::Document.parse(...).verify(...)` 复验 Gemfile/gemspec/evalchain/runtime/ABI；异常返回 false。 |
+| G1 fresh batch 复验调用点 | `src/celerite/cli/commands_install.cr:391` | `unless trusted_evaluation_current?(definition, trusted, batch.evaluation, batch.fingerprint)` 触发 stale 清理/回退。 |
+| G1 BUNDLE_PATH/install root 变化重取锁 | `src/celerite/cli/commands_install.cr:402-412` | 检测 `refreshed_bundle_path/install_root` 变化后 `lock.try(&.close); lock=nil; ... lock = ProcessLock.lock(...); Dir.mkdir_p(...); Installer.ensure_layout(...)`。 |
+| G1 P3 发布后门 | `src/celerite/cli/commands_install.cr:1171-1191` | `plan_still_current` 复核 evaluation/fingerprint/lock SHA/plan rows；仅在 `reuse && trusted && resolution_can_reuse? && plan_candidate && components` 时 `PlanCache.write_locked(...)`。 |
+| G1 P3 读取门 | `src/celerite/cli/commands_install.cr:553-574` | P3 read 仅在 `reuse && trusted && plan_cache_context?` 且 `PlanCache.locked_components` 成功后 `PlanCache.read_locked`，再 `Resolution.from_plan`；缺组件记 `provenance` miss。 |
+| G2 reader 共享 payload 信任校验 | `src/celerite/plan_cache.cr:366-369` | `payload_validation_reason(components, payload)` 非空则 `corrupt(path, reason)`；其后检查 active credential value。 |
+| G2 spec 反例（合法 digest / 不可信 payload） | `spec/m8_plan_cache_spec.cr:387` | `it "rejects reader fixtures with a valid digest but untrusted payload content" do`。 |
+| G2 spec 反例（innocuous key 下 active credential） | `spec/m8_plan_cache_spec.cr:418` | `it "rejects a reader fixture containing an active credential value under an innocuous key" do`。 |
+| G2 spec 反例（writer 侧 active credential） | `spec/m8_plan_cache_spec.cr:663` | `it "rejects an active credential value even when the JSON key is innocuous" do`。 |
+| G3 稳定锁关闭语义 | `src/celerite/cli/commands_install.cr:83-93` | `close` 幂等、只 `flock_unlock` + `close`，不 unlink，不吞 close 错误；注释明确稳定缓存文件保留同 inode。 |
+| G3 旧 unlink/inode 窗口反证 | `spec/process_lock_spec.cr:282` | `it "witnesses the old unlink inode window on Unix and Windows sharing semantics" do`。 |
+
+### 3. 事实披露：CI 门禁现状
+
+命令：
+
+```sh
+gh workflow list --all
+```
+
+输出：
+
+```text
+CI	disabled_manually	410175901
+Fast path gates	active	431704759
+M8 Rails final benchmark	active	432487024
+Release	active	410293922
+```
+
+- `CI` workflow 处于 `disabled_manually`（见上表），因此全量 `crystal spec` 从不进入活跃 CI 门禁。
+- 受影响证据：`spec/m8_plan_cache_spec.cr`、`spec/process_lock_spec.cr` 的回归目前**未进入活跃 CI**；它们的绿灯只能来自本地/人工定向运行，不能等同活跃门禁覆盖。
+- 活跃 `Fast path gates`（`.github/workflows/fast-path-gates.yml`）只跑 capability 用例与旧二进制负控：`:90` `crystal spec spec/m8_install_fast_path_spec.cr -e "CI capability: expected_miss_after_lock_tamper"`；`:128` `CELERITE_TEST_BINARY="$CELERITE_OLD_BINARY" crystal spec spec/m8_install_fast_path_spec.cr \` + `-e "CI capability: expected_miss_after_lock_tamper"`。它不覆盖 `m8_plan_cache_spec.cr` / `process_lock_spec.cr`。
+
+### 4. 仍缺证据清单（阻断 L165 勾选）
+
+以下照抄审计结论并给出依据（见本文 §6/§10 及 task-299 §6）：
+
+| 仍缺证据 | 依据 |
+| --- | --- |
+| ABI 换档读取负例 | `PlanCache` 组件含 `ruby_api_version/extension_api_version/rbconfig_ruby_version`（`src/celerite/plan_cache.cr:269-273,650-653`），但缺第二 Ruby ABI / 不同 extension API 的当前 HEAD 读 miss/拒绝实证；审计 §6.3、§10.3。 |
+| prune 竞态/多写者 | writer/prune 有预算与 namespace 隔离（`src/celerite/plan_cache.cr` prune/write 路径），但缺多进程真实并发写/prune/读互不污染的实证；审计 §10.5。 |
+| 强杀残留 | `ProcessLock.close` 只 unlock/close 不 unlink（`src/celerite/cli/commands_install.cr:83-93`），正常路径有三进程 spec（`spec/process_lock_spec.cr:282` 附近历史证据），但 kill -9/断电/崩溃后的残留、stale lock、下次获取行为未验证；审计 §10.5。 |
+| 真 ACL/只读目录 | fail-closed 路径存在，但真实只读目录/ACL 拒绝写入时的缓存 miss/报错边界未在当前 HEAD 实测；审计 §10.5。 |
+| Linux flock 语义 | G3 反证 spec 含 Unix/Windows 分支语义（`spec/process_lock_spec.cr:282`），但本轮与多数历史证据在 Windows；Linux flock/共享 inode/跨容器语义未实测；审计 §10.3、§10.5。 |
+| Crystal 1.21.1/1.22.1 矩阵 | CI `disabled_manually`，活跃门禁不跑全量 spec；缺 Crystal 1.21.1/1.22.1 全量 spec + differential 的当前 HEAD 矩阵；审计 §10.1-§10.2、§10.8。 |
+
+### 5. 范围声明
+
+- **P4b（持久化 installed snapshot）非 L165 字面要求，本轮不做。** 审计 §5 已说明 P4b 为可选、非阻断；当前 `PlanCache` payload 有 `installed_snapshot` 形状但未形成内容摘要消费/复验路径，不能宣称 snapshot 抗篡改。
+- **G4（symlink 语义）未修、留待独立切片。** 审计 §6.5 已列为产品/声明边界：计划摘要覆盖普通文件/native marker/link target，不覆盖 symlink 指向内容变化或越界目标；需独立切片与证据。
+
+### 6. 结论
+
+**L165 本轮仍不勾**（`docs/roadmap.md:165` 保持 `- [ ]`）。G1/G2/G3 产品锚点静态复证存在，P3 接线注释已对齐事实，但全量 spec/differential/平台故障边界/ABI 矩阵证据缺口未闭合，不满足勾选条件。
