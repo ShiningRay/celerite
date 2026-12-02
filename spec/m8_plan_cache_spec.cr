@@ -229,7 +229,11 @@ describe Celerite::PlanCache do
   end
 
   it "expands PATH with slash" do
-    Celerite::PlanCache.normalize_source("PATH", "vendor\\gem", project_root: "C:/work").not_nil!["remote"].as_s.should eq("C:/work/vendor/gem/")
+    # A Windows drive path is not absolute on POSIX, so pin the root to the
+    # host's own absolute-path form; the backslash remote still exercises the
+    # separator normalization in PlanCache.normalize_source on every platform.
+    root = {% if flag?(:windows) %} "C:/work" {% else %} "/work" {% end %}
+    Celerite::PlanCache.normalize_source("PATH", "vendor\\gem", project_root: root).not_nil!["remote"].as_s.should eq("#{root}/vendor/gem/")
   end
 
   it "requires 40-hex GIT revision and includes glob/submodules" do
