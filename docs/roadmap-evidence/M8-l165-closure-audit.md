@@ -379,9 +379,9 @@ M8 Rails final benchmark	active	432487024
 Release	active	410293922
 ```
 
-- `CI` workflow 处于 `disabled_manually`（见上表），因此全量 `crystal spec` 从不进入活跃 CI 门禁。
-- 受影响证据：`spec/m8_plan_cache_spec.cr`、`spec/process_lock_spec.cr` 的回归目前**未进入活跃 CI**；它们的绿灯只能来自本地/人工定向运行，不能等同活跃门禁覆盖。
-- 活跃 `Fast path gates`（`.github/workflows/fast-path-gates.yml`）只跑 capability 用例与旧二进制负控：`:90` `crystal spec spec/m8_install_fast_path_spec.cr -e "CI capability: expected_miss_after_lock_tamper"`；`:128` `CELERITE_TEST_BINARY="$CELERITE_OLD_BINARY" crystal spec spec/m8_install_fast_path_spec.cr \` + `-e "CI capability: expected_miss_after_lock_tamper"`。它不覆盖 `m8_plan_cache_spec.cr` / `process_lock_spec.cr`。
+- `CI` workflow 仍处于 `disabled_manually`（见上表），因此全量 `crystal spec` 仍不进入活跃 CI 门禁。
+- 受影响证据已更新（task-379）：`spec/m8_plan_cache_spec.cr`、`spec/process_lock_spec.cr` 的回归已由 task-372/373 加入活跃 `Fast path gates`（`.github/workflows/fast-path-gates.yml:64-65`，step `Plan cache and process lock specs`；矩阵 2 OS × 2 `bundler_ref` 共四腿）。run 46936378083（head `b353ae8`）Ubuntu 两腿红，修复后 run 46940748228（head `a3b1dbe`）四腿 success；task-375 后 run 46963460130（head `1a601e0`）四腿 success。定向回归不等于全量 spec 覆盖。
+- 活跃 `Fast path gates`（`.github/workflows/fast-path-gates.yml`）只跑 capability 用例与旧二进制负控：`:90` `crystal spec spec/m8_install_fast_path_spec.cr -e "CI capability: expected_miss_after_lock_tamper"`；`:128` `CELERITE_TEST_BINARY="$CELERITE_OLD_BINARY" crystal spec spec/m8_install_fast_path_spec.cr \` + `-e "CI capability: expected_miss_after_lock_tamper"`。它仍不跑全量 `crystal spec`。
 
 ### 4. 仍缺证据清单（阻断 L165 勾选）
 
@@ -394,7 +394,7 @@ Release	active	410293922
 | 强杀残留 | `ProcessLock.close` 只 unlock/close 不 unlink（`src/celerite/cli/commands_install.cr:83-93`），正常路径有三进程 spec（`spec/process_lock_spec.cr:282` 附近历史证据），但 kill -9/断电/崩溃后的残留、stale lock、下次获取行为未验证；审计 §10.5。 |
 | 真 ACL/只读目录 | fail-closed 路径存在，但真实只读目录/ACL 拒绝写入时的缓存 miss/报错边界未在当前 HEAD 实测；审计 §10.5。 |
 | Linux flock 语义 | G3 反证 spec 含 Unix/Windows 分支语义（`spec/process_lock_spec.cr:282`），但本轮与多数历史证据在 Windows；Linux flock/共享 inode/跨容器语义未实测；审计 §10.3、§10.5。 |
-| Crystal 1.21.1/1.22.1 矩阵 | CI `disabled_manually`，活跃门禁不跑全量 spec；缺 Crystal 1.21.1/1.22.1 全量 spec + differential 的当前 HEAD 矩阵；审计 §10.1-§10.2、§10.8。 |
+| Crystal 1.21.1/1.22.1 矩阵 | CI `disabled_manually`，活跃门禁只跑定向 spec（plan-cache/process_lock、capability、旧二进制负控），不跑全量 spec；缺 Crystal 1.21.1/1.22.1 全量 spec + differential 的当前 HEAD 矩阵；审计 §10.1-§10.2、§10.8。 |
 
 ### 5. 范围声明
 
@@ -404,3 +404,16 @@ Release	active	410293922
 ### 6. 结论
 
 **L165 本轮仍不勾**（`docs/roadmap.md:165` 保持 `- [ ]`）。G1/G2/G3 产品锚点静态复证存在，P3 接线注释已对齐事实，但全量 spec/differential/平台故障边界/ABI 矩阵证据缺口未闭合，不满足勾选条件。
+
+### task-379 HEAD 绑定全量 spec 复核（2026-12-03）
+
+- 复核人：工部尚书 gongbu-shangshu-18（首辅分派 task-379）
+- 基线：`HEAD=0cae1a97f114cca21c7b0b30ccdb93ef3d55581f`（主工作树 `git rev-parse HEAD`），tracked 干净（`git status --porcelain --untracked-files=no` 为空）。
+- 环境：Windows + `Crystal 1.22.1 [23828b0a40] (2026-10-23)`、LLVM 23.1.3、target `x86_64-w64-windows-gnu`；`ruby 4.0.6 (2026-07-14 revision 03b6d3f889) +PRISM [x64-mingw-ucrt]`；隔离 `HOME=C:\t\cs379-home`、`TMP=TEMP=C:\t\cs379-tmp`、`CRYSTAL_CACHE_DIR=C:\t\cs379-cache6`。
+- 构建：`shards build` EXIT 0（27.5 s），`bin/celerite.exe` 15,773,032 bytes。
+- 全量：**未取到有效证据**。首次尝试 `Finished in 19:21 minutes` / `1533 examples, 115 failures, 0 errors, 3 pending` / EXIT 1，但 115 例均因临时目录创建被拒而失败（101 条例外原文为 `celerite internal error: Unable to create directory: 'C:\\t\\cs379-tmp\\celerite-spec-20261203-30936-...\\bundle': 拒绝访问。`），属环境故障，作废；改用户 `%LOCALAPPDATA%\Temp` 后冒烟仍复现同一 `拒绝访问`（`spec/m7_list_groups_plain_env_spec.cr` 1 failure，EXIT 1），按门禁未进入全量重跑。首次证据保留在 `C:\t\cs379-full.log`。
+- 对既有审计陈述的复核：
+  - 命中（仍成立）：`CI` workflow 仍 `disabled_manually`，全量 `crystal spec` 不进活跃 CI；`Fast path gates` 只是定向门禁，不等于全量覆盖。
+  - 已过期、本次修正：`spec/m8_plan_cache_spec.cr` / `spec/process_lock_spec.cr` 已进活跃 CI（`.github/workflows/fast-path-gates.yml:64-65`；run 46936378083 红 → 46940748228 四腿绿 → 46963460130 四腿绿），见 §3 修订句与 `docs/compat-evidence/2026-12-03.md`。
+  - 未闭合：HEAD 绑定全量绿仍缺——首次全量因临时目录权限被拒作废，换指定 TMP 的冒烟仍复现，无 HEAD 绑定绿灯可替代 2026-12-02 的旧记录。
+- 结论：**L165 仍不可勾**。本轮未产生 HEAD 绑定全量绿，环境类失败也不能当产品回归证据。下一步：先定位「子进程在 spec 新建临时项目目录内建目录被拒」的权限根因（sandbox/ACL/完整性级别），在可复现且可写的临时根上完成一次全量，再逐条定失败归属。
