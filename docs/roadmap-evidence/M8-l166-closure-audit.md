@@ -431,3 +431,46 @@ ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3 --work .tmp-m8-r
 - 仅追加事实，**不改变本审计既有结论**，不改变 `docs/roadmap.md:166` 未勾状态。
 - run `46933131088`（baseline `26ea25e4c0192e4977efe92862e80862cfa223d7`，`m8-rails-final.yml` full）completed/success：validator `ok=true, sample_count=120, errors=[]`；summary matrix_mode=full、validated_sample_count=100、20 units（cold/hot/noop/list/show × off/on，measured n=5）；120/120 exit 0；collector_complete 120/120、collector_exact 92/120、missed_descendants max 18（lower-bound 披露）。
 - 与本审计前文已记录的 noop/hot RPC 实测一致：celerite noop/install 中位仍 `rpc_procs=1, rpc_count=71`，hot `1/2`，list `1/1`，show `1/2`。故 `docs/roadmap.md:168` 的“无变化 lock/install 的 Ruby 启动次数为零”**仍未被证明**；L166 子句 (b) / L168 验收口径待首辅裁定。
+
+## task-376 L166 勾选裁定（HEAD ad3fce5）
+
+> 本节记录首辅对 L166 的勾选裁定并执行：`docs/roadmap.md:166` 由 `- [ ]` 改为 `- [x]`，该行其余文字未改、未追加内联注。本节同时记录全部限制，不改变 `:168` 的未满足事实，不表示 M8 完成。
+
+### 1. 裁定依据
+
+- `docs/roadmap.md:166` 两个子句按字面均有证据：子句 (a)「让 `check/list/show` 等只读命令复用已安装 gem 索引」由索引优先判定路径与 spec 覆盖（§2）；子句 (b)「为真实 Rails 规模冷/热/无变化运行建立性能对照，包含 Bundler + YJIT」由 run `46933131088` 的 5-tier full matrix 覆盖（§3）。
+- `docs/roadmap.md:168` 是 M8 整体验收段（与 M7 的 `docs/roadmap.md:153` 同构），不构成 `:166` 单行勾选的字面前提；本轮不改 `:168` 任何字符。
+- `docs/roadmap.md:5` 明确「`[x]` 只表示已有实现或场景证据，不表示整个里程碑达到完整产品验收」；故勾选 `:166` 不等于 M8 完成，也不等于 `:168` 满足。
+- 先例：`docs/roadmap.md:164` 已勾选，而 `:168`「无变化 lock/install 的 Ruby 启动次数为零」至今未满足；「单行勾选 + 整体验收未满足」在本路标中已有先例。
+
+### 2. 子句 (a) 证据锚点
+
+- 调用点：`src/celerite/cli/commands.cr:1730`（`check`）、`:1898`（`list`）、`:2162`（`show`）均以 `installed_spec_dir?` 判定已安装。
+- 判定入口：`src/celerite/cli/commands_surface.cr:1697-1698` 的 `installed_spec_dir?` → `installed_gem_dir`。
+- 索引优先：`src/celerite/cli/commands_surface.cr:1740-1743`（非默认 bundle spec 命中 `installed_non_default_index_entry`）、`:1782-1786`（system roots 非默认命中）、`:1806-1809`（默认 gem 命中 `installed_index.default_gem` 且版本/平台匹配）。
+- 索引缓存键：`src/celerite/cli/commands_surface.cr:1905-1918`，签名同时包含 roots 与 `system_gem_environment_signature`，变化即重建。
+- 回归 spec：`spec/m8_installed_index_spec.cr:336-363`、`:399-425`、`:550-562`、`:582-614`。
+
+### 3. 子句 (b) 证据
+
+- run `46933131088`（baseline `26ea25e4c0192e4977efe92862e80862cfa223d7`，`m8-rails-final.yml` full，completed/success）：validator `ok=true`、`sample_count=120`、`validated_sample_count=100`、`errors=[]`；20 units（bundle/celerite × YJIT off/on × cold/hot/noop/list/show）× measured n=5；120/120 exit 0；10 对 measured cold parity（lock/normalized stdout/gemspec/exit）全一致。
+- tier 语义：cold=`install`、hot=`check`、noop=无变化 `install`；`list`/`show` 为 task-365/370 新增 tier。
+- 证据落盘：`docs/compat-evidence/2026-12-02.md` task-374 节；claim 侧 `C-M8-1-034` 状态保持 `已实现`。
+
+### 4. 限制清单（11 条）
+
+1. **`:168` 未满足**：本 matrix 的 celerite noop/install 中位仍 `procs=1, rpc=71`，hot `1/2`，list `1/1`，show `1/2`；「无变化 lock/install 的 Ruby 启动次数为零」不成立。
+2. **bench 未启 fast path**：manifest 的 15 个 `environment_keys` 不含 `CELERITE_FAST_PATH`/`CELERITE_EVAL_CACHE`；`src/celerite/fast_path_store.cr:206-207`、`src/celerite/lock_fast_path.cr:88-90`、`src/celerite/install_fast_path.cr:178` 均要求这些开关，故 noop 档不能证明快路径零 Ruby。
+3. **矩阵是 bridge 环境**：workflow `:79-84` 暴露 `CELERITE_BRIDGE_SERVER`/`CELERITE_REFERENCE_BUNDLER_LIB`，`script/bench_m8.rb:990-992` 把它们透传给子进程；结果不是「无桥」环境。
+4. **索引复用按路径而非按命令**：`check`/`list`/`show` 仍先走 `validate_runtime!`/`lock_ruby_unlock_kind` 等运行时判定再查索引；`docs/compat-claims/M8-batch-bridge.md:183` 明写「不是只读命令零 spawn」。
+5. **fixture 是 64-gem 依赖闭包而非 Rails 应用骨架**：`docs/roadmap-evidence/M8-rails-bench.md:19-21`。
+6. **cold 是回归而非加速**：celerite cold 139.080s vs bundle cold 13.630s（约 10.2×）；CPU 140.89s vs 38.07s；RSS 529512KB vs 799404KB；IO syscr 450696 vs 311337。
+7. **YJIT 只作用于 Ruby 子进程，且 on 并非一致更快**：hot 档 bundle on 0.368s / off 0.203s、celerite on 0.164s / off 0.143s；only cold 小幅变化，不得表述为 YJIT 一致加速。
+8. **进程数是下界**：`collector_exact=true` 92/120、`missed_descendants` max 18；不得当作 exact 覆盖。
+9. **parity 是归一化的**：stdout 排序/折叠进度点，stderr 不比较；不是逐字节一致。
+10. **`list`/`show` 是新增 tier**：不替代 cold/hot/noop 三档；`info` 未进入矩阵。
+11. **证据绑定 baseline `26ea25e`**：`26ea25e→ad3fce5` 的唯一 `src/` 变更是 `src/celerite/plan_cache.cr` 头部注释（3 增 2 删，纯注释，无逻辑变化）；严格精确提交门禁仍需在 `ad3fce5` 上重跑 full。
+
+### 5. 结论
+
+`docs/roadmap.md:166` 已按字面口径勾选（`- [x]`）；`docs/roadmap.md:168` 未满足；M8 未完成。本轮未勾 `docs/roadmap.md:161`/`:165`，未改 `:168` 验收段。
