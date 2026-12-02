@@ -116,14 +116,42 @@ private def batch_request(id : Int32, op : String, gemfile : String, sections : 
   %({"proto":2,"id":#{id},"op":#{op.to_json},"payload":#{payload}})
 end
 
+# `plugin_gemfile_eval` names its payload key `gemfile_path` (not `gemfile`), so
+# it cannot go through `batch_request` unchanged.
+private def batch_plugin_request(id : Int32, gemfile : String) : String
+  %({"proto":2,"id":#{id},"op":"plugin_gemfile_eval","payload":{"gemfile_path":#{gemfile.to_json}}})
+end
+
+# The plugin fixture is a directory, not an inline heredoc: the same Gemfile is
+# fed to `evaluate_gemfile`/`evaluate_batch` and to `plugin_gemfile_eval`, and
+# the broken variant must keep its own name (the bridge takes any path).
+private BATCH_PLUGINS_FIXTURE = File.expand_path("fixtures/bridge/batch_plugins", __DIR__)
+
+private def batch_plugin_fixture_files : Hash(String, String)
+  files = {} of String => String
+  Dir.children(BATCH_PLUGINS_FIXTURE).each do |name|
+    path = File.join(BATCH_PLUGINS_FIXTURE, name)
+    next unless File.file?(path)
+    files[name] = File.read(path)
+  end
+  files
+end
+
 # Creates the fixture and runs the block with the environment the bridge needs:
 # the pinned reference Bundler plus a HOME/BUNDLE_PATH inside the temp project,
 # so no developer configuration leaks into the evaluation.
 private def with_batch_fixture(& : String ->) : Nil
-  files = {
+  with_batch_project({
     "Gemfile"               => BATCH_GEMFILE,
     "batch_fixture.gemspec" => BATCH_GEMSPEC,
-  }
+  }) { |gemfile| yield gemfile }
+end
+
+private def with_plugin_fixture(& : String ->) : Nil
+  with_batch_project(batch_plugin_fixture_files) { |gemfile| yield gemfile }
+end
+
+private def with_batch_project(files : Hash(String, String), & : String ->) : Nil
   with_project(files) do |project|
     names = %w[HOME USERPROFILE BUNDLE_PATH BUNDLE_GEMFILE BUNDLE_FROZEN CELERITE_BRIDGE_SERVER CELERITE_REFERENCE_BUNDLER_LIB]
     previous = {} of String => String?
@@ -227,6 +255,101 @@ describe "M8 task-227 evaluate_batch" do
         single.should eq(1)
         batch.evaluation.should eq(old)
         batch.gemspecs.should eq(paths)
+      ensure
+        client.close
+        Celerite::Bridge::EvaluationCache.finish
+        if previous_stats
+          ENV["CELERITE_BRIDGE_STATS"] = previous_stats
+        else
+          ENV.delete("CELERITE_BRIDGE_STATS")
+        end
+      end
+    end
+  end
+
+  it "equals the plugin_gemfile_eval names when include is plugins" do
+    pending! "ruby not available" unless ruby_available?
+    with_plugin_fixture do |gemfile|
+      responses = batch_exchange([
+        batch_request(1, "evaluate_gemfile", gemfile),
+        batch_plugin_request(2, gemfile),
+        batch_request(3, "evaluate_batch", gemfile),
+        batch_request(4, "evaluate_batch", gemfile, ["plugins"]),
+      ])
+
+      responses.each { |response| response.should contain(%("ok":true)) }
+      evaluation = JSON.parse(responses[0])["result"]
+      standalone = JSON.parse(responses[1])["result"]
+      control = JSON.parse(responses[2])["result"]
+      batch = JSON.parse(responses[3])["result"]
+
+      # The names are the standalone op's answer, not a re-derived guess.
+      batch["plugins"].should eq(standalone["plugin_names"])
+      batch["plugins"].as_a.map(&.as_s).should eq(["celerite-batch-plugin"])
+
+      # Everything else is the answer of the same request without the section:
+      # the second DSL pass must not leak its own warnings into the response or
+      # change any other field (the side-effect check the slice plan asks for,
+      # `docs/roadmap-evidence/M8-batch-protocol.md` §7).
+      batch.as_h.keys.each do |key|
+        next if key == "plugins"
+        batch[key].should eq(control[key])
+      end
+      batch["warnings"].should eq(evaluation["warnings"])
+      batch["warnings"].as_a.size.should eq(2)
+    end
+  end
+
+  it "reports null when the plugin section fails but the evaluation succeeds" do
+    pending! "ruby not available" unless ruby_available?
+    with_plugin_fixture do |gemfile|
+      broken = gemfile + ".plugin_error"
+      responses = batch_exchange([
+        batch_plugin_request(1, broken),
+        batch_request(2, "evaluate_batch", broken),
+        batch_request(3, "evaluate_batch", broken, ["plugins"]),
+      ])
+
+      # The standalone op reports the failure the reference would exit with...
+      responses[0].should contain(%("ok":false))
+      JSON.parse(responses[0])["error"]["status"].as_i.should eq(4)
+      # ...while the same section inside the batch degrades to null instead of
+      # failing the request (`M8-batch-protocol.md` §5).
+      responses[2].should contain(%("ok":true))
+      control = JSON.parse(responses[1])["result"]
+      batch = JSON.parse(responses[2])["result"]
+
+      batch.as_h.has_key?("plugins").should be_true
+      batch["plugins"].raw.should be_nil
+      batch.as_h.keys.each do |key|
+        next if key == "plugins"
+        batch[key].should eq(control[key])
+      end
+    end
+  end
+
+  it "costs one RPC where plugin_gemfile_eval costs a second request" do
+    pending! "ruby not available" unless ruby_available?
+    with_plugin_fixture do |gemfile|
+      previous_stats = ENV["CELERITE_BRIDGE_STATS"]?
+      ENV["CELERITE_BRIDGE_STATS"] = "1"
+      Celerite::Bridge::BridgeStats.begin_run
+      Celerite::Bridge::EvaluationCache.begin_run
+      client = Celerite::Bridge::Client.new(server_path: BATCH_SERVER_PATH)
+      begin
+        before = Celerite::Bridge::BridgeStats.rpc
+        evaluation = client.evaluate_gemfile(gemfile)
+        names = client.plugin_gemfile_eval(gemfile)["plugin_names"].as_a.map(&.as_s)
+        pair = Celerite::Bridge::BridgeStats.rpc - before
+
+        before = Celerite::Bridge::BridgeStats.rpc
+        batch = client.evaluate_batch(gemfile, ["plugins"])
+        single = Celerite::Bridge::BridgeStats.rpc - before
+
+        pair.should eq(2)
+        single.should eq(1)
+        batch.evaluation.should eq(evaluation)
+        batch.plugins.should eq(names)
       ensure
         client.close
         Celerite::Bridge::EvaluationCache.finish

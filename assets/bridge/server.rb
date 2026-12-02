@@ -895,15 +895,21 @@ end
 # the old op's hash untouched, so the serialized bytes match `evaluate_gemfile`
 # exactly. Every requested section comes out of the same single evaluation.
 #
-# Only `gemspecs` and `fingerprint` are served for now. `plugins` belongs to a
-# later slice: the plugin declaration pass runs `Bundler::Plugin::DSL` over the
-# same Gemfile, i.e. a second DSL execution inside one request, which would
-# repeat the `GemfileWarnings` bookkeeping and any write a plugin hook performs
-# while that pass runs. `fingerprint` reuses this request's single evaluation:
-# `bridge_fingerprint` only hashes `contents`, the eval-chain files and the
-# loaded gemspecs, so it never re-runs the Gemfile. Unknown `include` values are
-# ignored rather than rejected: a caller probing for a section this server
-# cannot serve must degrade to the old ops, never fail the whole request.
+# `gemspecs`, `fingerprint` and `plugins` are served. `fingerprint` and
+# `gemspecs` reuse this request's single evaluation (`bridge_fingerprint` only
+# hashes `contents`, the eval-chain files and the loaded gemspecs, so it never
+# re-runs the Gemfile). `plugins` does need a second DSL pass —
+# `Bundler::Plugin::DSL`, the declaration half of the reference
+# `Bundler::Plugin.gemfile_install` — but it only parses the file: no plugin is
+# installed, no hook runs. The pass is still isolated from the answer:
+# `bridge_plugin_section` runs it under `bridge_collect_warnings` and drops what
+# it collects, so the response's `warnings` stays exactly the one evaluation
+# `evaluate_gemfile` reports and the second pass leaves no stderr trace.
+# Unknown `include` values are ignored rather than rejected: a caller probing
+# for a section this server cannot serve must degrade to the old ops, never
+# fail the whole request. A requested section that cannot be produced degrades
+# to `null` for the same reason (`docs/roadmap-evidence/M8-batch-protocol.md`
+# §5): a hard failure here would flip the caller's exit code.
 def op_evaluate_batch(payload)
   gemfile = payload["gemfile"]
   raise ArgumentError, "missing gemfile path" unless gemfile
@@ -919,7 +925,24 @@ def op_evaluate_batch(payload)
   result = bridge_serialize_evaluation(gemfile, builder, contents, warnings)
   result["gemspecs"] = builder.gemspecs.map(&:loaded_from) if sections.include?("gemspecs")
   result["fingerprint"] = bridge_fingerprint(builder, gemfile, contents) if sections.include?("fingerprint")
+  result["plugins"] = bridge_plugin_section(gemfile) if sections.include?("plugins")
   result
+end
+
+# `plugins` section of `evaluate_batch`: the plugin declaration names in
+# declaration order, or nil when the plugin pass refuses the Gemfile. The pass
+# re-executes the DSL, so it runs with a warning collector that discards its
+# output: the answer's `warnings` is the main evaluation's list only, and the
+# second execution must not write to stderr either. A refused pass is a null
+# section, never a failed request — today's callers already treat "could not
+# read the plugins" as a silent degradation (`commands.cr:2738-2739`,
+# `plugin_gemfile.cr`'s rescue), and a hard failure would flip their exit code.
+def bridge_plugin_section(gemfile)
+  names = nil
+  bridge_collect_warnings { names = bridge_plugin_gemfile_names(gemfile) }
+  names
+rescue StandardError
+  nil
 end
 
 # M8 L161 S2: the payload is the complete celerite.solve_batch/3 request. The
@@ -1662,10 +1685,11 @@ end
 # Evaluate a Gemfile through Bundler::Plugin::DSL (the reference pre-install
 # pass, `Bundler::Plugin.gemfile_install`): collects `plugin "x"` declarations
 # plus the inferred `bundler-source-<type>` dependencies and returns their
-# names in declaration order. Errors are NOT rescued here: the bridge envelope
-# carries the class/message/status the reference would exit with
-# (PluginGemfileError 29, InvalidOption 15, GemfileError 4).
-def op_plugin_gemfile_eval(payload)
+# names in declaration order. Errors are NOT rescued here: callers decide
+# whether a failure is the answer (`op_plugin_gemfile_eval` reports the
+# class/message/status the reference would exit with: PluginGemfileError 29,
+# InvalidOption 15, GemfileError 4) or a null section (`evaluate_batch`).
+def bridge_plugin_gemfile_names(gemfile)
   # Usually the first op of `install`: activating here is what keeps the
   # process from loading the host's default Bundler, which then became the
   # version the same process evaluated the Gemfile with (task-230).
@@ -1673,9 +1697,13 @@ def op_plugin_gemfile_eval(payload)
   require "bundler"
   require "bundler/plugin"
   dsl = Bundler::Plugin::DSL.new
-  dsl.eval_gemfile(payload["gemfile_path"].to_s)
+  dsl.eval_gemfile(gemfile.to_s)
   dependencies = dsl.instance_variable_get(:@dependencies) || []
-  { "plugin_names" => dependencies.map(&:name) }
+  dependencies.map(&:name)
+end
+
+def op_plugin_gemfile_eval(payload)
+  { "plugin_names" => bridge_plugin_gemfile_names(payload["gemfile_path"]) }
 end
 
 def bridge_dispatch(id, op, payload, proto)

@@ -806,17 +806,21 @@ module Celerite
       end
     end
 
-    # Answer to `evaluate_batch` (roadmap L161, slice S2): the ordinary
-    # evaluation plus the sections the request asked for. `gemspecs` stays nil
-    # when the caller did not include it, so "not requested" and "requested but
-    # empty" stay distinguishable without a second response type; the same
-    # holds for `fingerprint`.
+    # Answer to `evaluate_batch` (roadmap L161, slices S2/S3a): the ordinary
+    # evaluation plus the sections the request asked for. `gemspecs`,
+    # `fingerprint` and `plugins` stay nil when the caller did not include them,
+    # so "not requested" and "requested but empty" stay distinguishable without
+    # a second response type. `plugins` is also nil when the caller did include
+    # it and the bridge could not run the plugin pass: the section degrades,
+    # the request still succeeds (the server never fails the batch for it).
     struct BatchGemfileEvaluation
       getter evaluation : GemfileEvaluation
       getter gemspecs : Array(String)?
       getter fingerprint : EvalFingerprint?
+      getter plugins : Array(String)?
 
-      def initialize(@evaluation : GemfileEvaluation, @gemspecs : Array(String)? = nil, @fingerprint : EvalFingerprint? = nil)
+      def initialize(@evaluation : GemfileEvaluation, @gemspecs : Array(String)? = nil,
+                     @fingerprint : EvalFingerprint? = nil, @plugins : Array(String)? = nil)
       end
     end
 
@@ -1040,13 +1044,17 @@ module Celerite
 
       # One request that answers what `evaluate_gemfile` answers plus the
       # sections named in `include` (roadmap L161, slice S2: `gemspecs`;
-      # roadmap L162, slice F1: `fingerprint`). A cached entry can answer a
-      # request when every requested section is one the entry itself carries;
-      # sections it cannot vouch for must reach the bridge. `fingerprint` is
-      # itself the cache's invalidation evidence (see `EvaluationCache`), so
-      # asking for it does not bypass the cache — a hit still re-verifies it.
+      # roadmap L162, slice F1: `fingerprint`; roadmap L161, slice S3a:
+      # `plugins`). A cached entry can answer a request when every requested
+      # section is one the entry itself carries; sections it cannot vouch for
+      # must reach the bridge. `fingerprint` is itself the cache's invalidation
+      # evidence (see `EvaluationCache`), so asking for it does not bypass the
+      # cache — a hit still re-verifies it.
       def evaluate_batch(path : String, include sections : Array(String) = [] of String) : BatchGemfileEvaluation
         Bridge.validate_batch_sections!(sections)
+        # Only the sections an entry carries keep a request cacheable.
+        # `plugins` is not stored (it needs a second DSL pass the entry never
+        # records), so a request that includes it always reaches the bridge.
         cacheable = sections.all? { |section| section == "fingerprint" || section == "gemspecs" }
         if cacheable
           if entry = EvaluationCache.fetch(path, sections, cache_id) { cache_runtime }
@@ -1054,6 +1062,9 @@ module Celerite
               entry.evaluation,
               sections.includes?("gemspecs") ? entry.gemspecs : nil,
               sections.includes?("fingerprint") ? entry.fingerprint : nil,
+              # Unreachable with "plugins" in `sections`: such a request is not
+              # cacheable, so no entry can be asked for the names here.
+              nil,
             )
           end
         end
@@ -1069,8 +1080,11 @@ module Celerite
         GemfileWarnings.record(evaluation.warnings)
         gemspecs = result["gemspecs"]?.try(&.as_a?).try(&.map(&.as_s))
         fingerprint = EvalFingerprint.parse(result["fingerprint"]?)
+        # An explicit `null` (the plugin pass refused the Gemfile) parses to
+        # nil, exactly like an absent key: both mean "no names to report".
+        plugins = result["plugins"]?.try(&.as_a?).try(&.map(&.as_s))
         EvaluationCache.store(path, evaluation, cache_id, fingerprint, gemspecs)
-        BatchGemfileEvaluation.new(evaluation, gemspecs, fingerprint)
+        BatchGemfileEvaluation.new(evaluation, gemspecs, fingerprint, plugins)
       end
 
       # M8 L161 S3a: transport and strict pure-data conversion only. Candidate

@@ -1,0 +1,10 @@
+# The main evaluation ignores `plugin` lines (`bundler/lib/bundler/dsl.rb:240-242`
+# is a no-op), so this file evaluates fine. `Bundler::Plugin::DSL` does read them
+# (`bundler/lib/bundler/plugin/dsl.rb:31-33`) and rejects the conflicting
+# requirements, which is what `evaluate_batch` must degrade to `plugins: null`.
+source "https://rubygems.org"
+
+plugin "celerite-batch-plugin", "1.0"
+plugin "celerite-batch-plugin", "2.0"
+
+gem "rake"

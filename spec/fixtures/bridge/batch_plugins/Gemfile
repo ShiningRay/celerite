@@ -1,0 +1,8 @@
+source "https://rubygems.org"
+
+plugin "celerite-batch-plugin"
+
+gem "rake"
+gem "rake"
+gem "json"
+gem "json"

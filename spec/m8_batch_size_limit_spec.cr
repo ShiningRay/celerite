@@ -300,21 +300,22 @@ describe "M8 task-243 batch size limits" do
     error.error_class.should eq("BatchTooLarge")
   end
 
-  it "keeps ignoring unknown include sections, as the existing protocol documents" do
+  it "keeps ignoring unknown include sections now that plugins is a known section" do
     pending! "ruby not available" unless ruby_available?
 
     with_batch_limit_fixture({} of String => String?) do |project, gemfile|
       responses = batch_limit_exchange([
-        batch_limit_request(1, gemfile, %w[gemspecs plugins]),
+        batch_limit_request(1, gemfile, %w[gemspecs unknown]),
       ])
       responses.size.should eq(1)
       parsed = JSON.parse(responses[0])
       parsed["ok"].as_bool.should be_true
+      parsed.as_h.has_key?("error").should be_false
       result = parsed["result"].as_h
       result.has_key?("gemspecs").should be_true
       # Unknown sections stay silently ignored (`assets/bridge/server.rb`
       # `op_evaluate_batch` documents the degrade contract): no key, no error.
-      result.has_key?("plugins").should be_false
+      result.has_key?("unknown").should be_false
       result.has_key?("fingerprint").should be_false
     end
   end
