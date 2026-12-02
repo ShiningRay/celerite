@@ -49,10 +49,25 @@ record M8WcRun,
   procs : Int32,
   rpc : Int32
 
+# The matrix drives the real CLI binary built for this platform. Its procs/rpc
+# baselines were recorded against the Windows artifact (`bin/celerite.exe`), and
+# `shards build` produces `bin/celerite` on POSIX, so the matrix itself is
+# Windows-only (see the guard in `before_each`).
+# `CELERITE_TEST_BINARY` overrides the path: the negative control points it at a
+# nonexistent executable to prove a missing artifact fails instead of pending.
+private def wc_bin_path : String
+  override = ENV["CELERITE_TEST_BINARY"]?
+  return File.expand_path(override) if override && !override.empty?
+  File.expand_path("../bin/celerite.exe", __DIR__)
+end
+
 private def wc_bin : String?
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
+  path = wc_bin_path
   File.exists?(path) ? path : nil
 end
+
+private WC_REPO_ROOT     = File.expand_path("..", __DIR__)
+private WC_HOST_PLATFORM = {{ flag?(:windows) ? "windows" : "posix" }}
 
 private def wc_gemspec(name : String, version : String) : String
   <<-SPEC
@@ -163,7 +178,7 @@ private def wc_each_mode(& : String, String ->) : Nil
 end
 
 private def wc_run(label : String, project : String, args : Array(String)) : M8WcRun
-  bin = wc_bin || raise "bin/celerite.exe is not built"
+  bin = wc_bin || raise "whole-command matrix binary is missing: #{wc_bin_path} (build: shards build)"
   output = IO::Memory.new
   errors = IO::Memory.new
   status = Process.run(bin, args, chdir: project, output: output, error: errors)
@@ -205,8 +220,39 @@ end
 
 describe "M8 whole-command bridge matrix through the real CLI binary" do
   before_each do
-    pending!("bin/celerite.exe is not built; run `shards build`") unless wc_bin
-    pending!("needs a reachable Ruby for RuntimeFacts") unless Celerite::RuntimeFacts.detect
+    {% unless flag?(:windows) %}
+      # Legitimate platform skip, not a masked build defect: the matrix drives the
+      # Windows artifact `bin/celerite.exe` and its procs/rpc baselines were
+      # recorded there. `shards build` produces `bin/celerite` on POSIX, so this
+      # Windows-only matrix has no baseline to assert on other hosts.
+      pending!("whole-command matrix is Windows-only: it drives bin/celerite.exe; `shards build` produces bin/celerite on this platform")
+    {% end %}
+
+    # A missing build artifact is a build defect, not a skip: `pending!` here
+    # would report the whole matrix as 13 pending / 0 failures, i.e. green.
+    if wc_bin.nil?
+      override = ENV["CELERITE_TEST_BINARY"]?
+      override_note =
+        if override && !override.empty?
+          "  CELERITE_TEST_BINARY=#{override.inspect} overrides the default path; unset it to use the built artifact.\n"
+        else
+          ""
+        end
+      fail "bin/celerite.exe is missing: this matrix runs every example through the real CLI binary, so an absent build artifact is a build defect, not a skip.\n" \
+           "  expected artifact: #{wc_bin_path}\n" \
+           "  build it first:    shards build  (from #{WC_REPO_ROOT})\n" \
+           "#{override_note}" \
+           "  host platform:     #{WC_HOST_PLATFORM} (Crystal #{Crystal::VERSION})"
+    end
+
+    # RuntimeFacts needs a readable Ruby install tree to resolve the gem ABI the
+    # fixtures install under (`detect` reads `rbconfig.rb`; it never spawns Ruby),
+    # so its absence is likewise an environment defect.
+    if Celerite::RuntimeFacts.detect.nil?
+      fail "Celerite::RuntimeFacts.detect returned nil: the matrix needs a Ruby install whose build files are readable (detect parses lib/ruby/<version>/<arch>/rbconfig.rb; it does not spawn Ruby).\n" \
+           "  fix:             put the target `ruby` on PATH, or set CELERITE_RUBY to it; verify with `ruby -v` and check the tree has lib/ruby/*/*/rbconfig.rb\n" \
+           "  host platform:   #{WC_HOST_PLATFORM} (Crystal #{Crystal::VERSION})"
+    end
   end
 
   it "counts check on a locked, installed bundle" do
