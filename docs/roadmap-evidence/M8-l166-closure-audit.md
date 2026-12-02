@@ -262,3 +262,36 @@ git diff --check
 2. **Focused matrix supplement（小块补证）**：只补 `spec/m8_installed_index_spec.cr` 与 check/list/show stats specs——给上表缺计数的命令场景加精确 `procs/rpc` 断言，并逐键覆盖 `GEM_PATH`/`HOME`/`USERPROFILE` 缓存失效；不得把 helper 计数冒充整命令计数，也不以新增 spawn 为零作隐含目标。
 
 **建议：保持 `docs/roadmap.md:166` 未勾。** 代码半边的 task-296-C 缺口已闭合；待上述 benchmark closure 与 focused matrix supplement 均绿灯后，L166 才具备勾选条件。L168 的零 Ruby 与总验收仍是独立判据，不由本节代为关闭。
+
+## task-354：full matrix 46813624406 validated 后的 L166 状态更新
+
+**结论：L166 仍不可勾，`docs/roadmap.md:166` 保持 `- [ ]`。** 本节只更新上文 §4 两个 blocker 的状态，不改写 task-302 的历史判断，也不动 checkbox。
+
+### blocker #1（Benchmark closure）：已满足
+
+- run `46813624406` https://github.com/ShiningRay/celerite/actions/runs/46813624406 ：status `completed`、conclusion `success`、event `workflow_dispatch`、workflowName `M8 Rails final benchmark`、headSha `311ef14b66daa5c6282603d06b12a6517472dd72`、headBranch `main`、createdAt `2026-12-02T04:57:54Z`、updatedAt `2026-12-02T05:56:41Z`（`gh run view` 实测）；job `rails-final`（143229718574）completed/success。
+- baseline `c1c6f8f31fdbd146a7ff54228b3b9b2efdaa5694`（含 task-349 `sort_stdout_lines` 修复的不可变提交；bench 由 workflow checkout ref 固定在该提交运行）。
+- artifact `.tmp-ci-full353/m8-rails-final-46813624406-1-c1c6f8f31fdbd146a7ff54228b3b9b2efdaa5694/`：`validator.json` `ok=true, run_id=46813624406, run_attempt=1, baseline_sha=c1c6f8f, sample_count=72, errors=[]`；`summary.json` `matrix_mode=full, validated_sample_count=60, units=12, n=5, warmup=1`；manifest 固定 Ubuntu 24.04.5 / Crystal 1.22.1 / Ruby 4.0.6 / Bundler 4.0.24，collector `linux-proc-tree+gnu-time`，YJIT off/on probe 均 compiled+enabled 符合预期。
+- 72/72 样本 `exit_status=0`、`timed_out=false`、`collector_complete=true`、`missing_metrics=[]`；`collector_exact` 46 true / 26 false（lower-bound 披露，`missed_descendants` max 14）。
+- cold 12 对（off/on × warmup + measured 1-5）bundle/celerite 的 lock SHA、normalized stdout sha、normalized gemspec count/manifest、exit status **12/12 一致**。**parity 不含 stderr**：celerite 侧 stderr 含 `CELERITE_BRIDGE_STATS`（`bridge: procs=1 rpc=552 req_bytes=… resp_bytes=…`），`script/bench_m8_validator.rb:274-284` 只做行内自洽校验，不做跨侧比较。
+- checksums 独立复算 8/8 一致；raw stdout/stderr/metrics 72/72 存在（无上一轮 r0 warmup 缺口）。
+- 据此 `docs/compat-claims/M8-batch-bridge.md` 的 `C-M8-1-034` 由未验证收口为**已实现**——这只覆盖 benchmark 证据门，不等于 L166 全部判据。
+
+### blocker #2（Focused matrix supplement）：仍未满足
+
+- 仍缺 `check`/`show`/`info` 的**整命令**精确 `procs/rpc` 矩阵（至少覆盖 locked installed、missing/default gem、bundler、无锁、组过滤、system roots fallback）；现有证据多为源码推导或 helper 级计数（如 `spec/m8_installed_index_spec.cr:379-455` 的 helper 零 spawn，不等于整条命令）。
+- 仍缺 `GEM_PATH`、`HOME`、`USERPROFILE` 三个 ENV 键各自的缓存失效断言；现有 spec 只逐项实测 roots（`spec/m8_installed_index_spec.cr:329-349`）与 `GEM_HOME`。
+- 仍缺 Rails 规模下 check/list/show 的 cold/hot/noop 复核（本轮 full matrix 只覆盖 `lock` 路径的 bundle vs celerite 对照，不覆盖只读命令族的 spawn/RPC 计数）。
+
+### 状态汇总
+
+| 项 | 状态 |
+| --- | --- |
+| `docs/roadmap.md:166` | `- [ ]`（未勾，本轮未改） |
+| `docs/roadmap.md:161`（L161 batch eval protocol） | `- [ ]`（未闭合，与本任务无关） |
+| `docs/roadmap.md:165`（L165 plan cache） | `- [ ]`（未闭合；task-348 记录 `m8_install_fast_path_spec:1642` 单例失败） |
+| `C-M8-1-034` | 已实现（仅 benchmark 证据门） |
+| blocker #1 Benchmark closure | 满足（run 46813624406） |
+| blocker #2 Focused matrix supplement | 未满足 |
+
+**建议：继续保持 `docs/roadmap.md:166` 未勾**，待 blocker #2 的整命令 spawn/RPC 矩阵与逐键缓存失效断言补齐后再评估；M9/M10 未开始，M8 总体未完成。
