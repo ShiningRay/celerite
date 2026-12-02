@@ -315,6 +315,39 @@ describe Celerite::PlanCache do
     Celerite::PlanCache.key_for(JSON::Any.new(h)).should_not eq(Celerite::PlanCache.key_for(components))
   end
 
+  it "misses an entry keyed under a different Ruby ABI" do
+    in_cache do
+      value = cache_components
+      key = cache_key(value)
+      original_path = Celerite::PlanCache.entry_path(key).not_nil!
+      Celerite::PlanCache.write(key, value, cache_payload("abi-current")).written?.should be_true
+      Celerite::PlanCache.read(key).hit?.should be_true
+
+      switched = value.as_h.dup
+      abi = switched["abi"].as_h.dup
+      abi["extension_api_version"] = JSON::Any.new("3.4.0-other-abi")
+      switched["abi"] = JSON::Any.new(abi)
+      other = JSON::Any.new(switched)
+      other_key = Celerite::PlanCache.key_for(other).not_nil!
+
+      other_key.should_not eq(key)
+      Celerite::PlanCache.entry_path(other_key).not_nil!.should_not eq(original_path)
+      File.exists?(Celerite::PlanCache.entry_path(other_key).not_nil!).should be_false
+
+      result = Celerite::PlanCache.read(other_key)
+      result.status.should eq(Celerite::PlanCache::Status::Miss)
+      result.miss?.should be_true
+      result.hit?.should be_false
+      result.corrupt?.should be_false
+
+      # A different ABI has its own key: reading it must neither hit the
+      # current-ABI entry nor condemn and delete that entry as corrupt.
+      File.exists?(original_path).should be_true
+      Celerite::PlanCache.read(key).hit?.should be_true
+      Celerite::PlanCache.read(key).payload.not_nil!["plan"]["marker"].as_s.should eq("abi-current")
+    end
+  end
+
   it "canonicalizes object order and preserves arrays" do
     a = JSON.parse(%({"z":[1,2],"a":{"b":true,"a":"x"}})); b = JSON.parse(%({"a":{"a":"x","b":true},"z":[1,2]}))
     Celerite::PlanCache.canonical_json(a).should eq(%({"a":{"a":"x","b":true},"z":[1,2]}))
@@ -869,6 +902,45 @@ describe Celerite::PlanCache do
       File.exists?(temp).should be_true
       File.exists?(notes).should be_true
       File.exists?(Celerite::PlanCache.entry_path(key).not_nil!).should be_false
+    end
+  end
+
+  it "ignores leftover temp files from an interrupted writer" do
+    in_cache do
+      value = cache_components
+      key = cache_key(value)
+      Celerite::PlanCache.write(key, value, cache_payload("before-residue")).written?.should be_true
+      dir = File.dirname(Celerite::PlanCache.entry_path(key).not_nil!)
+      residue = File.join(dir, ".plan-999-deadbeef.tmp")
+      partial = %({"format":"#{Celerite::PlanCache::FORMAT}","key":{"sources":[)
+      File.write(residue, partial)
+
+      # A half-written sibling must not disturb reads of complete entries.
+      Celerite::PlanCache.read(key).hit?.should be_true
+      Celerite::PlanCache.read(key).payload.not_nil!["plan"]["marker"].as_s.should eq("before-residue")
+
+      # Pruning applies its entry budget to real entries only; the residue is
+      # not an entry, must not be deleted, and must not make prune fail.
+      Celerite::PlanCache.prune(0, 0).should be_true
+      File.exists?(residue).should be_true
+      File.read(residue).should eq(partial)
+      File.exists?(Celerite::PlanCache.entry_path(key).not_nil!).should be_false
+
+      Celerite::PlanCache.write(key, value, cache_payload("after-residue")).written?.should be_true
+      Celerite::PlanCache.read(key).hit?.should be_true
+      Celerite::PlanCache.read(key).payload.not_nil!["plan"]["marker"].as_s.should eq("after-residue")
+
+      other = cache_components("9.9.9")
+      other_key = cache_key(other)
+      other_key.should_not eq(key)
+      missing = Celerite::PlanCache.read(other_key)
+      missing.status.should eq(Celerite::PlanCache::Status::Miss)
+      missing.hit?.should be_false
+      File.exists?(Celerite::PlanCache.entry_path(other_key).not_nil!).should be_false
+
+      File.exists?(residue).should be_true
+      Dir.children(dir).select(&.ends_with?(".json")).size.should eq(1)
+      Dir.children(dir).count(&.ends_with?(".tmp")).should eq(1)
     end
   end
 
