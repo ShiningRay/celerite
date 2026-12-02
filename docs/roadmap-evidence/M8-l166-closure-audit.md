@@ -372,3 +372,56 @@ git diff --check
 **本轮裁定：不勾选 `docs/roadmap.md:166`。**
 
 理由：子句 (a) 与子句 (b) 按字面均有证据支撑，但子句 (b) 尚有解释性缺口——run 46813624406 的 Rails 规模 cold/hot/noop 对照以 `install`/`check` tier 覆盖性能对照，花名册未覆盖 `list/show/info` 各自的 Rails 规模三档复核；该缺口已排入 task-363 补强。勾选留待 task-363 证据回收后由首辅裁定。本裁定不改变 `docs/roadmap.md:161`/`:165`/`:166` 的未勾状态，不得据此宣称 M8 完成。
+
+---
+
+## task-363：L166 子句 (b) 只读命令 Rails 规模 harness 与无变化 install 零 Ruby 探针（2026-12-02）
+
+### 结论
+- **未证明「无变化 install/lock 零 Ruby」**，故本轮**不勾选** `docs/roadmap.md:166`（也不动 `:161`/`:165`）。
+- 交付 `script/bench_m8_readonly.rb`（可复现 harness，未在 Linux/CI 实测）+ 本机实测记录 + 一处待查事项（桥进程 `GEM_HOME` 注入，未修）。
+
+### 实测摘要（Windows 本机，Rails 8.0.2 / 64 gems / 单平台锁）
+| 命令 | env | exit | bridge 原始行 |
+| --- | --- | ---: | --- |
+| `celerite install` ×2 | 默认 | 17 | `procs=1 rpc=4 req_bytes=781 resp_bytes=3411` |
+| `celerite install` ×2 | `CELERITE_FAST_PATH=1 CELERITE_EVAL_CACHE=1` | 17 | #1 `procs=1 rpc=4`；#2 `procs=1 rpc=3 req_bytes=589 resp_bytes=1622` |
+| `celerite lock` ×2 | 默认 | 17 | `procs=1 rpc=2 req_bytes=272 resp_bytes=3269` |
+| `celerite lock` ×2 | 同上 fast-path env | 17 | `procs=1 rpc=1 req_bytes=80 resp_bytes=1480` |
+| `celerite list` ×2 | 默认 | 0 | `procs=1 rpc=1 req_bytes=80 resp_bytes=1723` |
+| `celerite check` ×2 | 默认 | 0 | `procs=1 rpc=2 req_bytes=272 resp_bytes=3512` |
+
+- 四组 install/lock 均 exit 17（本机 TLS 证书校验失败 / `WSARecv` 超时），未拿到成功样本。
+- fast-path 显式 debug：`fast-path: install miss (checksums)`，即 `LockFastPath.trusted_attempt` 的 `checksums` 门控回退到 Ruby 路径；`lock` 同门序为**推断**（未单独 debug）。
+- 因 Ruby 路径失败未写入 install certificate，第二次 fast-path 仍 miss，`procs` 恒为 1。
+
+### 交付物
+1. `script/bench_m8_readonly.rb`（新增；`ruby -c` 通过）：`--celerite/--bundle/--tier check|list|show/--gem/--runs/--yjit/--work/--json`；复用 `BenchM8::LinuxCollector`（`linux-proc-tree+gnu-time`），无采集器时 CPU/RSS=null 且 `collector="unavailable"`；JSON 含 wall/CPU/RSS/rpc_procs/rpc_count/rpc_req_bytes/rpc_resp_bytes/exit/stdout 归一化一致性。
+2. `docs/compat-evidence/2026-12-02.md` 追加 task-363 小节（本文对应摘要，详见该节 §3–§4）。
+
+### 可复现命令（Linux/CI，warm work tree，本轮未跑）
+```
+ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier check --runs 3 --work .tmp-m8-readonly
+ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier list  --runs 3 --work .tmp-m8-readonly
+ruby script/bench_m8_readonly.rb --celerite bin/celerite --tier show --gem thor --runs 3 --work .tmp-m8-readonly
+ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3 --work .tmp-m8-readonly
+```
+**未在 Linux/CI 实测，不得据此下性能结论。**
+
+### 待查事项（本轮不修）
+- 本机 `bin/celerite.exe` spawn 的桥子进程 env 被注入 `GEM_HOME=<隔离 HOME>/.local/share/gem/ruby/4.0.0`（探针已清空该变量；同 env 直跑 `ruby` 不含）。源码 `src/**`、`assets/bridge/server.rb` 无赋值点；`server.rb:293` 仅读取。未定位注入点。影响：默认路径以空用户 gem dir 判「未安装」，`--local` 直接 exit 7；显式 `GEM_HOME=GEM_PATH=<系统 gem dir>` 可绕过（本轮实测如此，已标注偏离 bench env）。
+
+### 门禁
+| 门禁 | 退出码 |
+| --- | ---: |
+| `ruby -c script/bench_m8_readonly.rb` | 0 |
+| `crystal tool format --check src spec` | 0 |
+| `git diff --check` | 0 |
+| `git diff --cached --check` | 0 |
+| `ruby script/compat-claims-index --check` | 0 |
+
+### 未验证项与风险
+- 未跑 Linux/CI 的 `check/list/show` Rails 规模矩阵；harness 未实测。
+- fast-path `lock` 的 miss 门控为推断；`install` 的 `checksums` 门控有 debug 实证。
+- 本机 `bundle _4.0.24_ install` 曾写入系统 gem 目录（`C:\Ruby40-x64\lib\ruby\gems\4.0.0`，新增 2 个 gem），超出 `.tmp-task363`。
+- `docs/roadmap.md:166` 未勾选；子句 (b) 的 Rails 规模实测仍缺 CI 证据。
