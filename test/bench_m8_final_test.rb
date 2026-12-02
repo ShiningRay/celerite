@@ -145,13 +145,13 @@ def smoke_fixture(directory)
   File.binwrite(File.join(directory, "Gemfile"), gemfile)
   File.binwrite(File.join(directory, "Gemfile.lock"), lock)
   manifest["ruby_modes"] = %w[off on]
-  manifest["tiers"] = %w[hot noop]
+  manifest["tiers"] = %w[hot noop list show]
   manifest["reference"]["gemfile_sha256"] = sha256(gemfile)
   manifest["reference"]["lock_sha256"] = sha256(lock)
   manifest["lock_sha256"] = sha256(lock)
   rows = []
   actual_order = []
-  %w[hot noop].each do |tier|
+  %w[hot noop list show].each do |tier|
     %w[off on].each do |ruby_mode|
       [0, 1].each do |round|
         kind = round.zero? ? "warmup" : "measured"
@@ -230,13 +230,15 @@ check("options accept every required explicit path and per-tier timeout") do
     "--scratch", "/scratch", "--out", "/out", "--jobs", "2", "--runs", "5", "--warmup", "1",
     "--baseline-sha", "a" * 40, "--run-id", "run-1", "--run-attempt", "7",
     "--cold-timeout", "1201", "--hot-timeout", "602", "--noop-timeout", "603",
+    "--list-timeout", "604", "--show-timeout", "605",
     "--ruby-mode", "off", "--ruby-mode", "on"
   ])
   assert(options.celerite == "/repo/bin/celerite", "celerite override missing")
   assert(options.ruby == "/ruby/bin/ruby", "ruby override missing")
   assert(options.bundle_exe == "/ruby/bin/bundle", "bundle override missing")
   assert(options.scratch == "/scratch" && options.out == "/out", "scratch/out overrides missing")
-  assert([options.cold_timeout, options.hot_timeout, options.noop_timeout] == [1201, 602, 603], "per-tier timeouts lost")
+  assert([options.cold_timeout, options.hot_timeout, options.noop_timeout, options.list_timeout, options.show_timeout] == [1201, 602, 603, 604, 605],
+    "per-tier timeouts lost")
   assert(options.ruby_modes == %w[off on], "ruby modes lost")
   assert(options.jobs == 2 && options.runs == 5 && options.warmup == 1, "matrix overrides lost")
   driver = BenchM8::Driver.new(options)
@@ -250,6 +252,21 @@ check("options accept every required explicit path and per-tier timeout") do
     "bundle noop no longer installs")
   assert(driver.send(:command_for, "celerite", "cold") == [options.celerite, "install"],
     "celerite cold no longer installs")
+  assert(options.show_gem == "rails", "default show gem is not rails")
+  assert(driver.send(:command_for, "bundle", "list") == [options.bundle_exe, "_4.0.24_", "list"],
+    "bundle list argv is not direct and pinned")
+  assert(driver.send(:command_for, "celerite", "list") == [options.celerite, "list"],
+    "celerite list argv is not direct")
+  assert(driver.send(:command_for, "bundle", "show") == [options.bundle_exe, "_4.0.24_", "show", "rails"],
+    "bundle show argv does not name the default gem")
+  assert(driver.send(:command_for, "celerite", "show") == [options.celerite, "show", "rails"],
+    "celerite show argv does not name the default gem")
+  show_options = BenchM8::Options.parse(["--show-gem", "rake"])
+  assert(show_options.show_gem == "rake", "--show-gem override lost")
+  assert(BenchM8::Driver.new(show_options).send(:command_for, "celerite", "show") == [show_options.celerite, "show", "rake"],
+    "celerite show argv ignores --show-gem")
+  assert(BenchM8::Driver.new(show_options).send(:command_for, "bundle", "show") ==
+    [show_options.bundle_exe, "_4.0.24_", "show", "rake"], "bundle show argv ignores --show-gem")
   assert(driver.send(:bundler_version_ok?, "4.0.24\n"), "bare Bundler version output rejected")
   assert(driver.send(:bundler_version_ok?, "Bundler version 4.0.24\n"), "labelled Bundler version output rejected")
   ["4.0.23\n", "Bundler version 4.0.24.1\n", "4.0.24 extra\n", ""].each do |output|
@@ -465,6 +482,13 @@ check("options enforce mode-specific matrix and required values") do
   assert(option_error(["--baseline-sha", "a" * 40, "--ruby-mode", "auto"]), "invalid ruby mode accepted")
   assert(option_error(["--baseline-sha", "a" * 40, "--mode", "smoke", "--runs", "2"]), "smoke n2 accepted")
   assert(option_error(["--baseline-sha", "a" * 40, "--mode", "smoke", "--tiers", "cold,hot,noop"]), "smoke cold tier accepted")
+  assert(option_error(["--baseline-sha", "a" * 40, "--mode", "smoke", "--tiers", "hot,noop"]), "smoke matrix without list/show accepted")
+  assert(option_error(["--baseline-sha", "a" * 40, "--mode", "full", "--tiers", "cold,hot,noop"]), "full matrix without list/show accepted")
+  assert(option_error(["--baseline-sha", "a" * 40, "--mode", "full", "--tiers", "cold,hot,noop,list,show,extra"]), "unknown tier accepted")
+  accepted_smoke = BenchM8::Options.parse(["--baseline-sha", "a" * 40, "--mode", "smoke", "--tiers", "hot,noop,list,show"])
+  assert(accepted_smoke.tiers == %w[hot noop list show], "smoke readonly shape rejected")
+  accepted_full = BenchM8::Options.parse(["--baseline-sha", "a" * 40, "--mode", "full"])
+  assert(accepted_full.tiers == %w[cold hot noop list show], "full readonly shape rejected")
   assert(option_error(["--baseline-sha", "a" * 40, "--mode", "full", "--runs", "2"]), "full n2 accepted")
   assert(option_error(["--baseline-sha", "a" * 40, "--mode", "full", "--warmup", "2"]), "full warmup2 accepted")
   assert(option_error(["--baseline-sha", "a" * 40, "--side", "celerite"]), "single-side final matrix accepted")
@@ -1189,6 +1213,10 @@ check("manual workflow is dispatch-only, pinned, fail-closed and secret-free") d
   assert(self_test_step && steps.index(gnu_time_step) < steps.index(self_test_step), "GNU time preflight is after self-test")
   assert(run_text.include?("--mode") && driver_source.include?("Validator.new") && driver_source.include?("validator.generate_summary if ok"), "validator gate missing")
   assert(run_text.include?("--jobs 4"), "parallel Bundler job setting differs from matrix contract")
+  assert(run_text.include?("tiers=cold,hot,noop,list,show") && run_text.include?("tiers=hot,noop,list,show"),
+    "workflow tiers do not cover the validated readonly matrix")
+  assert(run_text.include?("--list-timeout 120 --show-timeout 120") && run_text.include?("--show-gem rails"),
+    "workflow lost the readonly tier timeouts or show gem pin")
   matrix_step = steps.find { |step| step["name"] == "Run validated Rails matrix" }
   solver_step = steps.find { |step| step["name"] == "Prove real Rails solve_batch" }
   assert(matrix_step && solver_step && steps.index(matrix_step) < steps.index(solver_step),
@@ -1224,7 +1252,7 @@ check("validator emits a summary only for a complete current smoke run") do
     summary = validator.generate_summary
     assert(File.file?(File.join(directory, "summary.json")), "valid run did not produce summary")
     summary = JSON.parse(File.read(File.join(directory, "summary.json")))
-    assert(summary["units"].length == 8, "smoke summary unit count mismatch")
+    assert(summary["units"].length == 16, "smoke summary unit count mismatch")
     assert(summary["units"].values.all? { |unit| unit["n"] == 1 }, "smoke summary n mismatch")
     assert(File.file?(File.join(directory, "summary.tsv")), "valid run did not produce TSV")
     validate_options = BenchM8::Options.parse(["--validate-only", "--out", directory, "--scratch", File.join(directory, "scratch")])
@@ -1250,9 +1278,9 @@ check("validator ignores an independent solver evidence subtree") do
     isolated_validator = BenchM8::Validator.new(directory)
     assert(isolated_validator.validate, isolated_validator.errors.join("\n"))
     after = isolated_validator.generate_summary
-    assert(after["units"] == before["units"] && after["units"].length == 8,
+    assert(after["units"] == before["units"] && after["units"].length == 16,
       "solver subtree changed validated matrix units")
-    assert(after["validated_sample_count"] == 8 && isolated_validator.rows.length == 16,
+    assert(after["validated_sample_count"] == 16 && isolated_validator.rows.length == 32,
       "solver subtree changed validated matrix sample counts")
   end
 end
@@ -1309,7 +1337,7 @@ check("validator fails closed and removes stale summary on invalid evidence") do
         assert(!File.exist?(File.join(case_directory, "summary.tsv")), "invalid mutation #{index} retained TSV")
       end
     end
-    assert(rows.length == 16, "fixture row count mismatch")
+    assert(rows.length == 32, "fixture row count mismatch")
   end
 end
 

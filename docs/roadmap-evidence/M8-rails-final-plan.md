@@ -21,7 +21,7 @@
 `script/bench-m8` 已具备：
 
 - 两侧：`celerite` 与固定 Bundler `4.0.24` 的 `bundle`（`script/bench-m8:4-13`）。
-- 三档：cold 安装、hot `check`、noop `install`（`script/bench-m8:4-13`）。
+- 三档：cold 安装、hot `check`、noop `install`（`script/bench-m8:4-13`）。task-365 起最终矩阵另有只读 `list`/`show` 两档，见 §4。
 - Rails 默认版本 `8.0.2`，默认 `RUNS=3`、`WARMUP=1`、`JOBS=4`、`TIMEOUT_S=1200`（`script/bench-m8:61-75`）。
 - 每样本 stdout/stderr、退出码、wall、CPU、RSS、Windows IO、桥 `procs/rpc/req_bytes/resp_bytes`、lock SHA 和 gemspec manifest（`script/bench-m8:14-20,265-278,617-668`）。
 - 冷/热 scratch 隔离与已安装种子复用（`script/bench-m8:670-690,717-775`）。
@@ -57,14 +57,16 @@
 
 ## 4. 最终矩阵
 
-主矩阵为 **2 侧 × 3 档 × 2 Ruby 模式 = 12 个单元**。每个单元 `warmup=1`、`n=5`，warmup 单独保存但不进入统计。
+主矩阵为 **2 侧 × 5 档 × 2 Ruby 模式 = 20 个单元**。每个单元 `warmup=1`、`n=5`，warmup 单独保存但不进入统计。
 
-| side | Ruby 模式 | cold | hot | noop | 含义 |
-|---|---|---:|---:|---:|---|
-| celerite | off | ✓ | ✓ | ✓ | Crystal 核心；桥 Ruby 不启用 YJIT |
-| celerite | on | ✓ | ✓ | ✓ | Crystal 核心不变；仅验证 Ruby 桥/显式 Ruby 执行边界继承 YJIT |
-| bundle | off | ✓ | ✓ | ✓ | Bundler 4.0.24 基线，不启用 YJIT |
-| bundle | on | ✓ | ✓ | ✓ | Bundler 4.0.24 + YJIT，满足 L166 的 Bundler + YJIT 对照 |
+task-365 在 cold/hot/noop 之外纳入只读 `list`/`show` 两档（`docs/roadmap.md:166` 的 `check/list/show` 只读命令索引对照）；矩阵从 12 单元扩为 20 单元，旧 12 单元证据仍成立，但不再等同于当前矩阵形状。`list`/`show` 都复用 hot 档的 warm bundle 种子路径，不新增 tier 间依赖；`show` 固定检查参考 lock 内的 `rails`（manifest 记 `readonly_show_gem`，可由 `--show-gem` 覆盖）。
+
+| side | Ruby 模式 | cold | hot | noop | list | show | 含义 |
+|---|---|---:|---:|---:|---:|---:|---|
+| celerite | off | ✓ | ✓ | ✓ | ✓ | ✓ | Crystal 核心；桥 Ruby 不启用 YJIT |
+| celerite | on | ✓ | ✓ | ✓ | ✓ | ✓ | Crystal 核心不变；仅验证 Ruby 桥/显式 Ruby 执行边界继承 YJIT |
+| bundle | off | ✓ | ✓ | ✓ | ✓ | ✓ | Bundler 4.0.24 基线，不启用 YJIT |
+| bundle | on | ✓ | ✓ | ✓ | ✓ | ✓ | Bundler 4.0.24 + YJIT，满足 L166 的 Bundler + YJIT 对照 |
 
 解释约束：
 
@@ -72,7 +74,7 @@
 - `bundle-off` 对 `bundle-on` 是 Ruby/Bundler 的 YJIT 效应。
 - `celerite-off` 对 `celerite-on` 只是桥 Ruby 效应；**不得**把 `celerite-on` 对 `bundle-on` 解释为 Crystal 对 Ruby 的纯语言加速比。
 - celerite 的 `procs/rpc/req_bytes/resp_bytes` 必须是数值；bundle 侧明确记 `N/A`，不得伪造 0。
-- `cold-lock` 只能作为额外诊断矩阵，不能替代 cold，也不能混入 12 单元主汇总。
+- `cold-lock` 只能作为额外诊断矩阵，不能替代 cold，也不能混入 20 单元主汇总。
 
 ## 5. 输入、lock 与安装树 parity
 
@@ -87,9 +89,9 @@ gem "rails", "8.0.2"
 ```
 
 - 只用 Bundler `4.0.24` 和选定 Ruby `4.0.6` 生成 `Gemfile.lock`；保存 Gemfile、lock 原文和 SHA-256。
-- 所有 cold/hot/noop 单元复制同一 Gemfile 和同一 lock。cold 使用全新 `HOME`、`BUNDLE_PATH`、`BUNDLE_APP_CONFIG`、`TMP` 和用户 gem cache；不得复用其他样本的安装树。
+- 所有 cold/hot/noop/list/show 单元复制同一 Gemfile 和同一 lock。cold 使用全新 `HOME`、`BUNDLE_PATH`、`BUNDLE_APP_CONFIG`、`TMP` 和用户 gem cache；不得复用其他样本的安装树。
 - 每个样本运行后重新计算 lock SHA。任何 lock 变化都使该单元失败。
-- hot/noop 的种子安装也不得改 lock；种子只在该 side/mode/tier 内复用。
+- hot/noop/list/show 的种子安装也不得改 lock；种子只在该 side/mode/tier 内复用。
 
 ### 5.2 parity 门禁
 
@@ -107,6 +109,8 @@ gem "rails", "8.0.2"
 3. gemspec manifest 先按相同排序、相同路径规范化比较。
 4. 若 oracle 工具自身 spec（例如 Bundler）造成差异，必须输出精确 diff，并只允许一个**显式、双侧同规则**的排除项；原始与规范化结果都要保留。任何额外应用 gem 差异、版本差异或内容差异均失败。
 5. parity 失败时不得汇总时延，也不得把某一侧从最终表删除后宣布通过。
+
+task-365 边界：`list`/`show` 与 cold/hot/noop 受同一组 5 条规则约束，**没有**只读命令豁免；不因为 `list`/`show` 输出更短而放宽归一化、行序或 gemspec 比较。上述规则文本未改动，扩展只是把新档纳入既有门禁。
 
 ## 6. CI workflow 设计（待实施，不在 task-279 创建）
 
@@ -182,7 +186,7 @@ jobs:
 
 ### 7.3 超时与采样参数
 
-- cold：`timeout=1800 s`；hot/noop：`timeout=120 s`。这些是初值，若 smoke 显示系统性超时必须先调查，不得通过调大 timeout 掩盖挂起。
+- cold：`timeout=1800 s`；hot/noop/list/show：`timeout=120 s`。这些是初值，若 smoke 显示系统性超时必须先调查，不得通过调大 timeout 掩盖挂起。
 - `warmup=1`，`n=5`。每个样本独立计时；warmup 的 stdout/stderr 可保留，但不得进入 median/range。
 - `JOBS=4` 固定。记录 `nproc`、CPU model、runner OS、kernel、允许 CPU 列表；所有单元使用相同 allowed CPU set。
 - 同一 round 内交错 `celerite/bundle`，奇偶 round 反转顺序。不同 Ruby mode 也记录实际执行顺序。
@@ -235,7 +239,7 @@ checksums.sha256
 
 - `if: always()`；即使 YJIT 探针、build、collector self-test 或 validator 失败，也上传已产生的日志。
 - artifact 只属于当前 run attempt。禁止把旧 task-241/255 artifact 下载后并入当前 `samples.tsv`。
-- summary 生成器只接受带当前 run id + baseline SHA + 完整 12 单元计数的 validated artifact。
+- summary 生成器只接受带当前 run id + baseline SHA + 完整 20 单元计数的 validated artifact。
 - 最终报告引用 artifact 名、run id、baseline SHA 和 `checksums.sha256`；旧文档数字只能放在“历史背景”，不得进入最终对照表。
 
 ## 9. 最终验收门禁
@@ -245,7 +249,7 @@ checksums.sha256
 1. `git rev-parse HEAD == inputs.baseline_sha`，baseline 是获批的完整不可变提交。
 2. Ruby 精确为 `4.0.6`，Bundler 精确为 `4.0.24`，Crystal 版本已记录。
 3. YJIT-on 单元探针为 true；YJIT-off 单元实际 enabled 为 false。探针失败不得降级。
-4. 12 个主单元齐全；每单元 measured rows 恰好 `n=5`，warmup 不混入。
+4. 20 个主单元齐全；每单元 measured rows 恰好 `n=5`，warmup 不混入。
 5. 无 missing executable、DLL/loader failure、timeout、collector incomplete 或 unexpected exit。`collector_complete=true` 仅在 required metrics 完整且无 timeout/identity change/structural poison。exact cgroup v2 样本优先；/proc lower-bound 样本可接受，但必须显式记录 `collector_kind/coverage/exact=false/missed_descendants`，不得伪造 0，不得宣称 exact。
 6. wall/CPU/RSS/IO 完整；bundle 的 RPC 为 `N/A`，celerite 的 RPC 为数值。
 7. 每样本 lock SHA 相同；stdout/exit 一致；gemspec 原始与规范化 diff 已审查且通过。
@@ -263,14 +267,14 @@ checksums.sha256
 
 ### Slice B：无变化的 Linux 冒烟
 
-- 两侧 × hot/noop × YJIT off/on，`warmup=1`、`n=1`。
+- 两侧 × hot/noop/list/show × YJIT off/on，`warmup=1`、`n=1`。
 - 验证 cold 之外的 scratch、lock parity、RPC、POSIX 指标、timeout 和 artifact 上传。
 - 产出只能标 `smoke`，不得写成最终性能结论。
 
 ### Slice C：完整矩阵
 
 - Slice A/B 通过后，实施 cold-yjit、交错顺序和 Linux collector。
-- 跑 12 单元，`warmup=1`、`n=5`，执行 validator，生成最终 summary。
+- 跑 20 单元，`warmup=1`、`n=5`，执行 validator，生成最终 summary。
 - 只有 Slice C 的 validated artifact 可进入 L166/L168 结果报告。
 
 ## 11. 当前未验证项
@@ -279,6 +283,7 @@ checksums.sha256
 - Ubuntu runner 上 cgroup v2 私有子 cgroup 委托/权限是否可用。run 46743786172（HEAD 655c09e4，full，2026-12-01T21:47:36Z failure）证明 hosted runner `system.slice/hosted-compute-agent.service` 下 mkdir 私有子 cgroup EACCES；72 样本中 25 行 `collector_complete=false`，但全部是 required metrics 完整、`missing_metrics=["process_tree"]`、`missed_descendants` 2-13 的 disclosed lower bound。task-344 将门禁语义调整为“required metrics 完整 + 无 timeout/identity change/structural poison 即 complete，missed_descendants 披露 exactness/lower-bound”；需新 CI 重跑验证通过率。
 - 当前 `0215cd0` 在 Ubuntu 上构建、Rails 8.0.2 cold 安装及 native extension 行为。
 - cold-yjit 驱动扩展、交错采样和真实 POSIX timeout 尚未实现。
+- task-365 新增的 `list`/`show` 档未在 CI 运行过：Rails 规模 warm bundle 上两侧 `list` stdout 是否逐字一致、`show rails` 是否在两侧打印同一相对路径、以及两档种子安装带来的额外时长，均未验证；本机 Windows 无 Linux collector，不构成矩阵证据。
 - 两侧 gemspec 差异的精确内容与可接受规范化规则；旧 65/64 只说明必须调查，不证明应排除哪一项。
 - YJIT 环境是否按预期传入 celerite 的 Ruby 桥。
 - CI cold 网络时延、runner 噪声、affinity 与最终 wall/CPU/RSS/RPC/IO 数值。

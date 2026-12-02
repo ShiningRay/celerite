@@ -18,7 +18,8 @@ module BenchM8
   class Options
     attr_accessor :repo_root, :celerite, :ruby, :bundle_exe, :scratch, :out, :gemfile, :reference_lock
     attr_accessor :baseline_sha, :run_id, :run_attempt, :workflow_ref, :mode, :runs, :warmup, :jobs
-    attr_accessor :cold_timeout, :hot_timeout, :noop_timeout, :poll_ms, :oracle_spec
+    attr_accessor :cold_timeout, :hot_timeout, :noop_timeout, :list_timeout, :show_timeout
+    attr_accessor :poll_ms, :oracle_spec, :show_gem
     attr_accessor :sides, :ruby_modes, :tiers, :self_test, :probe_only, :solver_probe_only, :validate_only, :help
     attr_reader :requested
 
@@ -39,8 +40,11 @@ module BenchM8
       @cold_timeout = 1800
       @hot_timeout = 120
       @noop_timeout = 120
+      @list_timeout = 120
+      @show_timeout = 120
       @poll_ms = 20
       @oracle_spec = "bundler-4.0.24.gemspec"
+      @show_gem = "rails"
       @sides = %w[celerite bundle]
       @ruby_modes = []
       @tiers = []
@@ -57,6 +61,8 @@ module BenchM8
       when "cold" then cold_timeout
       when "hot" then hot_timeout
       when "noop" then noop_timeout
+      when "list" then list_timeout
+      when "show" then show_timeout
       else raise Error, "unknown tier: #{tier}"
       end
     end
@@ -111,11 +117,15 @@ module BenchM8
         when "--timeout"
           timeout = positive_integer("--timeout_s", value)
           options.cold_timeout = options.hot_timeout = options.noop_timeout = timeout
+          options.list_timeout = options.show_timeout = timeout
         when "--cold-timeout" then options.cold_timeout = positive_integer(name, value)
         when "--hot-timeout" then options.hot_timeout = positive_integer(name, value)
         when "--noop-timeout" then options.noop_timeout = positive_integer(name, value)
+        when "--list-timeout" then options.list_timeout = positive_integer(name, value)
+        when "--show-timeout" then options.show_timeout = positive_integer(name, value)
         when "--poll-ms" then options.poll_ms = positive_integer(name, value)
         when "--oracle-spec" then options.oracle_spec = value
+        when "--show-gem" then options.show_gem = value
         when "--side"
           values = value.split(",").map(&:strip)
           unknown = values - %w[celerite bundle]
@@ -123,7 +133,7 @@ module BenchM8
           options.sides = values.uniq
         when "--tiers"
           values = value.split(",").map(&:strip)
-          unknown = values - %w[cold hot noop]
+          unknown = values - %w[cold hot noop list show]
           raise Error, "unknown tier: #{unknown.first}" unless unknown.empty?
           options.tiers = values.uniq
         when "--ruby-mode"
@@ -137,18 +147,18 @@ module BenchM8
       end
 
       raise Error, "--mode must be smoke or full" unless %w[smoke full].include?(options.mode)
-      options.tiers = options.mode == "smoke" ? %w[hot noop] : %w[cold hot noop] if options.tiers.empty?
+      options.tiers = options.mode == "smoke" ? %w[hot noop list show] : %w[cold hot noop list show] if options.tiers.empty?
       options.ruby_modes = %w[off on] if options.ruby_modes.empty?
       options.runs ||= options.mode == "smoke" ? 1 : 5
       unless options.solver_probe_only
         if options.mode == "smoke"
           raise Error, "smoke mode requires --runs 1" unless options.runs == 1
-          raise Error, "smoke mode requires --tiers hot,noop" unless options.tiers == %w[hot noop]
+          raise Error, "smoke mode requires --tiers hot,noop,list,show" unless options.tiers == %w[hot noop list show]
         end
         if options.mode == "full"
           raise Error, "full mode requires --runs 5" unless options.runs == 5
           raise Error, "full mode requires --warmup 1" unless options.warmup == 1
-          raise Error, "full mode requires --tiers cold,hot,noop" unless options.tiers == %w[cold hot noop]
+          raise Error, "full mode requires --tiers cold,hot,noop,list,show" unless options.tiers == %w[cold hot noop list show]
         end
         raise Error, "final matrix requires --side celerite,bundle" unless options.sides == %w[celerite bundle]
         raise Error, "final matrix requires --ruby-mode off --ruby-mode on" unless options.ruby_modes == %w[off on]
@@ -179,8 +189,8 @@ module BenchM8
         Usage: script/bench-m8 [options]
 
         M8 Rails 8.0.2 final benchmark driver (Linux collector).
-        Full matrix: 2 sides x cold/hot/noop x YJIT off/on, warmup=1, n=5.
-        Smoke matrix: 2 sides x hot/noop x YJIT off/on, warmup=1, n=1.
+        Full matrix: 2 sides x cold/hot/noop/list/show x YJIT off/on, warmup=1, n=5.
+        Smoke matrix: 2 sides x hot/noop/list/show x YJIT off/on, warmup=1, n=1.
 
         Required for a measured run:
           --baseline-sha SHA          Exact immutable HEAD (40 hex characters)
@@ -197,7 +207,7 @@ module BenchM8
         Matrix:
           --mode smoke|full           Default: full
           --side celerite,bundle      Default: both
-          --tiers cold,hot,noop       Default: mode-specific
+          --tiers cold,hot,noop,list,show Default: mode-specific
           --ruby-mode off|on          Repeat for both; default: off then on
           --runs N                    Default: 5 full / 1 smoke
           --warmup N                  Default: 1
@@ -205,7 +215,11 @@ module BenchM8
           --cold-timeout SEC          Default: 1800
           --hot-timeout SEC           Default: 120
           --noop-timeout SEC          Default: 120
+          --list-timeout SEC          Default: 120
+          --show-timeout SEC          Default: 120
           --timeout SEC               Legacy override for all tiers
+          --show-gem NAME             Installed gem inspected by the show tier
+                                       Default: rails
           --poll-ms MS                Linux collector interval; default: 20
           --oracle-spec NAME          One explicit normalization exclusion
                                        Default: bundler-4.0.24.gemspec
@@ -716,8 +730,10 @@ module BenchM8
         "warmup" => @options.warmup,
         "jobs" => @options.jobs,
         "timeouts_s" => {
-          "cold" => @options.cold_timeout, "hot" => @options.hot_timeout, "noop" => @options.noop_timeout
+          "cold" => @options.cold_timeout, "hot" => @options.hot_timeout, "noop" => @options.noop_timeout,
+          "list" => @options.list_timeout, "show" => @options.show_timeout
         },
+        "readonly_show_gem" => @options.show_gem,
         "poll_ms" => @options.poll_ms,
         "collector" => {
           "type" => "linux-proc-tree+gnu-time",
@@ -946,6 +962,8 @@ module BenchM8
       when "cold", "noop", "install" then ["install"]
       when "hot" then ["check"]
       when "lock" then ["lock"]
+      when "list" then ["list"]
+      when "show" then ["show", @options.show_gem]
       else raise Error, "unknown tier: #{tier}"
       end
       if side == "bundle"

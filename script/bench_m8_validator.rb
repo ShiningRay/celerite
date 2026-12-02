@@ -128,12 +128,12 @@ module BenchM8
       end
       if @manifest["matrix_mode"] == "full"
         @errors << "full matrix requires both Ruby modes" unless @manifest["ruby_modes"] == %w[off on]
-        @errors << "full matrix requires cold/hot/noop" unless @manifest["tiers"] == %w[cold hot noop]
+        @errors << "full matrix requires cold/hot/noop/list/show" unless @manifest["tiers"] == %w[cold hot noop list show]
         @errors << "full matrix requires runs=5" unless @manifest["runs"] == 5
         @errors << "full matrix requires warmup=1" unless @manifest["warmup"] == 1
         @errors << "full matrix requires jobs=4" unless @manifest["jobs"] == 4
       elsif @manifest["matrix_mode"] == "smoke"
-        @errors << "smoke matrix requires hot/noop only" unless @manifest["tiers"] == %w[hot noop]
+        @errors << "smoke matrix requires hot/noop/list/show only" unless @manifest["tiers"] == %w[hot noop list show]
         @errors << "smoke matrix requires both Ruby modes" unless @manifest["ruby_modes"] == %w[off on]
         @errors << "smoke matrix requires runs=1" unless @manifest["runs"] == 1
         @errors << "smoke matrix requires warmup=1" unless @manifest["warmup"] == 1

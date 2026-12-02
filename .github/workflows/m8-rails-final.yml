@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       mode:
-        description: Smoke (hot/noop, n=1) or full (cold/hot/noop, n=5)
+        description: Smoke (hot/noop/list/show, n=1) or full (cold/hot/noop/list/show, n=5)
         required: true
         default: full
         type: choice
@@ -131,10 +131,10 @@ jobs:
           set -euo pipefail
           if [[ "$MATRIX_MODE" == "smoke" ]]; then
             runs=1
-            tiers=hot,noop
+            tiers=hot,noop,list,show
           else
             runs=5
-            tiers=cold,hot,noop
+            tiers=cold,hot,noop,list,show
           fi
           set +e
           ruby script/bench_m8.rb \
@@ -146,7 +146,8 @@ jobs:
             --celerite "$GITHUB_WORKSPACE/bin/celerite" \
             --ruby "$(command -v ruby)" --bundle-exe "$(command -v bundle)" \
             --scratch "$SCRATCH_DIR" --out "$ARTIFACT_DIR" \
-            --cold-timeout 1800 --hot-timeout 120 --noop-timeout 120 --poll-ms 20 \
+            --cold-timeout 1800 --hot-timeout 120 --noop-timeout 120 \
+            --list-timeout 120 --show-timeout 120 --show-gem rails --poll-ms 20 \
             > "$ARTIFACT_DIR/logs/driver.log" 2>&1
           status=$?
           set -e
