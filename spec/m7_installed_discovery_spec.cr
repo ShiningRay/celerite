@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "json"
 
 # M7(2): installed-gem discovery must not report locked gems as missing when
 # their extracted contents exist (RubyGems layouts may omit the installed
@@ -506,6 +507,158 @@ describe "M7 platform-specific installed gem discovery" do
       err.should eq("")
       out.should contain("  * nokogiri (1.18.10)")
       out.should contain("nokogiri-1.18.10-x64-mingw-ucrt")
+    end
+  end
+end
+
+private def m7_multiplatform_lock(local_platform : String, foreign_platforms : Array(String)) : String
+  specs = ([local_platform] + foreign_platforms).sort.map do |platform|
+    "    nokogiri (1.18.10-#{platform})"
+  end.join("\n")
+  platforms = ([local_platform] + foreign_platforms).sort.map { |p| "  #{p}" }.join("\n")
+  <<-LOCK
+GEM
+  remote: https://rubygems.org/
+  specs:
+#{specs}
+
+PLATFORMS
+#{platforms}
+
+DEPENDENCIES
+  nokogiri
+
+BUNDLED WITH
+   4.0.24
+LOCK
+end
+
+private def m7_multiplatform_gemfile : String
+  "source \"https://rubygems.org\"\n\ngem \"nokogiri\"\n"
+end
+
+private def m7_foreign_platforms(local_platform : String) : Array(String)
+  candidates = ["x86_64-linux-gnu", "aarch64-linux-gnu", "arm64-darwin-23", "x64-mingw-ucrt"]
+  candidates.reject { |p| p == local_platform }.first(2)
+end
+
+describe "M7 multi-platform lock convergence (task-368)" do
+  it "list and show converge to the current platform variant" do
+    local_platform = Celerite::Gem::Platform.local.to_s
+    foreign = m7_foreign_platforms(local_platform)
+    lockfile = m7_multiplatform_lock(local_platform, foreign)
+    local_full_name = "nokogiri-1.18.10-#{local_platform}"
+
+    with_project(project_files_for(lockfile, m7_multiplatform_gemfile, {
+      "vendor/bundle/ruby/3.4.0/gems/#{local_full_name}/lib/nokogiri.rb"   => "",
+      "vendor/bundle/ruby/3.4.0/specifications/#{local_full_name}.gemspec" => "Gem::Specification.new\n",
+    })) do
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.list(o, e, [] of String) }
+      code.should eq(0)
+      err.should eq("")
+      stdout_text.should contain("  * nokogiri (1.18.10)")
+      foreign.each { |p| stdout_text.should_not contain(p) }
+      stdout_text.lines.count { |line| line.includes?("nokogiri") }.should eq(1)
+
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.show_info("show", o, e, ["nokogiri"]) }
+      code.should eq(0)
+      err.should eq("")
+      stdout_text.should contain(local_full_name)
+    end
+  end
+
+  it "list and show report the missing current platform variant" do
+    local_platform = Celerite::Gem::Platform.local.to_s
+    foreign = m7_foreign_platforms(local_platform)
+    lockfile = m7_multiplatform_lock(local_platform, foreign)
+    local_full_name = "nokogiri-1.18.10-#{local_platform}"
+
+    with_project(project_files_for(lockfile, m7_multiplatform_gemfile, {
+      "vendor/bundle/ruby/3.4.0/gems/nokogiri-1.18.10-#{foreign.first}/lib/nokogiri.rb"   => "",
+      "vendor/bundle/ruby/3.4.0/specifications/nokogiri-1.18.10-#{foreign.first}.gemspec" => "Gem::Specification.new\n",
+    })) do
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.list(o, e, [] of String) }
+      code.should eq(1)
+      stdout_text.should eq("")
+      err.should contain("Could not find #{local_full_name} in locally installed gems")
+      err.should_not contain(foreign.first)
+
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.show_info("show", o, e, ["nokogiri"]) }
+      code.should eq(7)
+      stdout_text.should eq("")
+      err.should contain("Could not find #{local_full_name} in locally installed gems")
+    end
+  end
+
+  it "list and show report foreign-only lock variants instead of silently passing" do
+    local_platform = Celerite::Gem::Platform.local.to_s
+    foreign = m7_foreign_platforms(local_platform)
+    lockfile = m7_multiplatform_lock(local_platform, foreign)
+    # Keep only foreign variants in the lock (no local, no ruby row).
+    foreign_only_lock = lockfile.lines.reject { |line|
+      line.includes?("nokogiri (1.18.10-#{local_platform})") || line.strip == local_platform
+    }.join("\n") + "\n"
+
+    with_project(project_files_for(foreign_only_lock, m7_multiplatform_gemfile)) do
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.list(o, e, [] of String) }
+      code.should eq(1)
+      stdout_text.should eq("")
+      err.should contain("Could not find")
+      err.should contain("nokogiri-1.18.10-#{foreign.first}")
+      err.should contain("nokogiri-1.18.10-#{foreign.last}")
+
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.show_info("show", o, e, ["nokogiri"]) }
+      code.should eq(7)
+      stdout_text.should eq("")
+      err.should contain("Could not find")
+      err.should contain("nokogiri-1.18.10-#{foreign.first}")
+    end
+  end
+
+  it "list --format=json omits foreign platform variants" do
+    local_platform = Celerite::Gem::Platform.local.to_s
+    foreign = m7_foreign_platforms(local_platform)
+    lockfile = m7_multiplatform_lock(local_platform, foreign)
+    local_full_name = "nokogiri-1.18.10-#{local_platform}"
+
+    with_project(project_files_for(lockfile, m7_multiplatform_gemfile, {
+      "vendor/bundle/ruby/3.4.0/gems/#{local_full_name}/lib/nokogiri.rb"   => "",
+      "vendor/bundle/ruby/3.4.0/specifications/#{local_full_name}.gemspec" => "Gem::Specification.new\n",
+    })) do
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.list(o, e, ["--format=json"]) }
+      code.should eq(0)
+      err.should eq("")
+      json = JSON.parse(stdout_text)
+      gems = json["gems"].as_a
+      gems.size.should eq(1)
+      gems.first["name"].as_s.should eq("nokogiri")
+      gems.first["version"].as_s.should eq("1.18.10")
+      stdout_text.should_not contain(foreign.first)
+      stdout_text.should_not contain(foreign.last)
+    end
+  end
+
+  it "prefers the current platform variant over the ruby fallback row" do
+    local_platform = Celerite::Gem::Platform.local.to_s
+    foreign = m7_foreign_platforms(local_platform)
+    lockfile = m7_multiplatform_lock(local_platform, foreign)
+    ruby_row_lock = lockfile.sub("    nokogiri (1.18.10-#{local_platform})",
+      "    nokogiri (1.18.10)\n    nokogiri (1.18.10-#{local_platform})")
+    local_full_name = "nokogiri-1.18.10-#{local_platform}"
+
+    with_project(project_files_for(ruby_row_lock, m7_multiplatform_gemfile, {
+      "vendor/bundle/ruby/3.4.0/gems/#{local_full_name}/lib/nokogiri.rb"   => "",
+      "vendor/bundle/ruby/3.4.0/specifications/#{local_full_name}.gemspec" => "Gem::Specification.new\n",
+    })) do
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.list(o, e, [] of String) }
+      code.should eq(0)
+      err.should eq("")
+      stdout_text.lines.count { |line| line.includes?("nokogiri") }.should eq(1)
+
+      code, stdout_text, err = capture_command { |o, e| Celerite::Commands.show_info("show", o, e, ["nokogiri"]) }
+      code.should eq(0)
+      err.should eq("")
+      stdout_text.should contain(local_full_name)
     end
   end
 end

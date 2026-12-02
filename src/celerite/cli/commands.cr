@@ -1859,7 +1859,7 @@ module Celerite
 
       requested_groups = groups_requested ? requested_groups_for(config, all_groups, only_groups, without_groups) : all_groups
 
-      locked_specs = lockfile.specs.sort_by(&.full_name)
+      locked_specs = best_match_locked_specs(lockfile.specs.sort_by(&.full_name), Gem::Platform.local)
 
       # Reference parity: Gemfile ruby declaration differs from lock RUBY
       # VERSION (e.g. explicit patchlevel dropped by lock serialization) or is
@@ -2152,6 +2152,7 @@ module Celerite
       rescue
         sorted_specs
       end
+      locked_specs = best_match_locked_specs(locked_specs, Gem::Platform.local)
       paths = rest.includes?("--paths")
       # Reference `Bundler.load` materializes every locked gem (honoring the
       # group filter) before `select_spec` runs, so a missing installed gem is
