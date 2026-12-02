@@ -425,3 +425,9 @@ ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3 --work .tmp-m8-r
 - fast-path `lock` 的 miss 门控为推断；`install` 的 `checksums` 门控有 debug 实证。
 - 本机 `bundle _4.0.24_ install` 曾写入系统 gem 目录（`C:\Ruby40-x64\lib\ruby\gems\4.0.0`，新增 2 个 gem），超出 `.tmp-task363`。
 - `docs/roadmap.md:166` 未勾选；子句 (b) 的 Rails 规模实测仍缺 CI 证据。
+
+## task-374 事实补记：5-tier full matrix 46933131088（2026-12-02）
+
+- 仅追加事实，**不改变本审计既有结论**，不改变 `docs/roadmap.md:166` 未勾状态。
+- run `46933131088`（baseline `26ea25e4c0192e4977efe92862e80862cfa223d7`，`m8-rails-final.yml` full）completed/success：validator `ok=true, sample_count=120, errors=[]`；summary matrix_mode=full、validated_sample_count=100、20 units（cold/hot/noop/list/show × off/on，measured n=5）；120/120 exit 0；collector_complete 120/120、collector_exact 92/120、missed_descendants max 18（lower-bound 披露）。
+- 与本审计前文已记录的 noop/hot RPC 实测一致：celerite noop/install 中位仍 `rpc_procs=1, rpc_count=71`，hot `1/2`，list `1/1`，show `1/2`。故 `docs/roadmap.md:168` 的“无变化 lock/install 的 Ruby 启动次数为零”**仍未被证明**；L166 子句 (b) / L168 验收口径待首辅裁定。
