@@ -277,11 +277,10 @@ git diff --check
 - checksums 独立复算 8/8 一致；raw stdout/stderr/metrics 72/72 存在（无上一轮 r0 warmup 缺口）。
 - 据此 `docs/compat-claims/M8-batch-bridge.md` 的 `C-M8-1-034` 由未验证收口为**已实现**——这只覆盖 benchmark 证据门，不等于 L166 全部判据。
 
-### blocker #2（Focused matrix supplement）：仍未满足
+### blocker #2（Focused matrix supplement）：部分补齐（task-357），仍未满足
 
-- 仍缺 `check`/`show`/`info` 的**整命令**精确 `procs/rpc` 矩阵（至少覆盖 locked installed、missing/default gem、bundler、无锁、组过滤、system roots fallback）；现有证据多为源码推导或 helper 级计数（如 `spec/m8_installed_index_spec.cr:379-455` 的 helper 零 spawn，不等于整条命令）。
-- 仍缺 `GEM_PATH`、`HOME`、`USERPROFILE` 三个 ENV 键各自的缓存失效断言；现有 spec 只逐项实测 roots（`spec/m8_installed_index_spec.cr:329-349`）与 `GEM_HOME`。
-- 仍缺 Rails 规模下 check/list/show 的 cold/hot/noop 复核（本轮 full matrix 只覆盖 `lock` 路径的 bundle vs celerite 对照，不覆盖只读命令族的 spawn/RPC 计数）。
+- **已补（task-357, 2026-12-02, HEAD 643a519 基线 / 证据切片）**：新增 `spec/m8_whole_command_matrix_spec.cr`，通过真实 `bin/celerite.exe` + `CELERITE_BRIDGE_STATS=1` 在 bridge/plain 双环境下给出 check/show/info/list 的整命令精确 `procs/rpc` 矩阵（覆盖 locked installed、missing、default gem、bundler-only-lock、无 lockfile、list 无组/组过滤/未知组/system-gem-home、show/info locked installed+missing+bundler+no-lockfile+group filter+system fallback），并用“每行必须存在 stats 行 + 同环境正控制”区分“未发生 bridge 调用”与“通道缺失”。同时扩展 `spec/m8_installed_index_spec.cr` 的 `mi_environment_cache_probe`，为 `GEM_PATH`/`HOME`/`USERPROFILE` 各补“无关键变→不重建 + 键变→重建”的可观察断言。证据见 `docs/compat-evidence/2026-12-02.md` 的 task-357 节。
+- **仍缺**：Rails 规模下 check/list/show 的 cold/hot/noop 复核（本切片未跑 Rails bench matrix）。另：实测显示除 plain+complete-bundle-path list 外，check/show/info 全部 `procs>=1`（check locked-installed 1/2，非 0/0），属于产品 gap；本切片只记录不改产品语义。
 
 ### 状态汇总
 

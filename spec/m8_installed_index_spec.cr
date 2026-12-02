@@ -116,6 +116,11 @@ private def mi_with_gem_home(root : String, &) : Nil
   end
 end
 
+# task-357: each of GEM_PATH/HOME/USERPROFILE must individually invalidate the
+# production InstalledIndex cache. The observable consequence is the indexed
+# spec count: a newly-written gemspec on disk only becomes visible after a
+# rebuild. We also pin the negative case (no key change -> no rebuild) so the
+# test proves the key, not an always-rebuilding cache.
 private def mi_environment_cache_probe(key : String) : Nil
   root = File.tempname("celerite-m8-cache-#{key.downcase}", "gemhome")
   Dir.mkdir_p(File.join(root, "specifications"))
@@ -123,10 +128,19 @@ private def mi_environment_cache_probe(key : String) : Nil
   begin
     File.write(File.join(root, "specifications", "cacheprobe-1.0.0.gemspec"), "Gem::Specification.new\n")
     mi_with_gem_home(root) do
-      Celerite::Commands.installed_index([root]).size.should eq(1)
+      Celerite::Commands.installed_index([root]).size.should eq(1), "#{key} seed"
+
+      # Mutate the on-disk state without changing the cache-signature key.
+      # The cached index must keep serving the old count.
       File.write(File.join(root, "specifications", "cacheprobe-2.0.0.gemspec"), "Gem::Specification.new\n")
+      Celerite::Commands.installed_index([root]).size.should eq(1),
+        "#{key} negative control: unchanged cache signature must not rebuild"
+
+      # Now change exactly this environment key. The production cache signature
+      # includes it, so the next lookup must rebuild and observe the new spec.
       ENV[key] = File.join(root, "changed-#{key.downcase}")
-      Celerite::Commands.installed_index([root]).size.should eq(2), key
+      Celerite::Commands.installed_index([root]).size.should eq(2),
+        "#{key} positive control: changed cache signature must rebuild"
     end
   ensure
     if previous
