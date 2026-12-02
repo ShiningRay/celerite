@@ -417,3 +417,11 @@ Release	active	410293922
   - 已过期、本次修正：`spec/m8_plan_cache_spec.cr` / `spec/process_lock_spec.cr` 已进活跃 CI（`.github/workflows/fast-path-gates.yml:64-65`；run 46936378083 红 → 46940748228 四腿绿 → 46963460130 四腿绿），见 §3 修订句与 `docs/compat-evidence/2026-12-03.md`。
   - 未闭合：HEAD 绑定全量绿仍缺——首次全量因临时目录权限被拒作废，换指定 TMP 的冒烟仍复现，无 HEAD 绑定绿灯可替代 2026-12-02 的旧记录。
 - 结论：**L165 仍不可勾**。本轮未产生 HEAD 绑定全量绿，环境类失败也不能当产品回归证据。下一步：先定位「子进程在 spec 新建临时项目目录内建目录被拒」的权限根因（sandbox/ACL/完整性级别），在可复现且可写的临时根上完成一次全量，再逐条定失败归属。
+
+#### task-381 重跑结果（2026-12-03，gongbu-shangshu-20）
+
+- 基线：`HEAD=c020d994be418a615e966b56f9dd85fff8a3bc8e`（`c020d99`）；`shards build` EXIT 0；`bin/celerite.exe` 15,773,544 bytes；Crystal 1.22.1 / LLVM 23.1.3 / target `x86_64-w64-windows-gnu`。
+- 尝试 1（TMP 在工作区内、`HOME`/`USERPROFILE` 未隔离，作废）：`Finished in 20:56 minutes` / `1533 examples, 99 failures, 54 errors, 2 pending` / EXIT 1；失败集中于真实 `C:\Users\ShiningRay\.bundle\cache\compact_index\...` 写拒绝（41 个失败块含 `拒绝访问`，40 块 `got: 23`）。对照 [docs/roadmap-evidence/M7-suite.md:75](<docs/roadmap-evidence/M7-suite.md#L75>) 固化的前提，本轮缺 `HOME` 隔离，属环境作废。
+- 尝试 2（`TMPDIR`/`TMP`/`TEMP`/`HOME`/`USERPROFILE`/`CRYSTAL_CACHE_DIR`/`BUNDLE_USER_HOME` 全指向工作区内 `.tmp-t381b`，`--no-color`）：`Finished in 21:07 minutes` / `1533 examples, 11 failures, 7 errors, 2 pending` / EXIT 1；日志 `拒绝访问` 0 处、`AccessDenied` 0 处，尝试 1 的写拒绝类失败全部消失。
+- 尝试 2 的 18 条失败（初判，均非产品断言证据）：git/MSYS 环境组 11 条——`git_source_spec` 6（errors）、`m7_plugin_git_install_spec` 4、`m7_git_source_glob_spec` 1，原文为 `sh.exe: *** fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-...): 0xC0000022`（9 处）与 `Could not read from remote repository`（8 处），clone 目标在工作区内仍复现；隔离配置组 7 条——`config_spec.cr:113` 得 `["user_home"]`、`m7_cli_help_spec.cr:274`、`m7_doctor_diagnose_spec.cr:67`/`:83`、`m7_doctor_ssl_spec.cr:75`、`m7_issue_report_spec.cr:51`、`m7_command_switch_surface_spec.cr:150`（`Celerite::InvalidOptionError`，`src/celerite/cli/commands_surface.cr:1443`），证据指向 `BUNDLE_USER_HOME` 被读成全局配置键 `user_home`（`src/celerite/config.cr:320`）。
+- 结论（task-381 后）：**L165 仍不可勾**。本轮取得 HEAD 绑定、进程完整跑完的全量计数，但未取到全量绿（最佳 `1533 examples, 11 failures, 7 errors, 2 pending`）；18 条失败初判为环境/隔离配置类，不能当产品回归证据，也未证明产品绿。失败清单、原文与两次尝试对照见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-381 节。
