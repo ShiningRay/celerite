@@ -221,7 +221,7 @@ check       bridge: procs=1 rpc=2 req_bytes=182 resp_bytes=1698   (exit 1，rake
 | 场景 | 边界 | 降级路径 |
 | --- | --- | --- |
 | 动态 DSL | Gemfile 是任意 Ruby：`eval_gemfile`、`source ... do`、`if ENV[...]`、`install_if`、gemspec 里的条件依赖。结果只能由真实执行得到 | 不做静态解析、不做跨命令缓存（缓存留给 M8-2 的求值指纹）；batch 与旧 op 在同一进程里执行同一份代码，结果必须逐字段相等 |
-| 插件 | `op_plugin_gemfile_eval` 需要插件已装；未装时该段失败 | `plugins: null` + `features` 缺 `plugins`，调用方走旧 op（`plugin_gemfile.cr:27`），退出码不变 |
+| 插件 | `op_plugin_gemfile_eval` 只解析 Gemfile 中的 `plugin` 声明，不需要插件已安装：`plugin` 在参考 `Bundler::Dsl` 里是 no-op（`bundler/dsl.rb:240-242`），task-378 实测未安装的插件声明在独立 op 与 batch `plugins` 中都返回 `["celerite-batch-plugin"]`（来源：task-378，`docs/compat-evidence/2026-12-02.md` 的 task-378 节）；需要插件已安装的是激活/加载插件代码（`Bundler::Plugin` 的 install/hook 路径）。插件遍拒绝 Gemfile（如同名声明版本冲突）时该段为 `null`、请求仍成功 | `plugins: null` + `features` 缺 `plugins`，调用方走旧 op（`plugin_gemfile.cr:27`），退出码不变 |
 | path / git 源 | gemspec 要扫盘（`op_load_gemspec_dir` 每次枚举 glob，`resolution.cr:617` 无 memo） | `gemspecs` 只承担 Gemfile 里被**引用**的 gemspec 路径（旧 `gemspec_paths` 语义）；path/git 源的 spec 扫描**留在独立 op**，不进 batch——否则 batch 的耗时与 Ruby 侧 I/O 不可控 |
 | 需要 gemspec 扫描的项目 | 有 `gemspec` 声明的项目，`gemspec_paths` 要读 `Dir` 并 `load` | 同上：include 才做；不做时 `features` 缺 `gemspecs`，消费方退回 `op_gemspec_paths` |
 | 「一次提交完整候选集」 | 需要 Ruby 侧有求解器接收候选集并返回解 | **不实现**：Celerite 的 PubGrub 在 Crystal（`src/celerite/resolver/`），Ruby 侧只有元数据读取与安装能力；`all_specs` 已按名记忆化（§3），不存在逐版本跨桥。若未来把求解下放到参考 Bundler，才需要 `solve_batch`，届时载荷为 `{candidates:[{name, versions:[...]}], constraints:[...]}`，与本协议解耦 |
