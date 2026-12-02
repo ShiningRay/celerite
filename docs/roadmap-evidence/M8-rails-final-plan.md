@@ -103,7 +103,7 @@ gem "rails", "8.0.2"
 两侧比较规则：
 
 1. lock SHA 必须完全相同。
-2. stdout 先规范化 scratch 绝对路径，并将 Bundler source-index 进度 `Fetching gem metadata from <URI>...` 的可变点数折叠为单个 `.` 后再比较；退出码必须同为预期值。该规范化只覆盖进度渲染，不改变 gem 名称/版本/安装结果行的语义比较；若出现其他 stdout 差异，必须记录 diff 并归因，不得静默扩宽规则。
+2. stdout 先规范化 scratch 绝对路径，将 Bundler source-index 进度 `Fetching gem metadata from <URI>...` 的可变点数折叠为单个 `.`，再做**行序无关比较**（将规范化后的 stdout 按行稳定排序后比较）。该规范化只覆盖已被证据归因的进度渲染与行序非确定性，不改变 gem 名称/版本/安装结果行/行内容语义；任何行内容差异、行数差异、多行或少行仍会导致比较失败。stderr、lock、gemspec manifest、exit status 不参与排序，保持严格比较。若出现超出该边界的 stdout 差异，必须记录 diff 并归因，不得静默扩宽规则。
 3. gemspec manifest 先按相同排序、相同路径规范化比较。
 4. 若 oracle 工具自身 spec（例如 Bundler）造成差异，必须输出精确 diff，并只允许一个**显式、双侧同规则**的排除项；原始与规范化结果都要保留。任何额外应用 gem 差异、版本差异或内容差异均失败。
 5. parity 失败时不得汇总时延，也不得把某一侧从最终表删除后宣布通过。

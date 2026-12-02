@@ -61,6 +61,22 @@ def manifest_digest(rows)
   sha256(text)
 end
 
+def normalized_stdout_digest(text, work: nil)
+  driver = nil
+  if work
+    options = BenchM8::Options.parse([
+      "--celerite", "/tmp/celerite", "--ruby", "/tmp/ruby", "--bundle-exe", "/tmp/bundle",
+      "--scratch", work, "--out", work
+    ])
+    driver = BenchM8::Driver.new(options)
+    return Digest::SHA256.hexdigest(driver.send(:normalize_output, text, work))
+  end
+
+  normalized = BenchM8::Driver.allocate
+  collapsed = normalized.send(:normalize_bundler_progress, text)
+  Digest::SHA256.hexdigest(normalized.send(:sort_stdout_lines, collapsed))
+end
+
 FakeProbeStatus = Struct.new(:exitstatus) do
   def success?
     exitstatus.zero?
@@ -190,7 +206,7 @@ def smoke_fixture(directory)
             "normalized_gemspec_manifest_sha256" => manifest_digest(normalized_specs),
             "stdout_sha256" => sha256(stdout), "stderr_sha256" => sha256(stderr),
             "stdout_bytes" => stdout.bytesize, "stderr_bytes" => 0,
-            "normalized_stdout_sha256" => sha256(stdout.gsub(/^(Fetching gem metadata from \S+?)\.+$/, "\\1.")),
+            "normalized_stdout_sha256" => normalized_stdout_digest(stdout),
             "rpc_procs" => rpc[0], "rpc_count" => rpc[1],
             "rpc_req_bytes" => rpc[2], "rpc_resp_bytes" => rpc[3],
             "raw_dir" => raw
@@ -1295,6 +1311,50 @@ check("validator fails closed and removes stale summary on invalid evidence") do
     end
     assert(rows.length == 16, "fixture row count mismatch")
   end
+end
+
+check("stdout normalization folds progress dots, is order-insensitive for identical line multisets, and remains strict on content") do
+  driver = BenchM8::Driver.allocate
+  with_progress = "Fetching gem metadata from https://rubygems.org/...\nInstalling rake 13.3.0\n"
+  folded = "Fetching gem metadata from https://rubygems.org/.\nInstalling rake 13.3.0\n"
+  assert(driver.send(:normalize_bundler_progress, with_progress) == folded,
+    "progress-dot folding regressed")
+
+  a = <<~OUT
+    Fetching gem metadata from https://rubygems.org/...
+    Fetching rake 13.3.0
+    Installing rake 13.3.0
+    Bundle complete! 1 Gemfile dependency, 2 gems now installed.
+    Bundled gems are installed into `<SCRATCH>`
+  OUT
+  b = <<~OUT
+    Fetching gem metadata from https://rubygems.org/.
+    Installing rake 13.3.0
+    Fetching rake 13.3.0
+    Bundle complete! 1 Gemfile dependency, 2 gems now installed.
+    Bundled gems are installed into `<SCRATCH>`
+  OUT
+  assert(normalized_stdout_digest(a) == normalized_stdout_digest(b),
+    "same-content different-order stdout should normalize to same hash")
+
+  missing_line = <<~OUT
+    Fetching gem metadata from https://rubygems.org/.
+    Fetching rake 13.3.0
+    Bundle complete! 1 Gemfile dependency, 2 gems now installed.
+    Bundled gems are installed into `<SCRATCH>`
+  OUT
+  extra_line = a + "Installing rake 13.3.0\n"
+  assert(normalized_stdout_digest(a) != normalized_stdout_digest(missing_line),
+    "missing line must change normalized stdout hash")
+  assert(normalized_stdout_digest(a) != normalized_stdout_digest(extra_line),
+    "extra line must change normalized stdout hash")
+
+  different_version = a.sub("rake 13.3.0", "rake 13.3.1")
+  different_gem = a.sub("Installing rake 13.3.0", "Installing rake-compiler 13.3.0")
+  assert(normalized_stdout_digest(a) != normalized_stdout_digest(different_version),
+    "version difference must change normalized stdout hash")
+  assert(normalized_stdout_digest(a) != normalized_stdout_digest(different_gem),
+    "gem-name/content difference must change normalized stdout hash")
 end
 
 puts "#{$passed} checks, #{$failures.length} failures"

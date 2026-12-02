@@ -1034,9 +1034,13 @@ module BenchM8
       normalized = text.gsub(work, "<SCRATCH>")
       real = File.realpath(work)
       normalized = normalized.gsub(real, "<SCRATCH>")
-      normalize_bundler_progress(normalized)
+      normalize_stdout(normalized)
     rescue Errno::ENOENT
-      normalize_bundler_progress(normalized)
+      normalize_stdout(normalized)
+    end
+
+    def normalize_stdout(text)
+      sort_stdout_lines(normalize_bundler_progress(text))
     end
 
     def normalize_bundler_progress(text)
@@ -1044,6 +1048,23 @@ module BenchM8
       # Celerite currently emits a single dot. Collapse the progress indicator to
       # a stable form so parity compares semantic output, not progress rendering.
       text.gsub(/^(Fetching gem metadata from \S+?)\.+$/, "\\1.")
+    end
+
+    # Bundler's cold install interleaves its "Fetching <gem>" / "Installing <gem>"
+    # lines nondeterministically (source-index progress rendering plus its own
+    # fetch/install scheduling), so two semantically identical runs can emit the
+    # same lines in a different order. stdout parity therefore compares the
+    # *multiset* of lines: sort the lines and hash the result.
+    #
+    # Boundary (deliberately narrow, see docs/roadmap-evidence/M8-rails-final-plan.md §5.2):
+    #   * Only the order of whole lines is disregarded. Line content, gem names,
+    #     versions, "Bundle complete!" counts and every other line must still
+    #     match exactly; adding, removing or rewriting a line changes the
+    #     multiset and therefore changes the hash.
+    #   * stderr, lock SHA, gemspec manifest and exit status are NOT sorted or
+    #     relaxed in any way; those comparisons remain strict.
+    def sort_stdout_lines(text)
+      text.each_line.sort.join
     end
 
     def persist_samples!
