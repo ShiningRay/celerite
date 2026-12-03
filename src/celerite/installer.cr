@@ -7,6 +7,7 @@ require "./static_gemspec"
 require "./errors"
 require "./install_error"
 require "file_utils"
+require "c/sys/stat"
 
 module Celerite
   # Installs resolved gems into the bundle path with the reference tree
@@ -462,6 +463,20 @@ module Celerite
       {% end %}
     end
 
+    # RubyGems applies `tar_mode & ~umask` to extracted payload files
+    # (package.rb:457-465). Crystal 1.22 has no `File.umask` reader, so read the
+    # process umask through libc and restore it immediately; the window is two
+    # syscalls and installs are single-threaded.
+    private def payload_permissions(tar_mode : Int32) : Int32
+      {% if flag?(:windows) %}
+        0
+      {% else %}
+        mask = LibC.umask(0)
+        LibC.umask(mask)
+        (tar_mode & 0o7777) & ~mask.to_i32
+      {% end %}
+    end
+
     private def read_spec(gem_file : String) : Bridge::GemSpecInfo
       Bridge::GemSpecInfo.from_json(@bridge.read_gem_spec(gem_file).to_json)
     end
@@ -513,9 +528,23 @@ module Celerite
             else
               parent = File.dirname(destination_entry)
               Dir.mkdir_p(parent)
-              File.open(destination_entry, "wb") do |target_io|
-                IO.copy(file_data.not_nil!, target_io)
-              end
+              {% if flag?(:windows) %}
+                # Windows chmod only maps the read-only bit
+                # (crystal/system/win32/file.cr:224-249); keep the previous
+                # creation semantics and do not pretend to set POSIX modes.
+                File.open(destination_entry, "wb") do |target_io|
+                  IO.copy(file_data.not_nil!, target_io)
+                end
+              {% else %}
+                perm = payload_permissions(file_entry.mode)
+                # `perm:` only takes effect when the file is created. A target
+                # left behind by an earlier install keeps its old mode, so
+                # chmod after the copy (RubyGems does the same after writing).
+                File.open(destination_entry, "wb", perm: perm) do |target_io|
+                  IO.copy(file_data.not_nil!, target_io)
+                end
+                File.chmod(destination_entry, perm)
+              {% end %}
             end
           end
           return

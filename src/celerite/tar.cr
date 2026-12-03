@@ -13,8 +13,12 @@ module Celerite
       getter name : String
       getter size : Int64
       getter directory : Bool
+      # Raw tar header mode (offset 100), parsed as a strict octal integer.
+      # Callers that materialize files apply the process umask themselves;
+      # this value is exactly what the archive declared.
+      getter mode : Int32
 
-      def initialize(@name : String, @size : Int64, @directory : Bool)
+      def initialize(@name : String, @size : Int64, @directory : Bool, @mode : Int32)
       end
     end
 
@@ -75,10 +79,11 @@ module Celerite
       getter size : Int64
       getter typeflag : Char
       getter linkname : String
+      getter mode : Int32
       getter kind : EntryKind
 
       def initialize(@name : String, @full_name : String, @size : Int64,
-                     @typeflag : Char, @linkname : String, @kind : EntryKind)
+                     @typeflag : Char, @linkname : String, @mode : Int32, @kind : EntryKind)
       end
     end
 
@@ -119,7 +124,7 @@ module Celerite
           next
         when EntryKind::Directory
           pending_long_name = nil
-          yield Entry.new(header.full_name.chomp('/'), 0, true), nil
+          yield Entry.new(header.full_name.chomp('/'), 0, true, header.mode), nil
           next
         when EntryKind::Skip
           pending_long_name = nil
@@ -131,12 +136,12 @@ module Celerite
           pending_long_name = nil
           if materialize
             data = read_entry_bytes(io, header.size)
-            yield Entry.new(entry_name, header.size, false), IO::Memory.new(data)
+            yield Entry.new(entry_name, header.size, false, header.mode), IO::Memory.new(data)
             skip_padding(io, header.size)
           else
             reader = BoundedReader.new(io, header.size)
             begin
-              yield Entry.new(entry_name, header.size, false), reader
+              yield Entry.new(entry_name, header.size, false, header.mode), reader
             ensure
               reader.drain
               skip_padding(io, header.size)
@@ -164,10 +169,11 @@ module Celerite
 
       return nil if name.empty? && size_field.empty?
 
+      mode = parse_mode(header[100, 8])
       size = parse_size(size_field)
       full_name = prefix.empty? ? name : "#{prefix}/#{name}"
       kind = classify_entry(typeflag, full_name, linkname)
-      Header.new(name, full_name, size, typeflag, linkname, kind)
+      Header.new(name, full_name, size, typeflag, linkname, mode, kind)
     end
 
     private def self.classify_entry(typeflag : Char, full_name : String, linkname : String) : EntryKind
@@ -200,6 +206,33 @@ module Celerite
     private def self.parse_size(field : String) : Int64
       return 0_i64 if field.empty?
       field.to_i64?(base: 8) || 0_i64
+    end
+
+    # Parses the 8-byte tar mode field at offset 100. POSIX tar writes it as
+    # octal ASCII digits padded with NULs or spaces. This deliberately does not
+    # reuse `parse_size`: a malformed mode must fail the install instead of
+    # silently defaulting to 0 (which would strip every permission bit).
+    private def self.parse_mode(field : Bytes) : Int32
+      value = 0_i32
+      digits = 0
+      terminated = false
+      field.each do |byte|
+        if byte >= 0x30_u8 && byte <= 0x37_u8
+          if terminated
+            raise Error.new("invalid tar mode field: #{String.new(field).inspect}")
+          end
+          value = value * 8 + byte.to_i32 - 0x30
+          digits += 1
+        elsif byte == 0x00_u8 || byte == 0x20_u8
+          terminated = true if digits > 0
+        else
+          raise Error.new("invalid tar mode field: #{String.new(field).inspect}")
+        end
+      end
+      if digits == 0
+        raise Error.new("invalid tar mode field: #{String.new(field).inspect}")
+      end
+      value
     end
 
     def self.header_string(header : Bytes, offset : Int32, length : Int32) : String

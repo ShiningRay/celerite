@@ -1,9 +1,11 @@
 require "./spec_helper"
 require "compress/gzip"
 
-private def tar_header(name : String, size : Int64, typeflag : Char = '0', prefix : String = "", linkname : String = "") : Bytes
+private def tar_header(name : String, size : Int64, typeflag : Char = '0', prefix : String = "", linkname : String = "", mode : Int32 = 0o644) : Bytes
   header = Bytes.new(512)
   name.to_slice.each_with_index { |byte, index| header[index] = byte if index < 100 }
+  mode_field = (mode & 0o7777).to_s(8).rjust(7, '0')
+  mode_field.to_slice.each_with_index { |byte, index| header[100 + index] = byte }
   size_field = size.to_s(8).rjust(11, '0')
   size_field.to_slice.each_with_index { |byte, index| header[124 + index] = byte }
   header[156] = typeflag.ord.to_u8
@@ -28,9 +30,9 @@ private def tar_padding(size : Int64) : Int32
   rem == 0 ? 0 : 512 - rem
 end
 
-private def write_tar_entry(io : IO, name : String, content : Bytes | String, typeflag : Char = '0', prefix : String = "", linkname : String = "") : Nil
+private def write_tar_entry(io : IO, name : String, content : Bytes | String, typeflag : Char = '0', prefix : String = "", linkname : String = "", mode : Int32 = 0o644) : Nil
   bytes = content.is_a?(Bytes) ? content : content.to_slice
-  io.write(tar_header(name, bytes.size.to_i64, typeflag, prefix, linkname))
+  io.write(tar_header(name, bytes.size.to_i64, typeflag, prefix, linkname, mode))
   io.write(bytes)
   pad = tar_padding(bytes.size.to_i64)
   io.write(Bytes.new(pad)) if pad > 0
@@ -123,6 +125,43 @@ describe Celerite::Tar do
       actual[1][0].should eq("after.txt")
       String.new(actual[1][3].not_nil!).should eq("ok")
       actual.should eq(read_all_entries_each(tar))
+    end
+
+    it "carries the tar mode field in both iteration APIs" do
+      io = IO::Memory.new
+      write_tar_entry(io, "tool.sh", "#!/bin/sh\n", mode: 0o755)
+      write_tar_entry(io, "data.txt", "data", mode: 0o644)
+      write_tar_entry(io, "readonly.txt", "ro", mode: 0o444)
+      write_tar_end(io)
+      tar = io.to_slice.dup
+
+      each_modes = [] of Int32
+      Celerite::Tar.each_entry(IO::Memory.new(tar)) do |entry, _data|
+        each_modes << entry.mode
+      end
+
+      streaming_modes = [] of Int32
+      Celerite::Tar.each_entry_streaming(IO::Memory.new(tar)) do |entry, _data|
+        streaming_modes << entry.mode
+      end
+
+      each_modes.should eq([0o755, 0o644, 0o444])
+      streaming_modes.should eq([0o755, 0o644, 0o444])
+    end
+
+    it "raises Tar::Error on a non-octal mode field" do
+      tar = build_simple_tar("bad.txt", "x".to_slice)
+      "00009abc".to_slice.each_with_index { |byte, index| tar[100 + index] = byte }
+
+      each_error = expect_raises(Celerite::Tar::Error) do
+        read_all_entries_each(tar)
+      end
+      each_error.message.to_s.should contain("invalid tar mode field")
+
+      streaming_error = expect_raises(Celerite::Tar::Error) do
+        read_all_entries_streaming(tar)
+      end
+      streaming_error.message.to_s.should contain("invalid tar mode field")
     end
 
     it "advances to next header when block is not fully read" do

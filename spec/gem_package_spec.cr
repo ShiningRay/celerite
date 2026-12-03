@@ -37,6 +37,7 @@ end
 private def task391_tar_header(name : String, size : Int64, typeflag : Char = '0') : Bytes
   header = Bytes.new(512)
   name.to_slice.each_with_index { |byte, index| header[index] = byte }
+  "0000644".to_slice.each_with_index { |byte, index| header[100 + index] = byte }
   size_field = size.to_s(8).rjust(11, '0')
   size_field.to_slice.each_with_index { |byte, index| header[124 + index] = byte }
   header[156] = typeflag.ord.to_u8

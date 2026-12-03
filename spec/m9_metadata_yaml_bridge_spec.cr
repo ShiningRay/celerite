@@ -133,6 +133,7 @@ end
 private def m9_tar_header(name : String, size : Int64) : Bytes
   header = Bytes.new(512)
   name.to_slice.each_with_index { |byte, index| header[index] = byte }
+  "0000644".to_slice.each_with_index { |byte, index| header[100 + index] = byte }
   size.to_s(8).rjust(11, '0').to_slice.each_with_index { |byte, index| header[124 + index] = byte }
   header[156] = '0'.ord.to_u8
   "ustar".to_slice.each_with_index { |byte, index| header[257 + index] = byte }
