@@ -18,87 +18,188 @@ module Celerite
       end
     end
 
-    # Iterates entries of a tar stream, yielding (Entry, data_io_or_nil).
-    # File data is read fully into memory (gem payloads are modest and this
-    # keeps the reader simple and seek-free).
-    def self.each_entry(io : IO, & : Entry, IO? ->) : Nil
-      loop do
-        header = Bytes.new(512)
-        read = read_full(io, header)
-        break if read == 0
+    # Read-only bounded view over an IO, capping reads at `remaining` bytes so
+    # a tar entry consumer cannot read past the entry boundary. Draining skips
+    # any unread bytes to keep the underlying tar stream aligned.
+    private class BoundedReader < IO
+      getter remaining : Int64
 
-        if read < 512
-          raise Error.new("truncated tar header (#{read} bytes)")
-        end
+      def initialize(@io : IO, @remaining : Int64)
+      end
 
-        name = header_string(header, 0, 100)
-        size_field = header_string(header, 124, 12)
-        typeflag = header[156].chr
-        prefix = header_string(header, 345, 155)
-        link_or_long = header_string(header, 157, 100)
+      def read(slice : Bytes) : Int32
+        return 0 if @remaining <= 0
 
-        break if name.empty? && size_field.empty?
+        to_read = Math.min(slice.size.to_i64, @remaining).to_i32
+        read_bytes = @io.read(slice[0, to_read])
+        @remaining -= read_bytes if read_bytes > 0
+        read_bytes
+      end
 
-        size = size_field.empty? ? 0_i64 : size_field.to_i64?(base: 8) || 0_i64
+      def write(slice : Bytes) : Nil
+        raise IO::Error.new("read-only stream")
+      end
 
-        case typeflag
-        when 'L' # GNU long name: next entry's name
-          data = Bytes.new(size)
-          read_full(io, data)
-          skip_padding(io, size)
-          long_name = String.new(data).chomp('\0')
-          long_name_ref = long_name
-          each_entry_with_long_name(io, long_name_ref) do |entry, data_io|
-            yield entry, data_io
+      # Consumes any unread bytes within the entry bound so the next tar
+      # header is reachable. Raises when the underlying stream ends early.
+      def drain : Nil
+        return if @remaining <= 0
+
+        remaining = @remaining
+        buffer = Bytes.new(8192)
+        while remaining > 0
+          to_read = Math.min(remaining, 8192_i64).to_i32
+          read_bytes = @io.read(buffer[0, to_read])
+          if read_bytes == 0
+            raise Tar::Error.new(
+              "truncated tar entry (expected #{@remaining} unread bytes, got #{@remaining - remaining})"
+            )
           end
-          next
-        when 'x', 'g' # pax headers: skip
-          skip_bytes(io, size)
-          skip_padding(io, size)
-          next
+          remaining -= read_bytes
         end
-
-        full_name = prefix.empty? ? name : "#{prefix}/#{name}"
-        directory = typeflag == '5' || full_name.ends_with?("/")
-
-        if directory
-          yield Entry.new(full_name.chomp('/'), 0, true), nil
-          next
-        elsif typeflag == '0' || typeflag == '\0'
-          if link_or_long.empty?
-            data = Bytes.new(size)
-            read_full(io, data)
-            yield Entry.new(full_name, size, false), IO::Memory.new(data)
-            skip_padding(io, size)
-            next
-          end
-        end
-
-        # unsupported entry types (links, devices): skip their data
-        skip_bytes(io, size)
-        skip_padding(io, size)
+        @remaining = 0_i64
       end
     end
 
-    private def self.each_entry_with_long_name(io : IO, long_name : String, & : Entry, IO? ->) : Nil
+    private enum EntryKind
+      Regular
+      Directory
+      Skip
+      LongName
+      Pax
+    end
+
+    private struct Header
+      getter name : String
+      getter full_name : String
+      getter size : Int64
+      getter typeflag : Char
+      getter linkname : String
+      getter kind : EntryKind
+
+      def initialize(@name : String, @full_name : String, @size : Int64,
+                     @typeflag : Char, @linkname : String, @kind : EntryKind)
+      end
+    end
+
+    # Iterates entries of a tar stream, yielding (Entry, data_io_or_nil).
+    # File data is read fully into memory, preserving the original semantics;
+    # use `each_entry_streaming` for payloads that must not be buffered.
+    def self.each_entry(io : IO, & : Entry, IO? ->) : Nil
+      each_entry_common(io, materialize: true) do |entry, data|
+        yield entry, data
+      end
+    end
+
+    # Iterates entries of a tar stream, yielding (Entry, data_io_or_nil) where
+    # regular-file data is a bounded read-only view over the underlying IO.
+    # The view is drained after the block returns (including on exception) so
+    # the next tar header stays aligned.
+    def self.each_entry_streaming(io : IO, & : Entry, IO? ->) : Nil
+      each_entry_common(io, materialize: false) do |entry, data|
+        yield entry, data
+      end
+    end
+
+    private def self.each_entry_common(io : IO, materialize : Bool, & : Entry, IO? ->) : Nil
+      pending_long_name : String? = nil
+      loop do
+        header = read_header(io)
+        break unless header
+
+        case header.kind
+        when EntryKind::LongName
+          data = read_entry_bytes(io, header.size)
+          skip_padding(io, header.size)
+          pending_long_name = String.new(data).chomp('\0')
+          next
+        when EntryKind::Pax
+          skip_bytes(io, header.size)
+          skip_padding(io, header.size)
+          next
+        when EntryKind::Directory
+          pending_long_name = nil
+          yield Entry.new(header.full_name.chomp('/'), 0, true), nil
+          next
+        when EntryKind::Skip
+          pending_long_name = nil
+          skip_bytes(io, header.size)
+          skip_padding(io, header.size)
+          next
+        when EntryKind::Regular
+          entry_name = pending_long_name || header.full_name
+          pending_long_name = nil
+          if materialize
+            data = read_entry_bytes(io, header.size)
+            yield Entry.new(entry_name, header.size, false), IO::Memory.new(data)
+            skip_padding(io, header.size)
+          else
+            reader = BoundedReader.new(io, header.size)
+            begin
+              yield Entry.new(entry_name, header.size, false), reader
+            ensure
+              reader.drain
+              skip_padding(io, header.size)
+            end
+          end
+          next
+        end
+      end
+    end
+
+    private def self.read_header(io : IO) : Header?
       header = Bytes.new(512)
       read = read_full(io, header)
-      return if read < 512
+      return nil if read == 0
+
+      if read < 512
+        raise Error.new("truncated tar header (#{read} bytes)")
+      end
 
       name = header_string(header, 0, 100)
       size_field = header_string(header, 124, 12)
       typeflag = header[156].chr
-      size = size_field.empty? ? 0_i64 : size_field.to_i64?(base: 8) || 0_i64
+      prefix = header_string(header, 345, 155)
+      linkname = header_string(header, 157, 100)
 
-      if typeflag == '0' || typeflag == '\0'
-        data = Bytes.new(size)
-        read_full(io, data)
-        yield Entry.new(long_name, size, false), IO::Memory.new(data)
-        skip_padding(io, size)
+      return nil if name.empty? && size_field.empty?
+
+      size = parse_size(size_field)
+      full_name = prefix.empty? ? name : "#{prefix}/#{name}"
+      kind = classify_entry(typeflag, full_name, linkname)
+      Header.new(name, full_name, size, typeflag, linkname, kind)
+    end
+
+    private def self.classify_entry(typeflag : Char, full_name : String, linkname : String) : EntryKind
+      case typeflag
+      when 'L'
+        EntryKind::LongName
+      when 'x', 'g'
+        EntryKind::Pax
+      when '5'
+        EntryKind::Directory
+      when '0', '\0'
+        if full_name.ends_with?("/")
+          EntryKind::Directory
+        elsif linkname.empty?
+          EntryKind::Regular
+        else
+          EntryKind::Skip
+        end
       else
-        skip_bytes(io, size)
-        skip_padding(io, size)
+        EntryKind::Skip
       end
+    end
+
+    private def self.read_entry_bytes(io : IO, size : Int64) : Bytes
+      data = Bytes.new(size)
+      read_exact(io, data, size)
+      data
+    end
+
+    private def self.parse_size(field : String) : Int64
+      return 0_i64 if field.empty?
+      field.to_i64?(base: 8) || 0_i64
     end
 
     def self.header_string(header : Bytes, offset : Int32, length : Int32) : String
@@ -122,18 +223,28 @@ module Celerite
       total
     end
 
+    def self.read_exact(io : IO, buffer : Bytes, expected : Int64) : Nil
+      read = read_full(io, buffer)
+      if read.to_i64 != expected
+        raise Error.new("truncated tar entry (expected #{expected} bytes, got #{read})")
+      end
+    end
+
     def self.skip_bytes(io : IO, size : Int64) : Nil
       remaining = size
       buffer = Bytes.new(8192)
       while remaining > 0
-        read = io.read(buffer[0, Math.min(remaining, 8192)])
-        break if read == 0
+        to_read = Math.min(remaining, 8192_i64).to_i32
+        read = io.read(buffer[0, to_read])
+        if read == 0
+          raise Error.new("truncated tar entry (expected #{size} bytes to skip, #{remaining} remaining)")
+        end
         remaining -= read
       end
     end
 
     def self.skip_padding(io : IO, size : Int64) : Nil
-      padding = (512 - (size % 512)) % 512
+      padding = (512_i64 - (size % 512_i64)) % 512_i64
       skip_bytes(io, padding) if padding > 0
     end
 
@@ -141,6 +252,16 @@ module Celerite
     def self.each_gzip_entry(io : IO, & : Entry, IO? ->) : Nil
       Compress::Gzip::Reader.open(io) do |reader|
         each_entry(reader) do |entry, data|
+          yield entry, data
+        end
+      end
+    end
+
+    # Iterates entries of a .tar.gz stream, yielding bounded streaming data
+    # views for regular-file entries.
+    def self.each_gzip_entry_streaming(io : IO, & : Entry, IO? ->) : Nil
+      Compress::Gzip::Reader.open(io) do |reader|
+        each_entry_streaming(reader) do |entry, data|
           yield entry, data
         end
       end

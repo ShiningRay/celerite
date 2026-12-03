@@ -434,23 +434,35 @@ module Celerite
       Bridge::GemSpecInfo.from_json(@bridge.read_gem_spec(gem_file).to_json)
     end
 
+    # Resolves a payload entry name inside *destination*, rejecting paths that
+    # escape the extraction root. Exposed as a class method so the guard is
+    # testable without a bridge-backed install; semantics and message are
+    # unchanged from the previous inline check.
+    def self.payload_destination(destination : String, entry_name : String) : String
+      root = File.expand_path(destination)
+      destination_entry = File.expand_path(entry_name, destination)
+      unless destination_entry.starts_with?(root)
+        raise Error.new("path traversal in gem payload: #{entry_name}")
+      end
+      destination_entry
+    end
+
     # Extracts `data.tar.gz` from the .gem into destination.
     private def extract_payload(gem_file : String, destination : String) : Nil
       File.open(gem_file, "rb") do |io|
-        Tar.each_entry(io) do |entry, data|
+        Tar.each_entry_streaming(io) do |entry, data|
           next unless entry.name == "data.tar.gz"
           payload = data.not_nil!
-          Tar.each_gzip_entry(payload) do |file_entry, file_data|
-            destination_entry = File.expand_path(file_entry.name, destination)
-            unless destination_entry.starts_with?(File.expand_path(destination))
-              raise Error.new("path traversal in gem payload: #{file_entry.name}")
-            end
+          Tar.each_gzip_entry_streaming(payload) do |file_entry, file_data|
+            destination_entry = Installer.payload_destination(destination, file_entry.name)
             if file_entry.directory
               Dir.mkdir_p(destination_entry)
             else
               parent = File.dirname(destination_entry)
               Dir.mkdir_p(parent)
-              File.write(destination_entry, file_data.not_nil!.gets_to_end)
+              File.open(destination_entry, "wb") do |target_io|
+                IO.copy(file_data.not_nil!, target_io)
+              end
             end
           end
           return
