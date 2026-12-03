@@ -456,6 +456,21 @@ module Celerite
       if relative.nil? || relative.parts.first? == ".."
         raise Error.new("path traversal in gem payload: #{entry_name}")
       end
+      # `Path#relative_to?` compares components case-insensitively on Windows
+      # (stdlib path.cr:1014), so a case variant such as `../DEMO-1.0/x.rb` is
+      # accepted against a `demo-1.0` root even though it expands to a sibling
+      # directory. Re-check the already-normalized absolute path with a
+      # case-sensitive string comparison and keep the component check above as
+      # a second gate. `File::SEPARATOR` is `'/'` on every platform (stdlib
+      # file.cr:63-64) while `File.expand_path` emits `\` on Windows, so accept
+      # any native separator from `Path::SEPARATORS` instead of guessing one.
+      separator_prefixed = Path::SEPARATORS.any? do |separator|
+        prefix = root.ends_with?(separator) ? root : root + separator
+        destination_entry.starts_with?(prefix)
+      end
+      unless destination_entry == root || separator_prefixed
+        raise Error.new("path traversal in gem payload: #{entry_name}")
+      end
       destination_entry
     end
 

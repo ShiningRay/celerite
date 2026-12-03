@@ -8,9 +8,9 @@ private def payload_root_path : Path
   Path[File.expand_path(payload_root)]
 end
 
-private def expect_payload_rejection(entry_name : String) : Nil
+private def expect_payload_rejection(entry_name : String, destination : String = payload_root) : Nil
   error = expect_raises(Celerite::Error) do
-    Celerite::Installer.payload_destination(payload_root, entry_name)
+    Celerite::Installer.payload_destination(destination, entry_name)
   end
   error.message.should eq("path traversal in gem payload: #{entry_name}")
 end
@@ -60,8 +60,30 @@ describe Celerite::Installer do
       resolved.should eq(File.expand_path(File.join(payload_root, "lib", "demo-1.0-evil", "payload.rb")))
     end
 
+    it "accepts the root itself as the '.' entry" do
+      resolved = expect_inside_payload_root(".")
+      resolved.should eq(File.expand_path(payload_root))
+    end
+
+    it "accepts the root itself as the empty entry name" do
+      resolved = expect_inside_payload_root("")
+      resolved.should eq(File.expand_path(payload_root))
+    end
+
     it "rejects a parent-directory escape" do
       expect_payload_rejection("../escape.rb")
+    end
+
+    it "rejects a parent-directory escape buried under a subdirectory" do
+      expect_payload_rejection("a/../../x.rb")
+    end
+
+    it "rejects a case-variant sibling of the root" do
+      # `Path#relative_to?` folds case on Windows, so a `../DEMO-1.0/x.rb`
+      # entry escaped a `demo-1.0` root before the case-sensitive string check
+      # was added; that check must reject it on Windows and Linux alike.
+      destination = File.join(Dir.tempdir, "celerite-t400", "gems", "demo-1.0")
+      expect_payload_rejection("../DEMO-1.0/x.rb", destination)
     end
 
     it "rejects an absolute payload path" do
