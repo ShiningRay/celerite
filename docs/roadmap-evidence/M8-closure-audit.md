@@ -11,12 +11,13 @@
 | L162 | 求值指纹 | 不可勾 | 2 | 指纹覆盖 Gemfile/eval 链/gemspec/版本，ENV 由缓存键全量覆盖；配置与 ABI 未入键。 |
 | L163 | 桥复用与可观测性 | 不可勾 | 1 | 复用/idle/超时/结构化错误/统计均有实现与 spec，唯「批量大小控制」无实现。 |
 | L164 | 无变化 `lock`/`install` 走快路径 | 不可勾 | 2 | 两条命令都在空操作短路之前起桥（`lock` 1 proc/2 rpc、`install` 1 proc/9 rpc）。 |
-| L165 | 持久化解析/安装计划缓存 | 不可勾 | 5 | 持久化缓存存在，但缓存对象是求值结果而非解析/安装计划；键缺 source 身份、checksum、ABI、build 配置。 |
+| L165 | 持久化解析/安装计划缓存 | 已勾（task-384，附强制披露：HEAD 全量 5F/6E、CI 不跑全量、12 项未验证） | — | 见 task-384 审计：五子句均满足；未验证边界见该节披露 12 条。 |
 | L166 | 只读命令索引复用 + Rails 规模性能对照 | 已勾（task-376，附边界：L168 未满足） | 2 | 仅 `list` 无组选择零 spawn；`check`/`show` 仍起桥；无任何 Rails 规模 wall/CPU/RSS+RPC+I/O 报告。task-241 已提供 `docs/roadmap-evidence/M8-rails-bench.md` 的 Rails 8.0.2 三档壁钟/CPU/峰值 RSS+RPC 对照与两侧退出码比对（YJIT 本机不可验证、I/O 未采集），故「无报告」一项已改观，但该分句仍不成立。 |
 
-缺项合计 15。六行无一可勾。
+缺项合计 15（task-238 历史快照）。六行无一可勾（task-384 后 L165 已勾，其余四行仍不可勾）。
 
 > task-376（HEAD `ad3fce5`）：`docs/roadmap.md:166` 已按字面口径勾选（`- [x]`，附边界：L168 未满足）；其余五行仍不可勾。本表其余内容保持 task-238 @ `05402b6` 的历史快照口径。
+> task-384（HEAD `1a8fd64`）：`docs/roadmap.md:165` 已按字面口径勾选（`- [x]`）。强制披露：HEAD 全量 `1533 examples, 5 failures, 6 errors, 2 pending`、CI 不跑全量、12 项未验证；不表示 M8 完成或 L168 满足。详见 `M8-l165-closure-audit.md` 文末 task-384 节。
 
 ## 1. L161 — 版本化、批次级求值协议
 

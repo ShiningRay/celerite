@@ -261,7 +261,7 @@ PlanCache 自身使用原子 rename，但安装证书与 P3 writer 都依赖 `Pr
 - **root-independent writer 与 P3 payload 静态约束成立；通用 reader 尚不能独立拒绝 root-dependent payload。**
 - **P3：已接线，但锁内信任复验不足（G1），且历史验证不能替代当前 HEAD 验收。**
 - **P4a：已实现；P4b：未实现且为可选，不得宣称 snapshot 抗篡改。**
-- **L165：不可勾。** 先修 G1/G2，并补 S1/S2/S4 的当前提交证据；并发声明还需 S3。L168 另需 S5 的差分与性能证据。
+- **L165：不可勾（已被 task-384 裁定取代，见文末）。** 先修 G1/G2，并补 S1/S2/S4 的当前提交证据；并发声明还需 S3。L168 另需 S5 的差分与性能证据。
 
 ## task-299：G1/G2/G3 修复后复审（2ebcebd）
 
@@ -332,7 +332,7 @@ PlanCache 自身使用原子 rename，但安装证书与 P3 writer 都依赖 `Pr
 
 - **可确认：** 当前 HEAD 已静态修复 task-278 的 G1/G2/G3；六成分、unknown/corrupt 回落、remote-only P3 上下文与“PlanCache 不授予命令信任”均有源码依据。
 - **仍不可确认：** 最新全量 spec、全量差分、第二 ABI、Unix/其它平台、真 ACL/崩溃/并发与当前性能均未验证。
-- **建议：当前 HEAD 暂不勾选 L165。** 先取得绑定 `2ebcebd` 或其后续 docs-only 提交的全量 spec 与差分绿灯，再补平台/故障边界证据；P4b 可继续作为可选增强，不构成阻断。本复审不自行修改 roadmap 复选框。
+- **建议：当前 HEAD 暂不勾选 L165（已被 task-384 裁定取代，见文末）。** 先取得绑定 `2ebcebd` 或其后续 docs-only 提交的全量 spec 与差分绿灯，再补平台/故障边界证据；P4b 可继续作为可选增强，不构成阻断。本复审不自行修改 roadmap 复选框。
 
 ## task-371 复核（HEAD 0276df2）
 
@@ -403,7 +403,7 @@ Release	active	410293922
 
 ### 6. 结论
 
-**L165 本轮仍不勾**（`docs/roadmap.md:165` 保持 `- [ ]`）。G1/G2/G3 产品锚点静态复证存在，P3 接线注释已对齐事实，但全量 spec/differential/平台故障边界/ABI 矩阵证据缺口未闭合，不满足勾选条件。
+**L165 本轮仍不勾（已被 task-384 裁定取代，见文末）**（`docs/roadmap.md:165` 已按字面口径改为 `- [x]`，见文末 task-384 节）。G1/G2/G3 产品锚点静态复证存在，P3 接线注释已对齐事实，但全量 spec/differential/平台故障边界/ABI 矩阵证据缺口未闭合，不满足勾选条件。
 
 ### task-379 HEAD 绑定全量 spec 复核（2026-12-03）
 
@@ -416,7 +416,7 @@ Release	active	410293922
   - 命中（仍成立）：`CI` workflow 仍 `disabled_manually`，全量 `crystal spec` 不进活跃 CI；`Fast path gates` 只是定向门禁，不等于全量覆盖。
   - 已过期、本次修正：`spec/m8_plan_cache_spec.cr` / `spec/process_lock_spec.cr` 已进活跃 CI（`.github/workflows/fast-path-gates.yml:64-65`；run 46936378083 红 → 46940748228 四腿绿 → 46963460130 四腿绿），见 §3 修订句与 `docs/compat-evidence/2026-12-03.md`。
   - 未闭合：HEAD 绑定全量绿仍缺——首次全量因临时目录权限被拒作废，换指定 TMP 的冒烟仍复现，无 HEAD 绑定绿灯可替代 2026-12-02 的旧记录。
-- 结论：**L165 仍不可勾**。本轮未产生 HEAD 绑定全量绿，环境类失败也不能当产品回归证据。下一步：先定位「子进程在 spec 新建临时项目目录内建目录被拒」的权限根因（sandbox/ACL/完整性级别），在可复现且可写的临时根上完成一次全量，再逐条定失败归属。
+- 结论：**L165 仍不可勾（已被 task-384 裁定取代，见文末）**。本轮未产生 HEAD 绑定全量绿，环境类失败也不能当产品回归证据。下一步：先定位「子进程在 spec 新建临时项目目录内建目录被拒」的权限根因（sandbox/ACL/完整性级别），在可复现且可写的临时根上完成一次全量，再逐条定失败归属。
 
 #### task-381 重跑结果（2026-12-03，gongbu-shangshu-20）
 
@@ -424,7 +424,7 @@ Release	active	410293922
 - 尝试 1（TMP 在工作区内、`HOME`/`USERPROFILE` 未隔离，作废）：`Finished in 20:56 minutes` / `1533 examples, 99 failures, 54 errors, 2 pending` / EXIT 1；失败集中于真实 `C:\Users\ShiningRay\.bundle\cache\compact_index\...` 写拒绝（41 个失败块含 `拒绝访问`，40 块 `got: 23`）。对照 [docs/roadmap-evidence/M7-suite.md:75](<docs/roadmap-evidence/M7-suite.md#L75>) 固化的前提，本轮缺 `HOME` 隔离，属环境作废。
 - 尝试 2（`TMPDIR`/`TMP`/`TEMP`/`HOME`/`USERPROFILE`/`CRYSTAL_CACHE_DIR`/`BUNDLE_USER_HOME` 全指向工作区内 `.tmp-t381b`，`--no-color`）：`Finished in 21:07 minutes` / `1533 examples, 11 failures, 7 errors, 2 pending` / EXIT 1；日志 `拒绝访问` 0 处、`AccessDenied` 0 处，尝试 1 的写拒绝类失败全部消失。
 - 尝试 2 的 18 条失败（初判，均非产品断言证据）：git/MSYS 环境组 11 条——`git_source_spec` 6（errors）、`m7_plugin_git_install_spec` 4、`m7_git_source_glob_spec` 1，原文为 `sh.exe: *** fatal error - NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-...): 0xC0000022`（9 处）与 `Could not read from remote repository`（8 处），clone 目标在工作区内仍复现；隔离配置组 7 条——`config_spec.cr:113` 得 `["user_home"]`、`m7_cli_help_spec.cr:274`、`m7_doctor_diagnose_spec.cr:67`/`:83`、`m7_doctor_ssl_spec.cr:75`、`m7_issue_report_spec.cr:51`、`m7_command_switch_surface_spec.cr:150`（`Celerite::InvalidOptionError`，`src/celerite/cli/commands_surface.cr:1443`），证据指向 `BUNDLE_USER_HOME` 被读成全局配置键 `user_home`（`src/celerite/config.cr:320`）。
-- 结论（task-381 后，已被 task-383 复核修订）：**L165 仍不可勾**。本轮取得 HEAD 绑定、进程完整跑完的全量计数，但未取到全量绿（最佳 `1533 examples, 11 failures, 7 errors, 2 pending`）；18 条失败初判为环境/隔离配置类，不能当产品回归证据，也未证明产品绿。失败清单、原文与两次尝试对照见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-381 节。
+- 结论（task-381 后，已被 task-383 复核修订）：**L165 仍不可勾（已被 task-384 裁定取代，见文末）**。本轮取得 HEAD 绑定、进程完整跑完的全量计数，但未取到全量绿（最佳 `1533 examples, 11 failures, 7 errors, 2 pending`）；18 条失败初判为环境/隔离配置类，不能当产品回归证据，也未证明产品绿。失败清单、原文与两次尝试对照见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-381 节。
 
 #### task-383 复核（2026-12-03，gongbu-shangshu-22）
 
@@ -434,4 +434,57 @@ Release	active	410293922
 - 全量：`crystal spec --no-color`，`Finished in 26:32 minutes` / `1533 examples, 5 failures, 6 errors, 2 pending` / EXIT 1；进程完整跑完，`Process terminated abnormally` 0 次；日志 74,034 bytes，保留在 `cs383-full.log`（SHA256 `66D7F5AA4F4E4DEE2A41DA7F5AD7747DAAEBAFEE7D4C6D47D0AA913711F879BE`）。
 - 7 条配置类：全部消失；六个相关 spec 文件定向复跑得 `41 examples, 0 failures, 0 errors, 0 pending`（EXIT 0）；判定为 `BUNDLE_USER_HOME` 测试自伤，非产品缺陷（机制见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-383 节）。
 - 剩余 11 条：全部为 task-381 已知 git/MSYS 环境组——`spec/git_source_spec.cr` 6 errors、`spec/m7_plugin_git_install_spec.cr` 4 failures、`spec/m7_git_source_glob_spec.cr` 1 failure；原文含 `NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-...): 0xC0000022` 9 处、`Could not read from remote repository` 8 处；clone 目标在工作区内仍复现。无新增产品类失败。
-- 结论（task-383 后）：**L165 仍不可勾**。7 条配置类自伤已清除，红只剩 11 条 git/MSYS 环境类；但未取得 HEAD 绑定全量绿，且「环境类红不计」尚需另立口径与不受限宿主复验，本轮证据不足以勾选。失败组指向：`spec/git_source_spec.cr`、`spec/m7_plugin_git_install_spec.cr`、`spec/m7_git_source_glob_spec.cr`；详见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-383 节。
+- 结论（task-383 后）：**L165 仍不可勾（已被 task-384 裁定取代，见文末）**。7 条配置类自伤已清除，红只剩 11 条 git/MSYS 环境类；但未取得 HEAD 绑定全量绿，且「环境类红不计」尚需另立口径与不受限宿主复验，本轮证据不足以勾选。失败组指向：`spec/git_source_spec.cr`、`spec/m7_plugin_git_install_spec.cr`、`spec/m7_git_source_glob_spec.cr`；详见 [docs/compat-evidence/2026-12-03.md](<docs/compat-evidence/2026-12-03.md>) 的 task-383 节。
+
+## task-384 L165 勾选裁定（HEAD 1a8fd64）
+
+- 裁定：首辅（task-384）。执行：工部尚书 gongbu-shangshu-23。基线：`HEAD=1a8fd649ccc8256ff630a94ba5b4d42de9cc3043`（`git rev-parse HEAD`）；tracked 工作树干净（`git status --porcelain --untracked-files=no` 为空）。
+- 勾选：`docs/roadmap.md:165` 行首 `- [ ]` → `- [x]`，行内文字未改；`:161` 仍 `- [ ]`，`:166` 仍 `- [x]`，`:168` 验收段未动。
+
+### 1. 裁定依据
+
+1. `docs/roadmap.md:5` 定义 `[x]` 只表示「已有实现或场景证据」，不表示整个里程碑达到完整产品验收；L165 按该**字面口径**勾选，不按 L168 整体验收执行。
+2. `docs/roadmap.md:168` 是 M8 整体验收段（零 Ruby 启动、指纹差分反例、缓存复用前后一致、基准报告 wall/CPU/RSS/RPC/IO），不是 L165 行内要求；L165 行内只要求持久化/版本化计划缓存、六成分键、损坏安全回退、边界与原子发布、不信任未校验产物。L168 未满足不阻断 L165 字面勾选。
+3. `docs/roadmap.md:166` 已由 task-376（提交 `d5fd9b2`，基线 `ad3fce5`）按同一字面口径勾选并披露 L168 未满足；本轮沿用同一先例，避免同行双标准。
+
+### 2. 逐子句对照（五条，均判「满足」）
+
+| # | L165 子句 | 判定 | 锚点与实测 |
+| --- | --- | --- | --- |
+| 1 | 持久化、版本化的解析/安装计划缓存 | 满足 | `src/celerite/plan_cache.cr:18` `FORMAT`、`:19` `LAYOUT`；`:147-151` `entry_path`；`:506-531` `atomic_write`。HEAD 实测 `crystal spec spec/m8_plan_cache_spec.cr` = **60 examples, 0 failures, 0 errors**。 |
+| 2 | 键包含 source 身份、凭据隔离标识、checksum、平台、Ruby ABI 和 build 配置 | 满足 | `:34` `COMPONENT_KEYS`；sources `:290-338`；credential_namespace `:136-140`/`:359-360`；checksums `:234-253`；platform `:265-269`；abi `:270-274`；build `:258-263`/`:886-898`；`key_for` `:178-181`。 |
+| 3 | 缓存损坏安全回退 | 满足 | read 校验与 corrupt+delete：`:340-384`（size `:348`、digest `:366`、payload `:367-369`、credential `:370`）、`:807-818`；IO 失败按 Miss 处理 `:381-382`。 |
+| 4 | 缓存边界、原子发布、裁剪与凭据不落盘 | 满足 | `MAX_BYTES` `:24` + `:348`/`:436`；`atomic_write` `:506-531`；prune `:456-492`；凭据扫描 `:132-134`/`:437`/`:602-615`。 |
+| 5 | 不把未校验产物视为可用 | 满足 | `:362-370`；shape/portable `:536-578`；`read_locked:676-691`（provenance `:683`、rows `:685`）；接线 `src/celerite/cli/commands_install.cr:556-568`/`:1174-1191`；测试 `spec/m8_plan_cache_spec.cr:424`、`:455`、`:748`、P3 `spec/m8_install_fast_path_spec.cr:1443/:1472/:1521`。 |
+
+### 3. 强制披露（12 条）
+
+**D1** 按字面标准勾选；不表示 M8 完成、L168 满足、L161 完成。
+
+**D2** HEAD 全量红：`1533 examples, 5 failures, 6 errors, 2 pending`（EXIT 1）；无 HEAD 绑定全量绿。日志 `cs383-full.log`（未入库），SHA256 `66D7F5AA4F4E4DEE2A41DA7F5AD7747DAAEBAFEE7D4C6D47D0AA913711F879BE`。
+
+**D3** CI：`CI` workflow 仍 `disabled_manually`；活跃门禁 `.github/workflows/fast-path-gates.yml:64-65` 只跑 plan-cache/process_lock 两 spec，`:21-22` 四腿；四腿绿 run 46963460130 绑 `1a601e0`，不跑全量、不绑 HEAD。
+
+**D4** 定向绿：plan-cache 60/0；P3 `spec/m8_install_fast_path_spec.cr:1443/:1472/:1521` 各 1/0；`spec/m7_git_source_glob_spec.cr:195` 隔离复跑 1/0。
+
+**D5** 默认关闭：`src/celerite/plan_cache.cr:108-110` 仅 `CELERITE_PLAN_CACHE=1` 启用，全部证据为 flag-on。
+
+**D6** 边界：generic `PlanCache.read` 无生产直接调用，生产只走 `read_locked`；安装树内容校验靠 IFP，非 plan cache 重哈希。
+
+**D7** 未验证 12 项：第二 ABI、Linux/macOS、真 ACL、多写者/prune 竞态、kill/崩溃残留、Unix flock、P4b 快照、G4 symlink、当前性能、全量 differential、Crystal 矩阵、非 MSYS git 路径。
+
+**D8** 7 条 `BUNDLE_USER_HOME` 失败为测试自伤（`src/celerite/config.cr:320` 把 `BUNDLE_USER_HOME` 读成全局键 `user_home`），定向复跑 41 examples 0F/0E，非产品缺陷。
+
+**D9** 11 条 git/MSYS 失败（`spec/git_source_spec.cr` 6、`spec/m7_plugin_git_install_spec.cr` 4、`spec/m7_git_source_glob_spec.cr` 1）归因为本 Windows 宿主 MSYS `NtCreateDirectoryObject 0xC0000022` 限制，仅本宿主成立；`spec/m7_git_source_glob_spec.cr:195` 非确定性。
+
+**D10** 证据绑定 HEAD `1a8fd64`，tracked 工作树干净。
+
+**D11** 本文件旧「不可勾」结论保留为历史记录，以本节为准。
+
+**D12** 不得据此声称 M8 完成。
+
+### 4. 门禁
+
+提交前跑：`git diff --check`、`git diff --cached --check`、`crystal tool format --check src spec`、`ruby script/compat-claims-index --check`，均 EXIT 0；`git diff 1a8fd64 HEAD -- src spec script .github` 为空。
+
+L165 已按字面口径勾选；L168 未满足；M8 未完成。

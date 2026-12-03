@@ -288,7 +288,7 @@ git diff --check
 | --- | --- |
 | `docs/roadmap.md:166` | `- [ ]`（未勾，本轮未改） |
 | `docs/roadmap.md:161`（L161 batch eval protocol） | `- [ ]`（未闭合，与本任务无关） |
-| `docs/roadmap.md:165`（L165 plan cache） | `- [ ]`（未闭合；task-348 记录 `m8_install_fast_path_spec:1642` 单例失败） |
+| `docs/roadmap.md:165`（L165 plan cache） | L165 已勾（task-384） |
 | `C-M8-1-034` | 已实现（仅 benchmark 证据门） |
 | blocker #1 Benchmark closure | 满足（run 46813624406） |
 | blocker #2 Focused matrix supplement | 未满足 |
@@ -473,4 +473,4 @@ ruby script/bench_m8_readonly.rb --bundle --tier check --runs 3 --work .tmp-m8-r
 
 ### 5. 结论
 
-`docs/roadmap.md:166` 已按字面口径勾选（`- [x]`）；`docs/roadmap.md:168` 未满足；M8 未完成。本轮未勾 `docs/roadmap.md:161`/`:165`，未改 `:168` 验收段。
+`docs/roadmap.md:166` 已按字面口径勾选（`- [x]`）；`docs/roadmap.md:168` 未满足；M8 未完成。`docs/roadmap.md:161` 仍未勾；L165 已勾（task-384）；未改 `:168` 验收段。

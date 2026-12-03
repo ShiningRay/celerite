@@ -381,13 +381,13 @@
 | C-M8-1-017 | 无 Ruby 快路径的运行时事实记录与决策记录（M8 L164 S8b） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_fast_path_store_spec.cr' = '15 examples, 0 failu…` |
 | C-M8-1-018 | 无变化 `lock` 的无 Ruby 快路径（M8 L164 S8c） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_lock_fast_path_spec.cr' = '17 examples, 0 failur…` |
 | C-M8-1-019 | 无变化 `install` 的无 Ruby 快路径（M8 L164 S8d） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr' = '19 examples, 0 fai…` |
-| C-M8-1-020 | 解析/安装计划缓存以六成分键收口，只读校验失败即删除（M8 L165 P1，task-259） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_plan_cache_spec.cr' = '25 examples, 0 failures, …` |
+| C-M8-1-020 | 解析/安装计划缓存以六成分键收口，只读校验失败即删除（M8 L165 P1，task-259；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_plan_cache_spec.cr' = '25 examples, 0 failures, …` |
 | C-M8-1-021 | 批次级求解纯数据 schema 与 Bundler 4.0.24 resolver harness（M8 L161 S1） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'ruby test/solve_batch_harness_test.rb' = '24 checks, 0 failures'（含 14…` |
 | C-M8-1-022 | 无 Ruby 快路径按三组 ABI 视图与严格凭据命名空间收口（M8 L164 S8e，task-261） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_lock_fast_path_spec.cr spec/m8_install_fast_path…` |
-| C-M8-1-023 | 解析/安装计划缓存支持原子写入与当前命名空间内裁剪（M8 L165 P2，task-262） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_plan_cache_spec.cr' = '53 examples, 0 failures, …` |
+| C-M8-1-023 | 解析/安装计划缓存支持原子写入与当前命名空间内裁剪（M8 L165 P2，task-262；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_plan_cache_spec.cr' = '53 examples, 0 failures, …` |
 | C-M8-1-024 | Ruby 桥 solve_batch 操作与有界失败响应（M8 L161 S2） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'ruby test/solve_batch_harness_test.rb' = '39 checks, 0 failures'（task…` |
 | C-M8-1-025 | 无变化 `install` 的 2.7 汇总计数对齐（M8 L164 P4.1，task-265） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr' = '23 examples, 0 fai…` |
-| C-M8-1-026 | 可信 locked-plan 重水合与安装 RPC 削减（M8 L165 P3，task-267） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal tool format --check src spec'、'crystal build --no-codegen src…` |
+| C-M8-1-026 | 可信 locked-plan 重水合与安装 RPC 削减（M8 L165 P3，task-267；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal tool format --check src spec'、'crystal build --no-codegen src…` |
 | C-M8-1-027 | 默认插件设置下无变化 install 的零 Ruby 快路径（M8 L164，task-269） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_install_fast_path_spec.cr spec/m8_lock_fast_path…` |
 | C-M8-1-028 | solve_batch 的 Crystal 纯数据 DTO、canonical 序列化与严格响应校验（M8 L161 S3a，task-270） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `首辅在任务工作树以完整 PATH、独立树内 TMP/HOME/CACHE、**不带任何 link-flags 或 shim** 独立复验：'…` |
 | C-M8-1-029 | 缓存身份与 v2 成功证书叶层（M8 L164，task-272） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_task272_identity_spec.cr spec/m8_task272_static_…` |
@@ -397,10 +397,10 @@
 | C-M8-1-033 | solve_batch 接入 Resolution 的候选闭包与回填（M8 L161 S3b，task-277） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 首辅在 'C:\Temp\celerite-t277' 独立标准环境复验：format/shards/no-codeg…` |
 | C-M8-1-034 | M8 Rails 最终矩阵的固定基线与 fail-closed 证据链（task-282） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `最终命令为 'ruby script/bench-m8' 的 smoke/full 运行及其 validator；legacy 'ruby …` |
 | C-M8-1-035 | generic-ruby 新锁的规范 local/ruby 平台集（M8 L164，task-284） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `run '45957802760' Ubuntu artifact '15179078945' 的 'lock-fast-hot-debug…` |
-| C-M8-1-036 | P3 锁内新求值一致性与计划缓存只读信任校验（M8 L165，task-285） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `迁移到 main '4a55b42' 后，本机 Windows 执行 'crystal tool format --check src sp…` |
+| C-M8-1-036 | P3 锁内新求值一致性与计划缓存只读信任校验（M8 L165，task-285；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `迁移到 main '4a55b42' 后，本机 Windows 执行 'crystal tool format --check src sp…` |
 | C-M8-1-037 | Linux binstub chmod 参数顺序与跨平台桥测试（M8 L164，task-286） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 首辅在 'C:\Temp\celerite-t286' 独立标准环境复验：format、no-codegen、bina…` |
 | C-M8-1-038 | check 对多平台锁只检查当前最佳可安装变体（task-290） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_check_platform_variants_spec.cr spec/m8_resoluti…` |
-| C-M8-1-039 | ProcessLock 稳定缓存 inode 与关闭不替换竞态收口（M8 L165 G3，task-292） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 在 'C:\Temp\celerite-t292' 标准隔离环境执行 'crystal tool format --c…` |
+| C-M8-1-039 | ProcessLock 稳定缓存 inode 与关闭不替换竞态收口（M8 L165 G3，task-292；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 在 'C:\Temp\celerite-t292' 标准隔离环境执行 'crystal tool format --c…` |
 | C-cross-001 | `bundle exec` 的子进程在 Unix 上随父进程收到 SIGINT/SIGTERM 而终止，Windows 上共享控制台 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_exec_spec.cr'` |
 | C-cross-002 | 可直接加载的 Ruby 脚本走 `Kernel.load` 运行时适配器，`disable_exec_load` 可绕过 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential exec-loader exec-loader-disabled exec-thor-v…` |
 | C-cross-003 | install / update / pristine 在 `<bundle_path>/bundler` 上取独占锁，并发运行串行化 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/process_lock_spec.cr spec/process_race_spec.cr'` |
