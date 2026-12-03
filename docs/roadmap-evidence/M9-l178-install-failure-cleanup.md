@@ -128,7 +128,7 @@ $ git diff --check
 
 ## 10. 边界与未验证
 
-- 插件已发布、spec/cache 落地前的**本地** rename 失败路径（目标路径被目录占位等）未造端到端用例；该分支只由代码路径与 `published_bin_stubs`/`published_plugins` 标记支撑。（已被 task-405 取代：标记已删除，bin 改为最后发布，见 §0）
+- 插件已发布、spec/cache 落地前的**本地** rename 失败路径（目标路径被目录占位等）**已由 task-407 覆盖**：bin 改为最后发布后，该路径收敛为 `publish_bin_stubs` 的迁移中途失败；`spec/m9_install_upgrade_failure_preserves_old_spec.cr` 的 task-407 用例（4 executable，末位 `bin/zeta.bat` 预置为目录）实测抛 `File::AccessDeniedError`，断言 `bin/` 全量快照（含 0.9.0 旧文件字节）与失败前逐键相等、无 gems/spec/cache 残留、plugin 快照恢复；负控为同夹具无冲突时 4 stub + 4 `.bat` 全部发布。证据见 `docs/compat-evidence/2026-12-03.md` 的 `## task-407`。（原表述「未造端到端用例」此前已被 task-405 取代一次：标记已删除、bin 改为最后发布，见 §0）
 - `remove_installed_bin_stub` 的「读内容失败则跳过」分支（权限拒绝）未实测。（该方法已被 task-405 删除；plugin 快照的「读失败则不动」分支同样未实测，见 §0）
 - 插件删除只实测 `.rb`（fake bridge 只写 `.rb`），`.so` 与无后缀分支未实测。
 - 未在原生 POSIX 主机/CI 复跑；未跑全量 `crystal spec`；本结论只覆盖上述 6 + 5 + 63 例与七道门禁。
@@ -142,3 +142,9 @@ $ git diff --check
 - 覆盖：`CELERITE_MAX_PAYLOAD_ENTRY_BYTES` / `CELERITE_MAX_PAYLOAD_TOTAL_BYTES`（十进制字节）可覆盖；空/负数/不可解析值回落编译默认，不抛错。
 - 边界：比较为严格 `>`，恰好等于上限通过；超出一字节失败。入口前检查避免为超限条目创建父目录；失败由既有 `install_file` 清理兜底（`rescue InstallError` + `ensure FileUtils.rm_rf(work)`），安装根不留 gems/spec/cache 残留。
 - 证据：`spec/m9_payload_size_limit_spec.cr` 7 例；门禁与边界/退出码实测见 `docs/compat-evidence/2026-12-03.md` 的 `## task-406`。L178 仍未整体勾选。
+
+## 12. task-407 追加：publish 回滚回归用例（2026-12-04）
+
+- §10 的「本地 rename 失败路径未造端到端用例」一条已由 task-407 关闭（该行已就地改写并保留两次取代指针）：`spec/m9_install_upgrade_failure_preserves_old_spec.cr` 新增 2 例，复用该文件既有 fake bridge 与合成 `.gem` 辅助（未新建文件，理由见 `## task-407` 的落点选择）。
+- 用例 A：4 executable 的 1.0.0 gem + 预置 0.9.0 三份旧 bin 文件 + 末位目标 `bin/zeta.bat` 预置为目录 → `publish_bin_stubs`（`src/celerite/installer.cr:533-557`）第 8 次 rename 抛 `File::AccessDeniedError`；断言 `bin/` 递归全量快照（`<size>:<sha256>` + 目录项）与失败前逐键相等、旧 plugin 字节恢复、gems/spec/cache 无 1.0.0 残留、`installed?` 仍 0.9.0。用例 B 为负控（同夹具无冲突 → 4 stub + 4 `.bat` 全部发布），证明 A 的失败不是夹具自坏。
+- 仍未覆盖：plugins 的 `.so`/无后缀分支、plugin 快照读失败分支、首个 rename 即失败的退化分支、POSIX 主机复跑。`docs/roadmap.md` 一行未改、未勾。
