@@ -134,3 +134,11 @@ $ git diff --check
 - 未在原生 POSIX 主机/CI 复跑；未跑全量 `crystal spec`；本结论只覆盖上述 6 + 5 + 63 例与七道门禁。
 - `clean_partial` 会删除 `cache/<full_name>.gem`：若此前已有成功安装的 cache 而本次重装失败，cache 会被清掉（spec 也随失败删除，`installed?` 为 false，语义自洽）；未构造「先成功、后失败、再安装」的三段用例。
 - 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
+
+## 11. task-406 追加：`.gem` payload 大小上限（2026-12-04）
+
+- 结论：`src/celerite/installer.cr#extract_payload` 在逐文件写盘前检查单文件声明大小（`MAX_PAYLOAD_ENTRY_BYTES = 1_i64 << 30`，1 GiB），并在每次普通文件写盘后按**实际写入字节**累计检查总量（`MAX_PAYLOAD_TOTAL_BYTES = 4_i64 << 30`，4 GiB）；任一越限抛 `InstallError`（exit 5）。目录条目不计入总量。
+- 参考对比：RubyGems 4.0.16 只通过 `limit_read` 约束 metadata(10 MiB, `rubygems/package.rb:541-548`)、checksums(10 MiB, `:580`)、signatures(1 MiB, `:689`)；`extract_tar_gz`（`:745-754`）以 `IO.copy_stream` 复制 `entry.size` 字节，无逐文件/总量 payload 上限。本切片是 celerite 主动加固（roadmap L178「逐文件大小检查」），比参考更严；已在 `extract_payload` 文档注释与 `docs/compat-evidence/2026-12-03.md` 的 `## task-406` 披露。
+- 覆盖：`CELERITE_MAX_PAYLOAD_ENTRY_BYTES` / `CELERITE_MAX_PAYLOAD_TOTAL_BYTES`（十进制字节）可覆盖；空/负数/不可解析值回落编译默认，不抛错。
+- 边界：比较为严格 `>`，恰好等于上限通过；超出一字节失败。入口前检查避免为超限条目创建父目录；失败由既有 `install_file` 清理兜底（`rescue InstallError` + `ensure FileUtils.rm_rf(work)`），安装根不留 gems/spec/cache 残留。
+- 证据：`spec/m9_payload_size_limit_spec.cr` 7 例；门禁与边界/退出码实测见 `docs/compat-evidence/2026-12-03.md` 的 `## task-406`。L178 仍未整体勾选。

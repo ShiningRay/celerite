@@ -15,6 +15,24 @@ module Celerite
   # (pinned observation from the reference oracle). Writes happen into
   # per-gem temp directories and are renamed into place atomically.
   class Installer
+    # Upper bounds for one `.gem` payload (`data.tar.gz`). RubyGems 4.0.16 has
+    # no per-file or total limit for payload extraction: `limit_read`
+    # (`rubygems/package.rb:750-754`) only bounds metadata (10 MiB, `:541-548`),
+    # checksums (10 MiB, `:580`) and signatures (1 MiB, `:689`), while
+    # `extract_tar_gz` copies `entry.size` through `IO.copy_stream` (`:745-747`)
+    # with no cap. These two bounds are therefore celerite's own hardening,
+    # stricter than the reference on purpose: `docs/roadmap.md:178` asks for a
+    # per-entry size check. `i64` keeps the shifts out of Int32 arithmetic.
+    MAX_PAYLOAD_ENTRY_BYTES = 1_i64 << 30 # 1 GiB
+    MAX_PAYLOAD_TOTAL_BYTES = 4_i64 << 30 # 4 GiB
+
+    # Environment overrides, in decimal bytes. Unparseable, empty or negative
+    # values fall back to the compiled defaults instead of failing the install,
+    # so a typo cannot brick every install; tests lower the limits through them
+    # instead of materializing GiB-sized payloads.
+    PAYLOAD_ENTRY_LIMIT_ENV = "CELERITE_MAX_PAYLOAD_ENTRY_BYTES"
+    PAYLOAD_TOTAL_LIMIT_ENV = "CELERITE_MAX_PAYLOAD_TOTAL_BYTES"
+
     getter install_root : String
     getter ruby_abi : String
     getter downloader : Downloader
@@ -635,8 +653,32 @@ module Celerite
       destination_entry
     end
 
+    # Reads a decimal byte limit from *variable*. A missing, empty, unparseable
+    # or negative value falls back to *fallback* instead of raising, so a typo
+    # cannot brick every install; tests lower the effective limits through the
+    # environment rather than materializing GiB-sized payloads. Public so
+    # `spec/m9_payload_size_limit_spec.cr` can assert the fallback table
+    # directly.
+    def self.payload_limit(variable : String, fallback : Int64) : Int64
+      raw = ENV[variable]?
+      return fallback if raw.nil? || raw.empty?
+      value = raw.to_i64?
+      return fallback if value.nil? || value < 0
+      value
+    end
+
     # Extracts `data.tar.gz` from the .gem into destination.
+    #
+    # task-406 hardening: RubyGems bounds metadata/checksums/signatures but not
+    # payload entries (see MAX_PAYLOAD_ENTRY_BYTES), so celerite additionally
+    # caps the largest single entry and the running total of regular-file bytes.
+    # Both comparisons are strict `>`: an entry exactly at the limit is
+    # accepted. The limits are read once per extraction so one payload cannot
+    # be judged against two different configurations.
     private def extract_payload(gem_file : String, destination : String) : Nil
+      entry_limit = Installer.payload_limit(PAYLOAD_ENTRY_LIMIT_ENV, MAX_PAYLOAD_ENTRY_BYTES)
+      total_limit = Installer.payload_limit(PAYLOAD_TOTAL_LIMIT_ENV, MAX_PAYLOAD_TOTAL_BYTES)
+      total_written = 0_i64
       File.open(gem_file, "rb") do |io|
         Tar.each_entry_streaming(io) do |entry, data|
           next unless entry.name == "data.tar.gz"
@@ -645,26 +687,44 @@ module Celerite
             destination_entry = Installer.payload_destination(destination, file_entry.name)
             if file_entry.directory
               Dir.mkdir_p(destination_entry)
-            else
-              parent = File.dirname(destination_entry)
-              Dir.mkdir_p(parent)
-              {% if flag?(:windows) %}
-                # Windows chmod only maps the read-only bit
-                # (crystal/system/win32/file.cr:224-249); keep the previous
-                # creation semantics and do not pretend to set POSIX modes.
-                File.open(destination_entry, "wb") do |target_io|
-                  IO.copy(file_data.not_nil!, target_io)
-                end
-              {% else %}
-                perm = payload_permissions(file_entry.mode)
-                # `perm:` only takes effect when the file is created. A target
-                # left behind by an earlier install keeps its old mode, so
-                # chmod after the copy (RubyGems does the same after writing).
-                File.open(destination_entry, "wb", perm: perm) do |target_io|
-                  IO.copy(file_data.not_nil!, target_io)
-                end
-                File.chmod(destination_entry, perm)
-              {% end %}
+              next
+            end
+            # Check the declared size before touching the filesystem, so a
+            # hostile header cannot make celerite create parent directories for
+            # a payload it is about to refuse.
+            if file_entry.size > entry_limit
+              raise InstallError.new(
+                "gem payload entry '#{file_entry.name}' is #{file_entry.size} bytes, " \
+                "which exceeds the #{entry_limit}-byte per-entry limit (#{PAYLOAD_ENTRY_LIMIT_ENV})")
+            end
+            parent = File.dirname(destination_entry)
+            Dir.mkdir_p(parent)
+            written = 0_u64
+            {% if flag?(:windows) %}
+              # Windows chmod only maps the read-only bit
+              # (crystal/system/win32/file.cr:224-249); keep the previous
+              # creation semantics and do not pretend to set POSIX modes.
+              File.open(destination_entry, "wb") do |target_io|
+                written = IO.copy(file_data.not_nil!, target_io)
+              end
+            {% else %}
+              perm = payload_permissions(file_entry.mode)
+              # `perm:` only takes effect when the file is created. A target
+              # left behind by an earlier install keeps its old mode, so
+              # chmod after the copy (RubyGems does the same after writing).
+              File.open(destination_entry, "wb", perm: perm) do |target_io|
+                written = IO.copy(file_data.not_nil!, target_io)
+              end
+              File.chmod(destination_entry, perm)
+            {% end %}
+            # Accumulate actual bytes rather than declared sizes, so a header
+            # that understates an entry still counts what reached the disk.
+            # Directories returned above, so only regular files are counted.
+            total_written += written.to_i64
+            if total_written > total_limit
+              raise InstallError.new(
+                "gem payload exceeds the total size limit: #{total_written} bytes written, " \
+                "limit #{total_limit} bytes (#{PAYLOAD_TOTAL_LIMIT_ENV})")
             end
           end
           return
