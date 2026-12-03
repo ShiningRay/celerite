@@ -72,6 +72,7 @@ same_array_object=false
 - tar 扩展头 `L`/`x`/`g` 在结构扫描直接判 `corrupt_tar` fail-closed（`src/celerite/gem_package.cr:67-73`）；`Tar.each_entry` 本身支持这些头（`src/celerite/tar.cr:44-59`），两遍扫描口径差异被刻意收窄为「不支持即回退」。RubyGems 只写 plain ustar，正常 `.gem` 不受影响。
 - 每次 getter 复制意味着 `plan.executables.object_id` 不稳定；这是有意行为，调用方不应缓存数组身份。代码注释已声明（`src/celerite/install_plan.cr:5-13`）。
 - 不可变性只覆盖公开 API。`Dependency` 的 `Struct#==`/`hash` 读取内部数组，仍为内容比较；未提供绕过 getter 的写入口。
+- task-395 核验 caveat：task-395 把 `InstallPlan::Dependency` 由 `record` 改为显式 `struct` 以实现深度不可变，record 自动生成的 `clone` 随之消失；仓库内当前无调用点（`git grep -nE "copy_with|\.clone\b" -- "*.cr"` 无命中），若后续出现调用方需补回或改用 `dup`。
 
 ## 7. 新增 spec（`spec/static_gemspec_spec.cr`，+51/−0）
 
