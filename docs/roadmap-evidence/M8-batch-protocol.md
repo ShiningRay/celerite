@@ -224,6 +224,9 @@ task-385 加了版本字段与顶层平台。**已实现**的字段按下表；�
 - `schema` 与 `platform` 描述的是**载荷**而非 Gemfile：缓存命中时两者与 `plugins` 一样为 `nil`（`client.cr:1076-1092`），命中只重放求值结果，不伪造应答方身份。
 - 唯一序列化器是 `bridge_serialize_evaluation`（`server.rb:369-414`），`evaluate_gemfile` 与 `evaluate_batch` 共用，因此加字段后两者无 `include` 时仍逐字节等价（`spec/m8_batch_eval_spec.cr` 的 "returns the evaluate_gemfile bytes when include is absent"）。
 
+- **旧提交字节已变**：`bridge_serialize_evaluation`（`server.rb:369-414`）由 `evaluate_gemfile`（调用点 `:895-900`）与 `evaluate_batch`（`:933-949`）共用，故 task-385 加入 `schema`/`platform` 后，`evaluate_gemfile` 的响应字节相对 `1e66e46` 已变，不只是 batch 的。属**兼容向**增量：`client.cr:757-772` 的 `GemfileEvaluation` 无这两键，`JSON::Serializable` 默认忽略未知键。
+- 因此上一条的「逐字节等价」仅指**同一提交内**两个 op 之间；`spec/m8_batch_eval_spec.cr:222-234`/`:423` **未证明与加字段前相等**。
+
 ### 5.2 错误形状
 
 完全复用现有信封，不新增字段：
