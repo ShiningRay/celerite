@@ -242,8 +242,7 @@ module Celerite
       Dir.mkdir_p(spec_dir)
 
       executable_names = [] of String
-      published_bin_stubs = [] of String
-      published_plugins = false
+      plugin_snapshot : Hash(String, String?)? = nil
 
       begin
         target_cache = File.join(@install_root, "cache")
@@ -279,11 +278,12 @@ module Celerite
           end
         end
 
-        # Publish in reference order (rubygems/installer.rb:289-293):
-        # build extensions -> generate_plugins -> write_spec -> write_cache_file.
-        # Bin stubs are moved in before the specification and the cache, matching
-        # RubyGems' generate_bin position (installer.rb:286) and guaranteeing no
-        # executable is visible without its specification.
+        # Publish the version-scoped artifacts in reference order
+        # (rubygems/installer.rb:289-293): build extensions -> generate_plugins ->
+        # write_spec -> write_cache_file. Bin stubs are moved into place only
+        # after all of the above, so a failure at any earlier point leaves the
+        # installed `bin/` tree byte-for-byte untouched (an upgrade attempt that
+        # fails must not touch the previously installed version's stubs).
         FileUtils.mkdir_p(target_cache)
         FileUtils.mkdir_p(target_gems)
         FileUtils.mkdir_p(target_specs)
@@ -317,74 +317,51 @@ module Celerite
         # the generated `require_relative` points at the final `gems/` directory.
         # RubyGems writes plugins directly into `plugins/`, so they become visible
         # here; ordering them before spec/cache matches the reference publish tail.
+        # Snapshot this gem's plugin files first: on failure only attempt-created
+        # files are removed and overwritten ones are restored (see
+        # `cleanup_plugins`), so an older version's plugin survives a failed
+        # upgrade byte-for-byte.
+        plugin_snapshot = snapshot_plugins(name)
         plugin_result = @bridge.generate_plugins(
           gem_file, @install_root, final_gem_dir
         )
         if error = plugin_result["error"]?
           raise Error.new("plugin generation failed for #{full_name}: #{error.as_s}")
         end
-        published_plugins = true
-
-        # Bin stubs depend on the installed gem dir being in place and are
-        # published before the specification so no executable is visible without
-        # its spec. The reference generates bin stubs even earlier
-        # (generate_bin before build_extensions); generating into the temp dir
-        # above preserves that failure-is-clean property while publish stays late.
-        if Dir.exists?(bin_dir) && !Dir.empty?(bin_dir)
-          FileUtils.mkdir_p(target_bin)
-          Dir.children(bin_dir).each do |child|
-            target = File.join(target_bin, child)
-            File.delete(target) if File.file?(target)
-            File.rename(File.join(bin_dir, child), target)
-            published_bin_stubs << child
-          end
-        end
 
         target_spec = File.join(target_specs, "#{full_name}.gemspec")
         File.delete(target_spec) if File.file?(target_spec)
         File.rename(spec_destination, target_spec)
 
-        # Cache is the reference's final publish step (write_cache_file) and the
-        # last artifact a reader should observe. Publishing it last keeps a
-        # mid-failure install from looking cache-complete.
         target_gem_file = File.join(target_cache, "#{full_name}.gem")
         File.delete(target_gem_file) if File.file?(target_gem_file)
         File.rename(File.join(cache_dir, "#{full_name}.gem"), target_gem_file)
+
+        # Bin stubs are published last. They are the only artifact that shares a
+        # path with a different version of the same gem (`bin/<exe>`), so moving
+        # them last means an earlier failure never touches an installed version's
+        # stubs; no post-hoc deletion/restore is needed. `publish_bin_stubs`
+        # restores the targets it moved aside if the final move fails midway.
+        publish_bin_stubs(bin_dir, target_bin, File.join(work, "bin-backup"))
 
         true
       rescue ex : InstallError
         # Native-extension failures keep the partially installed gem for
         # inspection (reference: "Gem files will remain installed in 鈥?for
         # inspection."); only the installed specification stays absent so
-        # `installed?` remains false. Everything else published before the
-        # failure (cache/bin/plugins/extensions) is residue and must be removed.
-        clean_partial(name, full_name, executables: executable_names, keep_gem_dir: true)
+        # `installed?` remains false. Plugins were not generated yet at this
+        # point (`plugin_snapshot` is nil), and `bin/` is never touched before
+        # the final publish step, so neither can contain residue.
+        clean_partial(name, full_name, plugin_snapshot: plugin_snapshot, keep_gem_dir: true)
         raise ex
       rescue ex
-        # Failure cleanup: remove every published artifact. `published_bin_stubs`
-        # and `published_plugins` distinguish "moved into @install_root" from
-        # "still in the temp work dir", which the ensure block already removes.
-        if !published_bin_stubs.empty? || published_plugins
-          FileUtils.rm_rf(File.join(@install_root, "gems", full_name))
-          FileUtils.rm_rf(File.join(@install_root, "extensions", Gem::Platform.local.to_s, @ruby_abi, full_name))
-          spec_path = File.join(@install_root, "specifications", "#{full_name}.gemspec")
-          File.delete(spec_path) if File.file?(spec_path)
-          cache_path = File.join(@install_root, "cache", "#{full_name}.gem")
-          File.delete(cache_path) if File.file?(cache_path)
-          bindir = File.join(@install_root, "bin")
-          published_bin_stubs.each do |stub|
-            remove_installed_bin_stub(bindir, stub, name)
-          end
-          if published_plugins
-            plugins_dir = File.join(@install_root, "plugins")
-            {"", ".rb", ".so"}.each do |suffix|
-              plugin = File.join(plugins_dir, "#{name}_plugin#{suffix}")
-              File.delete(plugin) if File.file?(plugin)
-            end
-          end
-        else
-          clean_partial(name, full_name, executables: executable_names)
-        end
+        # Failure cleanup: remove only the artifacts this attempt created.
+        # gems/extensions/spec/cache are version-scoped by `full_name`; plugins
+        # are cleaned against the pre-generation snapshot (see
+        # `cleanup_plugins`); `bin/` is not cleaned at all because
+        # `publish_bin_stubs` is the sole writer and rolls its own partial move
+        # back before raising.
+        clean_partial(name, full_name, plugin_snapshot: plugin_snapshot)
         raise ex
       ensure
         FileUtils.rm_rf(work)
@@ -456,17 +433,19 @@ module Celerite
       Installer.failure_tree(name, entries, gemfile_name)
     end
 
-    # Complete failure cleanup: remove any artifact that a partial install may
-    # have published so the next install sees a clean slate. `installed?` stays
-    # semantics-only (spec+gems) — callers decide what "clean enough" means for
-    # their failure mode — but the on-disk residue is fully removed. Bin stubs
-    # are deleted only for this gem's executables and only when the on-disk stub
-    # still looks like the RubyGems wrapper for this gem, so a same-named
-    # executable owned by another gem is not clobbered. Plugin files follow
-    # RubyGems' `#{name}_plugin{,.rb,.so}` naming
-    # (`installer_uninstaller_utils.rb`).
+    # Failure cleanup: remove the artifacts a failed attempt may have published
+    # for `full_name`, so the next install sees a clean slate. gems/extensions/
+    # spec/cache are version-scoped by `full_name`, so deleting them cannot touch
+    # a previously installed version. `bin/` is deliberately not touched here:
+    # stubs are the only shared-path artifact, and `publish_bin_stubs` moves them
+    # into place only after everything else succeeded. Plugins are shared by gem
+    # name, so they are cleaned against the pre-generation snapshot: files that
+    # already existed are restored byte-for-byte and never removed; only files
+    # this attempt created are deleted. `installed?` stays semantics-only
+    # (spec+gems) — callers decide what "clean enough" means for their failure
+    # mode.
     private def clean_partial(name : String, full_name : String,
-                              executables : Array(String) = [] of String,
+                              plugin_snapshot : Hash(String, String?)? = nil,
                               keep_gem_dir : Bool = false) : Nil
       FileUtils.rm_rf(File.join(@install_root, "gems", full_name)) unless keep_gem_dir
       FileUtils.rm_rf(File.join(@install_root, "extensions", Gem::Platform.local.to_s, @ruby_abi, full_name))
@@ -474,51 +453,89 @@ module Celerite
       File.delete(spec_path) if File.file?(spec_path)
       cache_path = File.join(@install_root, "cache", "#{full_name}.gem")
       File.delete(cache_path) if File.file?(cache_path)
-      unless executables.empty?
-        bindir = File.join(@install_root, "bin")
-        executables.each do |executable|
-          remove_installed_bin_stub(bindir, executable, name)
-        end
-      end
-      plugins_dir = File.join(@install_root, "plugins")
-      {"", ".rb", ".so"}.each do |suffix|
-        plugin = File.join(plugins_dir, "#{name}_plugin#{suffix}")
-        File.delete(plugin) if File.file?(plugin)
-      end
+      cleanup_plugins(name, plugin_snapshot) if plugin_snapshot
     end
 
-    # Delete one installed bin stub only when it belongs to `name`. RubyGems app
-    # scripts carry an "installed as part of a gem" header and a
-    # Gem.activate_and_load_bin_path call naming the gem; Windows `.bat` stubs
-    # are paired with the script and carry no gem marker, so they are only
-    # removed when the script is removed (or was already absent and the script
-    # path is being cleaned as a pair).
-    private def remove_installed_bin_stub(bindir : String, executable : String, name : String) : Nil
-      stub = File.join(bindir, executable)
-      removed_script = false
-      if File.file?(stub)
+    # Plugin files RubyGems treats as belonging to gem `name`
+    # (`installer_uninstaller_utils.rb:24-25` globs `#{spec.name}` plus
+    # `Gem.plugin_suffix_pattern` = `_plugin{,.rb,.so}`).
+    private def plugin_paths(name : String) : Array(String)
+      plugins_dir = File.join(@install_root, "plugins")
+      {"", ".rb", ".so"}.map { |suffix| File.join(plugins_dir, "#{name}_plugin#{suffix}") }.to_a
+    end
+
+    # Contents of this gem's plugin files before `generate_plugins` runs. The
+    # bridge writes plugins directly into `<install_root>/plugins`, so a failure
+    # can leave a partially written file even when the write never completed. A
+    # file that exists but cannot be read is recorded as `nil`: nothing may
+    # overwrite or delete it, because its pre-attempt content is unknown.
+    private def snapshot_plugins(name : String) : Hash(String, String?)
+      snapshot = {} of String => String?
+      plugin_paths(name).each do |path|
+        next unless File.file?(path)
         begin
-          content = File.read(stub)
-          if bin_stub_owned_by?(content, name)
-            File.delete(stub)
-            removed_script = true
+          snapshot[path] = File.read(path)
+        rescue
+          snapshot[path] = nil
+        end
+      end
+      snapshot
+    end
+
+    # Failure cleanup for plugins, keyed on the pre-generation snapshot. A file
+    # present before this attempt is restored byte-for-byte and never removed —
+    # it belongs to a previously installed version, which a failed upgrade must
+    # preserve. A file absent from the snapshot was created by this attempt and
+    # is deleted so no half-written plugin remains.
+    private def cleanup_plugins(name : String, snapshot : Hash(String, String?)) : Nil
+      plugin_paths(name).each do |path|
+        begin
+          if snapshot.has_key?(path)
+            original = snapshot[path]
+            # Unreadable before the attempt: leave it alone rather than risk
+            # destroying a version we cannot restore.
+            next if original.nil?
+            next if File.file?(path) && File.read(path) == original
+            File.write(path, original)
+          elsif File.file?(path)
+            File.delete(path)
           end
         rescue
-          # Never remove an unreadable same-named file on a best-effort cleanup.
+          # Best-effort: never let cleanup mask the original install failure.
         end
-      else
-        removed_script = true
       end
-      return unless removed_script
-      bat = "#{stub}.bat"
-      File.delete(bat) if File.file?(bat)
     end
 
-    private def bin_stub_owned_by?(content : String, name : String) : Bool
-      content.includes?("Gem.activate_and_load_bin_path('#{name}',") ||
-        content.includes?("Gem.activate_and_load_bin_path(\"#{name}\",") ||
-        content.includes?("The application '#{name}' is installed as part of a gem") ||
-        content.includes?("The application \"#{name}\" is installed as part of a gem")
+    # Move the generated bin stubs from the temp `source_dir` into
+    # `<install_root>/bin`, which is the last publish step of a successful
+    # install. Called only after gems/extensions/plugins/spec/cache are in place,
+    # so a failure anywhere earlier leaves `bin/` untouched. If the move itself
+    # fails midway, the stubs moved aside into `backup_dir` are restored before
+    # the error propagates.
+    private def publish_bin_stubs(source_dir : String, target_dir : String, backup_dir : String) : Nil
+      return unless Dir.exists?(source_dir) && !Dir.empty?(source_dir)
+      FileUtils.mkdir_p(target_dir)
+      FileUtils.mkdir_p(backup_dir)
+      moved = [] of String
+      begin
+        Dir.children(source_dir).each do |child|
+          target = File.join(target_dir, child)
+          backup = File.join(backup_dir, child)
+          File.rename(target, backup) if File.file?(target)
+          # Record the child before moving the new stub in: if that second
+          # rename fails, the rollback below must still restore the backup.
+          moved << child
+          File.rename(File.join(source_dir, child), target)
+        end
+      rescue ex
+        moved.reverse_each do |child|
+          target = File.join(target_dir, child)
+          backup = File.join(backup_dir, child)
+          File.delete(target) if File.file?(target)
+          File.rename(backup, target) if File.file?(backup)
+        end
+        raise ex
+      end
     end
 
     # PATH/GIT source gems are not downloaded; the reference leaves the

@@ -1,9 +1,15 @@
 # M9 L178 安装失败清理与发布次序证据（task-403）
 
+## 0. task-405 更正（2026-12-04）
+
+- task-403 的 `clean_partial` 无版本概念（bin stub 与 plugins 只按 gem `name` 匹配），且 bin stub 在 `generate_plugins` 之前就已发布并覆盖旧文件；因此「0.9.0 已装、1.0.0 升级在 plugins 阶段失败」时，旧版本的 `bin/<exe>`、`bin/<exe>.bat`、`plugins/<name>_plugin.rb` 会被当成本次残留删除。§1「六类不留残留」、§5 bin 行、§10 第 1/2 条所述 `published_bin_stubs`/`published_plugins` 判断与 `remove_installed_bin_stub` 守卫均已被 task-405 取代。
+- task-405 修法：bin stubs 改为等 gems/extensions/plugins/spec/cache 全部发布成功后才从临时目录迁入 `@install_root/bin`（`publish_bin_stubs`，迁移中途失败自行回滚）；plugins 在 `generate_plugins` 前快照本 gem 的 `_plugin{,.rb,.so}` 内容，失败时只删快照之外的新文件、按快照恢复被覆盖的旧文件；`clean_partial` 不再触碰 `bin/`。`remove_installed_bin_stub`/`bin_stub_owned_by?` 已删除。
+- 证据与实测矩阵见 `docs/compat-evidence/2026-12-03.md` 的 `## task-405`；本节只加更正指针，§2–§10 原文保留为 task-403 历史记录。
+
 ## 1. 结论
 
-- task-403 把 `src/celerite/installer.cr` 的失败清理补全为「gems 目录、extensions 目录、spec、`cache/<full_name>.gem`、本 gem executables 的 bin stub（含 `.bat`）、`plugins/<name>_plugin{,.rb,.so}`」六类不留残留；同名但不属于本 gem 的 bin stub 与其它 gem 的 plugin 不动。
-- 发布次序对齐 RubyGems：`generate_plugins → spec → cache(last)`，bin 仍在 spec 前；cache 是最后一次 rename。
+- task-403 把 `src/celerite/installer.cr` 的失败清理补全为「gems 目录、extensions 目录、spec、`cache/<full_name>.gem`、本 gem executables 的 bin stub（含 `.bat`）、`plugins/<name>_plugin{,.rb,.so}`」六类不留残留；同名但不属于本 gem 的 bin stub 与其它 gem 的 plugin 不动。（task-405 更正：该清理在升级场景会误删已装旧版本的 bin/plugin，见 §0）
+- 发布次序对齐 RubyGems：`generate_plugins → spec → cache(last)`，bin 仍在 spec 前；cache 是最后一次 rename。（task-405 更正：bin 改为 cache 之后最后发布，见 §0）
 - 成功路径用户可见结果不变：产物字节、最终布局、`install_file` 返回值、CLI 退出码与文案均未改；`installed?` 仍只看 spec + gems 目录。
 - `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落下「失败清理 + 发布次序」这一片，逐文件权限/大小检查、临时目录、原样 rename 的整体验收仍未完成。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
@@ -45,7 +51,7 @@
 | gems 目录 | `extract_files` | `:294` rename | 一致（先落地，插件 `require_relative` 指向最终路径） |
 | 扩展构建 | `build_extensions` | `:297-313` | 一致 |
 | build_info | `write_build_info_file` | 无 | 本仓不写 build_info，不伪造该产物 |
-| bin | `generate_bin` | `:271-277` 生成 + `:333-341` 迁移 | 生成先于 plugins；迁移推迟到 plugins 成功后，仅为失败零残留 |
+| bin | `generate_bin` | `:271-277` 生成 + `:333-341` 迁移 | 生成先于 plugins；迁移推迟到 plugins 成功后，仅为失败零残留（task-405 起迁移再推迟到 cache 之后，见 §0） |
 | plugins | `generate_plugins` | `:320-326` | 一致 |
 | spec | `write_spec` | `:343-345` | 一致（在 plugins 之后） |
 | cache | `write_cache_file`（最后） | `:350-352`（最后） | 一致 |
@@ -122,8 +128,8 @@ $ git diff --check
 
 ## 10. 边界与未验证
 
-- 插件已发布、spec/cache 落地前的**本地** rename 失败路径（目标路径被目录占位等）未造端到端用例；该分支只由代码路径与 `published_bin_stubs`/`published_plugins` 标记支撑。
-- `remove_installed_bin_stub` 的「读内容失败则跳过」分支（权限拒绝）未实测。
+- 插件已发布、spec/cache 落地前的**本地** rename 失败路径（目标路径被目录占位等）未造端到端用例；该分支只由代码路径与 `published_bin_stubs`/`published_plugins` 标记支撑。（已被 task-405 取代：标记已删除，bin 改为最后发布，见 §0）
+- `remove_installed_bin_stub` 的「读内容失败则跳过」分支（权限拒绝）未实测。（该方法已被 task-405 删除；plugin 快照的「读失败则不动」分支同样未实测，见 §0）
 - 插件删除只实测 `.rb`（fake bridge 只写 `.rb`），`.so` 与无后缀分支未实测。
 - 未在原生 POSIX 主机/CI 复跑；未跑全量 `crystal spec`；本结论只覆盖上述 6 + 5 + 63 例与七道门禁。
 - `clean_partial` 会删除 `cache/<full_name>.gem`：若此前已有成功安装的 cache 而本次重装失败，cache 会被清掉（spec 也随失败删除，`installed?` 为 false，语义自洽）；未构造「先成功、后失败、再安装」的三段用例。
