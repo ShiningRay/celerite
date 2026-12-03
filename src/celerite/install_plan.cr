@@ -2,6 +2,16 @@ module Celerite
   # Immutable description of a single-gem install derived purely from
   # metadata.gz. Never mutates after construction.
   #
+  # Immutability strategy: arrays are copied on the way in (constructor) and
+  # copied on the way out (every getter call). A caller therefore never holds
+  # a reference to the stored array: `plan.executables << "x"` appends to a
+  # discarded copy, and a struct copy (`copy = plan`) only shares arrays that
+  # remain unreachable from outside. The getters keep returning `Array(...)`,
+  # so `StaticGemspec` and existing call sites compile unchanged; the copy
+  # cost is bounded because a plan holds only a handful of small arrays.
+  # `Tuple`/`StaticArray` returns were rejected because they would change the
+  # published getter types and break callers that assign the arrays.
+  #
   # This is a data boundary only: `Installer` does not consume it yet. The
   # plan deliberately carries nothing that is not present in the gemspec
   # (download URLs, checksums, signatures, and install actions are not
@@ -9,7 +19,28 @@ module Celerite
   struct InstallPlan
     SCHEMA_VERSION = 1
 
-    record Dependency, name : String, type : String, requirements : Array(String)
+    # A gemspec dependency. `requirements` is copied on construction and on
+    # every read, so callers cannot mutate the stored requirement strings.
+    # Value equality is inherited from `Struct` and compares the stored
+    # arrays by content.
+    struct Dependency
+      getter name : String
+      getter type : String
+
+      def initialize(@name : String, @type : String, requirements : Array(String))
+        @requirements = requirements.dup
+      end
+
+      def requirements : Array(String)
+        @requirements.dup
+      end
+    end
+
+    @executables : Array(String)
+    @extensions : Array(String)
+    @require_paths : Array(String)
+    @dependencies : Array(Dependency)
+    @licenses : Array(String)
 
     getter schema_version : Int32
     getter name : String
@@ -17,14 +48,29 @@ module Celerite
     getter platform : String
     getter full_name : String
     getter bindir : String
-    getter executables : Array(String)
-    getter extensions : Array(String)
-    getter require_paths : Array(String)
-    getter dependencies : Array(Dependency)
     getter required_ruby_version : String?
     getter required_rubygems_version : String?
-    getter licenses : Array(String)
     getter has_native_extensions : Bool
+
+    def executables : Array(String)
+      @executables.dup
+    end
+
+    def extensions : Array(String)
+      @extensions.dup
+    end
+
+    def require_paths : Array(String)
+      @require_paths.dup
+    end
+
+    def dependencies : Array(Dependency)
+      @dependencies.dup
+    end
+
+    def licenses : Array(String)
+      @licenses.dup
+    end
 
     def initialize(
       @name : String,
@@ -45,7 +91,7 @@ module Celerite
       @require_paths = require_paths.dup
       @licenses = licenses.dup
       @dependencies = dependencies.map do |dependency|
-        Dependency.new(dependency.name, dependency.type, dependency.requirements.dup)
+        Dependency.new(dependency.name, dependency.type, dependency.requirements)
       end
       @full_name = if @platform == "ruby"
                      "#{@name}-#{@version}"

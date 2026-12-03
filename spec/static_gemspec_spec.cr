@@ -344,4 +344,55 @@ describe Celerite::StaticGemspec do
     native = Celerite::InstallPlan.new(name: "demo", version: "1.0.0", platform: "x86_64-linux")
     native.full_name.should eq("demo-1.0.0-x86_64-linux")
   end
+
+  it "does not let callers mutate executables through the getter" do
+    plan = Celerite::InstallPlan.new(
+      name: "demo",
+      version: "1.0.0",
+      executables: ["bin/demo"],
+    )
+
+    returned = plan.executables
+    returned << "bin/injected"
+
+    plan.executables.should eq(["bin/demo"])
+
+    first = plan.executables
+    second = plan.executables
+    first.object_id.should_not eq(second.object_id)
+  end
+
+  it "does not let callers mutate dependency requirements through the getter" do
+    dependency = Celerite::InstallPlan::Dependency.new("dep", "runtime", [">= 1.0"])
+    plan = Celerite::InstallPlan.new(name: "demo", version: "1.0.0", dependencies: [dependency])
+
+    returned = plan.dependencies
+    returned.first.requirements << ">= 9"
+    returned.clear
+
+    plan.dependencies.size.should eq(1)
+    plan.dependencies.first.requirements.should eq([">= 1.0"])
+
+    first = plan.dependencies.first.requirements
+    second = plan.dependencies.first.requirements
+    first.object_id.should_not eq(second.object_id)
+  end
+
+  it "keeps a struct copy from mutating the original through getters" do
+    plan = Celerite::InstallPlan.new(
+      name: "demo",
+      version: "1.0.0",
+      executables: ["bin/demo"],
+      dependencies: [Celerite::InstallPlan::Dependency.new("dep", "runtime", [">= 1.0"])],
+    )
+
+    copy = plan
+    copy.executables << "bin/copied"
+    copy.dependencies.first.requirements << ">= 9"
+
+    plan.executables.should eq(["bin/demo"])
+    plan.dependencies.first.requirements.should eq([">= 1.0"])
+    copy.executables.should eq(["bin/demo"])
+    copy.dependencies.first.requirements.should eq([">= 1.0"])
+  end
 end
