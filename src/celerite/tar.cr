@@ -99,7 +99,9 @@ module Celerite
     # Iterates entries of a tar stream, yielding (Entry, data_io_or_nil) where
     # regular-file data is a bounded read-only view over the underlying IO.
     # The view is drained after the block returns (including on exception) so
-    # the next tar header stays aligned.
+    # the next tar header stays aligned. When the block raised, a drain failure
+    # is suppressed: the block's exception is the one callers must see (for the
+    # payload extractor that is `InstallError`, exit 5, not a tar truncation).
     def self.each_entry_streaming(io : IO, & : Entry, IO? ->) : Nil
       each_entry_common(io, materialize: false) do |entry, data|
         yield entry, data
@@ -142,10 +144,24 @@ module Celerite
             reader = BoundedReader.new(io, header.size)
             begin
               yield Entry.new(entry_name, header.size, false, header.mode), reader
-            ensure
-              reader.drain
-              skip_padding(io, header.size)
+            rescue ex
+              # The block failed (the payload extractor raises `InstallError`
+              # for an oversized entry). Draining still *attempts* to realign
+              # the stream for callers that keep reading, but a truncation
+              # discovered here must not replace the original error: doing so
+              # masked exit 5 as a tar error and sent the CLI down the generic
+              # exit-1 path (task-408).
+              begin
+                reader.drain
+                skip_padding(io, header.size)
+              rescue
+                # Deliberately ignored: `ex` below is the error that matters.
+              end
+              raise ex
             end
+            # Normal exit: a truncated entry or padding is a genuine error.
+            reader.drain
+            skip_padding(io, header.size)
           end
           next
         end
@@ -170,7 +186,7 @@ module Celerite
       return nil if name.empty? && size_field.empty?
 
       mode = parse_mode(header[100, 8])
-      size = parse_size(size_field)
+      size = parse_size(header[124, 12])
       full_name = prefix.empty? ? name : "#{prefix}/#{name}"
       kind = classify_entry(typeflag, full_name, linkname)
       Header.new(name, full_name, size, typeflag, linkname, mode, kind)
@@ -203,9 +219,37 @@ module Celerite
       data
     end
 
-    private def self.parse_size(field : String) : Int64
-      return 0_i64 if field.empty?
-      field.to_i64?(base: 8) || 0_i64
+    # Parses the 12-byte tar size field at offset 124. POSIX tar writes it as
+    # octal ASCII digits, NUL/space padded. GNU's base-256 extension (first
+    # byte's high bit set) and any non-octal byte are rejected rather than
+    # treated as 0: silently reading a malformed size as an empty entry let the
+    # payload limit check see 0 bytes and accept an entry the header never
+    # described (task-408).
+    private def self.parse_size(field : Bytes) : Int64
+      if !field.empty? && (field[0] & 0x80_u8) != 0
+        raise Error.new("unsupported base-256 size field: #{String.new(field).inspect}")
+      end
+
+      value = 0_i64
+      digits = 0
+      terminated = false
+      field.each do |byte|
+        if byte >= 0x30_u8 && byte <= 0x37_u8
+          if terminated
+            raise Error.new("invalid octal size field: #{String.new(field).inspect}")
+          end
+          value = value * 8 + byte.to_i64 - 0x30_i64
+          digits += 1
+        elsif byte == 0x00_u8 || byte == 0x20_u8
+          terminated = true if digits > 0
+        else
+          raise Error.new("invalid octal size field: #{String.new(field).inspect}")
+        end
+      end
+      if digits == 0
+        raise Error.new("invalid octal size field: #{String.new(field).inspect}")
+      end
+      value
     end
 
     # Parses the 8-byte tar mode field at offset 100. POSIX tar writes it as
