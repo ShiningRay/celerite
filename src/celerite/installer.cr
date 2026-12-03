@@ -442,12 +442,18 @@ module Celerite
 
     # Resolves a payload entry name inside *destination*, rejecting paths that
     # escape the extraction root. Exposed as a class method so the guard is
-    # testable without a bridge-backed install; semantics and message are
-    # unchanged from the previous inline check.
+    # testable without a bridge-backed install. The rejection message is
+    # unchanged from the previous inline check; only the containment test is
+    # stricter.
     def self.payload_destination(destination : String, entry_name : String) : String
       root = File.expand_path(destination)
       destination_entry = File.expand_path(entry_name, destination)
-      unless destination_entry.starts_with?(root)
+      # A plain string prefix is not enough: a sibling like `<root>-evil/x`
+      # also starts with `<root>`. Compare path components instead; on Windows
+      # `Path#relative_to?` folds case and accepts both separators, and `..`
+      # as the first component means the entry resolves outside the root.
+      relative = Path[destination_entry].relative_to?(Path[root])
+      if relative.nil? || relative.parts.first? == ".."
         raise Error.new("path traversal in gem payload: #{entry_name}")
       end
       destination_entry

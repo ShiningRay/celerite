@@ -183,9 +183,10 @@ describe Celerite::Tar do
         {name: "ok.txt", content: "still-ok".to_slice, typeflag: '0'},
       ])
 
+      io = IO::Memory.new(tar)
       seen = [] of String
       expect_raises(Exception, "boom") do
-        Celerite::Tar.each_entry_streaming(IO::Memory.new(tar)) do |entry, data|
+        Celerite::Tar.each_entry_streaming(io) do |entry, data|
           seen << entry.name
           if entry.name == "boom.bin"
             buf = Bytes.new(4)
@@ -196,13 +197,17 @@ describe Celerite::Tar do
       end
       seen.should eq(["boom.bin"])
 
-      # A fresh read should still see both entries - proves stream alignment
-      # in a normal (no-exception) consumer.
-      names = [] of String
-      Celerite::Tar.each_entry_streaming(IO::Memory.new(tar)) do |entry, _data|
-        names << entry.name
+      # Continue on the SAME underlying IO: the ensure drained `boom.bin` and
+      # skipped its padding, so the next header must be `ok.txt` with its full
+      # content. A fresh IO would not prove the stream stayed aligned.
+      next_names = [] of String
+      next_contents = [] of String
+      Celerite::Tar.each_entry_streaming(io) do |entry, data|
+        next_names << entry.name
+        next_contents << data.not_nil!.gets_to_end
       end
-      names.should eq(["boom.bin", "ok.txt"])
+      next_names.should eq(["ok.txt"])
+      next_contents.should eq(["still-ok"])
     end
   end
 
