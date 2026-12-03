@@ -7,39 +7,40 @@
 
 | 行 | 判据（原文摘要） | 判定 | 缺项 | 一句话理由 |
 |---|---|---|---|---|
-| L161 | 版本化批次级求值协议 | 不可勾 | 3 | 版本化与 `evaluate_batch` 已落地，但插件声明与运行平台不在同一次导出内，「一次提交完整候选集」按设计未实现。 |
+| L161 | 版本化批次级求值协议 | 已勾（task-394，附强制披露：命令级未启用；L168 未满足） | 0（协议定义）/ 命令级未启用 | 版本化、七类一次导出、插件 section 与单次候选集提交均已落地；生产入口仍只请求 fingerprint+gemspecs，见 `M8-l161-closure-audit.md` task-394 节。 |
 | L162 | 求值指纹 | 不可勾 | 2 | 指纹覆盖 Gemfile/eval 链/gemspec/版本，ENV 由缓存键全量覆盖；配置与 ABI 未入键。 |
 | L163 | 桥复用与可观测性 | 不可勾 | 1 | 复用/idle/超时/结构化错误/统计均有实现与 spec，唯「批量大小控制」无实现。 |
 | L164 | 无变化 `lock`/`install` 走快路径 | 不可勾 | 2 | 两条命令都在空操作短路之前起桥（`lock` 1 proc/2 rpc、`install` 1 proc/9 rpc）。 |
 | L165 | 持久化解析/安装计划缓存 | 已勾（task-384，附强制披露：HEAD 全量 5F/6E、CI 不跑全量、12 项未验证） | — | 见 task-384 审计：五子句均满足；未验证边界见该节披露 12 条。 |
 | L166 | 只读命令索引复用 + Rails 规模性能对照 | 已勾（task-376，附边界：L168 未满足） | 2 | 仅 `list` 无组选择零 spawn；`check`/`show` 仍起桥；无任何 Rails 规模 wall/CPU/RSS+RPC+I/O 报告。task-241 已提供 `docs/roadmap-evidence/M8-rails-bench.md` 的 Rails 8.0.2 三档壁钟/CPU/峰值 RSS+RPC 对照与两侧退出码比对（YJIT 本机不可验证、I/O 未采集），故「无报告」一项已改观，但该分句仍不成立。 |
 
-缺项合计 15（task-238 历史快照）。六行无一可勾（task-384 后 L165 已勾，其余四行仍不可勾）。
+缺项合计 15（task-238 历史快照）。当前六行：L161 已勾（task-394）、L165 已勾（task-384）、L166 已勾（task-376）；L162/L163/L164 仍不可勾。
 
 > task-376（HEAD `ad3fce5`）：`docs/roadmap.md:166` 已按字面口径勾选（`- [x]`，附边界：L168 未满足）；其余五行仍不可勾。本表其余内容保持 task-238 @ `05402b6` 的历史快照口径。
 > task-384（HEAD `1a8fd64`）：`docs/roadmap.md:165` 已按字面口径勾选（`- [x]`）。强制披露：HEAD 全量 `1533 examples, 5 failures, 6 errors, 2 pending`、CI 不跑全量、12 项未验证；不表示 M8 完成或 L168 满足。详见 `M8-l165-closure-audit.md` 文末 task-384 节。
+> task-394（HEAD `d118a19`）：`docs/roadmap.md:161` 已按字面口径勾选（`- [x]`）。强制披露 10 条见 `M8-l161-closure-audit.md` 的「task-394 L161 勾选裁定」节；不表示 M8 完成或 L168 满足。
 
 ## 1. L161 — 版本化、批次级求值协议
 
-> 原文（逐字）：`- [ ] 定义版本化、批次级求值协议：一次导出完整 dependencies、groups、source、autorequire、platform、Ruby 约束和插件声明；一次提交完整候选集并返回解，禁止在 PubGrub 循环中逐版本跨桥。`
+> 原文（逐字，task-394 后复选框已为 `[x]`）：`- [x] 定义版本化、批次级求值协议：一次导出完整 dependencies、groups、source、autorequire、platform、Ruby 约束和插件声明；一次提交完整候选集并返回解，禁止在 PubGrub 循环中逐版本跨桥。`
 
 ### 分句判定
 
 | # | 分句 | 判定 | 证据 / 缺口 |
 |---|---|---|---|
-| 1 | 定义版本化、批次级求值协议 | 满足 | `C-M8-1-003`（`PROTOCOL = 2`、`PROTOCOL_MIN = 1`、`BRIDGE_PROTO = 2`、`BRIDGE_PROTO_SUPPORTED = [1, 2]`、`ping.features`，见 `src/celerite/bridge/client.cr:14-15`、`assets/bridge/server.rb:32-48`）+ `C-M8-1-004`（`evaluate_batch` 单请求）；`spec/m8_bridge_proto_spec.cr`、`spec/m8_batch_eval_spec.cr`；`1f69d2f`、`65c69c2` |
+| 1 | 定义版本化、批次级求值协议 | 满足 | `C-M8-1-003`（`PROTOCOL = 2`、`PROTOCOL_MIN = 1`、`BRIDGE_PROTO = 2`、`BRIDGE_PROTO_SUPPORTED = [1, 2]`、`ping.features`，见 `src/celerite/bridge/client.cr:14-15`、`assets/bridge/server.rb:32-48`）+ `C-M8-1-004`（`evaluate_batch` 单请求）；`spec/m8_bridge_proto_spec.cr`、`spec/m8_batch_eval_spec.cr`；`1f69d2f`、`65c69c2`。task-385 起载荷自带 `schema`（`server.rb:45`、`:387`；`client.cr:27`、`:1106-1109` 未知 schema 整包拒绝），`solve_batch` 侧 `solve_batch.cr:15` 为 `celerite.solve_batch/3`（`894adc8`） |
 | 2 | 一次导出完整 dependencies、groups、source、autorequire | 满足 | `bridge_serialize_evaluation`（`assets/bridge/server.rb:269-307`）逐依赖返回 `name`/`requirements`/`groups`/`platforms`/`autorequire`/`force_ruby_platform`/`gemspec_dev_dep`/`source`，并附全局 `sources`；`C-M8-1-004`；`spec/m8_batch_eval_spec.cr`；`65c69c2` |
-| 3 | …platform | 不满足（缺 1 项：运行平台） | 同一次响应里只有依赖声明的 `platforms`；运行平台 `Gem::Platform.local` 由另一个 op `op_ruby_environment`（`assets/bridge/server.rb:198-245`）单独 RPC 返回。据 `docs/roadmap-evidence/M8-batch-protocol.md` §2 表「platform 只到依赖声明层」 |
+| 3 | …platform | 满足（task-385 起同一次响应含求值宿主平台） | `assets/bridge/server.rb:399-404` 在共用序列化器里输出顶层 `platform`（`bridge_platform_string`），与每依赖声明的 `platforms`（`:376`）分名；读侧 `src/celerite/bridge/client.cr:830-841` 增 `platform` 字段；旧桥缺键仍走旧读法。task-294 时点「只有依赖声明平台」的判断已过时 |
 | 4 | Ruby 约束 | 满足 | 同一响应含 `ruby`/`ruby_version`/`ruby_patchlevel`/`ruby_engine`/`ruby_engine_version`（`assets/bridge/server.rb:290-296`）；`C-M8-1-004`；`spec/m8_batch_eval_spec.cr`；`65c69c2` |
-| 5 | 插件声明 | 不满足（缺 1 项） | `evaluate_batch` 只服务 `include:["gemspecs"]`（后加 `fingerprint`），`plugins` 被显式推迟：`C-M8-1-004` 边界与 `assets/bridge/server.rb:558` 注释「Only `gemspecs` and `fingerprint` are served for now」；插件声明仍走独立 `op_plugin_gemfile_eval`，且要求插件已安装。见 `docs/roadmap-evidence/M8-batch-protocol.md` §2 插件行、§5.3 |
-| 6 | 一次提交完整候选集并返回解 | 不满足（缺实现，已有设计豁免） | 求解器在 Crystal（`src/celerite/resolver/` 内无 `Bridge::Client`），Ruby 侧无求解器、无 `solve_batch`；`docs/roadmap-evidence/M8-batch-protocol.md` §5.3 表末行明写「**不实现**」 |
+| 5 | 插件声明 | 满足（协议能力；命令级未启用） | `include` 含 `"plugins"` 时 `assets/bridge/server.rb:947-948` 在既有单次求值后追加 `plugins`，与独立 `plugin_gemfile_eval` 同源同名由 `spec/m8_batch_eval_spec.cr:310-337` 断言；生产唯一入口仍只请求 `fingerprint`+`gemspecs`（`src/celerite/gemfile_evaluation.cr:30,47`），插件声明继续走 `bridge.plugin_gemfile_eval`（`:70-72`）。task-294 时「plugins 被显式推迟」的判断已过时 |
+| 6 | 一次提交完整候选集并返回解 | 满足（Bundler 4.0.24；命令级未启用） | `src/celerite/resolution.cr:1294` 为全仓唯一 `solve_batch` 调用，`:1435-1450` 组装 evaluation/closure（`complete=true` 在 `:1446`），`:1452` 一次 `SolveBatch::Request.build`；`src/celerite/bridge/solve_batch.cr:575-608` 单包解析与 digest/count 校验；`assets/bridge/solve_batch.rb:382-387` 一次进程内 `Bundler::Resolver#start`，`:397-399` 复核零 materialization；`server.rb:1814-1839` 单行请求/单响应。2.7.2 下 `solve_count=0`（`docs/compat-evidence/2026-12-01.md:50`） |
 | 7 | 禁止在 PubGrub 循环中逐版本跨桥 | 满足 | 候选按 gem 名一次性取回并记忆化（`src/celerite/resolver/source.cr:204-217`、`:350`），solver 只做内存过滤、无桥调用；`spec/m8_batch_eval_spec.cr` 断言旧「两次 op」= 2 RPC、batch = 1 RPC；`65c69c2`。证据节：`docs/compat-evidence/2026-11-23.md` 的 `## 2026-11-24：evaluate_batch 合并求值面（task-227）` |
 
 ### 缺口与最小补法
 
-1. **运行平台未并入单次导出**（缺实现，小）：在 `bridge_serialize_evaluation` 增加运行平台字段（或让 `evaluate_batch` 默认回 `platform`），与每依赖的 `platforms` 分名，补一条 batch 响应字段断言。
-2. **插件声明未并入单次导出**（缺实现，中）：按 S3 计划把 `plugins` 并进同一 `evaluate_batch`，复用同一次 `builder`（不二次执行 DSL、不重复 `GemfileWarnings`）；若插件 hook 副作用不可接受，则把判据改为「经 `ping.features` 声明的独立 op 导出插件声明」并在 roadmap 登记豁免。
-3. **「一次提交完整候选集」未实现**（缺实现，但无消费者）：保留则需 Ruby 侧 `solve_batch`；建议直接在 L161 改写该分句为「不在 PubGrub 循环中跨桥」，或登记豁免理由（求解在 Crystal 侧，Ruby 侧无求解器）。
+1. **运行平台未并入单次导出**（已由 task-385 `894adc8` 闭合）：`bridge_serialize_evaluation` 现输出顶层 `platform`（`server.rb:399-404`），与每依赖 `platforms` 分名，读侧 `client.cr:830-841` 收字段；缺键旧桥仍按旧读法。
+2. **插件声明未并入单次导出**（已由 task-378 闭合为协议能力；生产入口未切换）：`include:["plugins"]` 时 `server.rb:947-948` 复用同一次求值的 builder，第二遍 `Bundler::Plugin::DSL` 的 warnings 被丢弃；生产入口 `gemfile_evaluation.cr:30,47` 仍只请求 `fingerprint`+`gemspecs`，插件声明继续走独立 op（`:70-72`）。
+3. **「一次提交完整候选集」未实现**（已由 task-277/task-303 闭合；仅 Bundler 4.0.24）：`resolution.cr:1294` 一次 `solve_batch`，`solve_batch.rb:382-387` 一次进程内求解；2.7.2 与 ineligible 情形 `solve_count=0`。残留为命令级未启用：install RPC `9→8` 未成立（`docs/compat-evidence/2026-12-02.md:1407`），本任务未重测。
 
 ## 2. L162 — 求值指纹
 

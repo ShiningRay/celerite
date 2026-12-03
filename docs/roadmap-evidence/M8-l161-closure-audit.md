@@ -136,3 +136,64 @@ ruby script/bench_m8.rb --validate-only --out <ARTIFACT_DIR> --scratch <SCRATCH_
 - 候选/请求/响应上限的真实容量与性能。
 - S4 full matrix、solver-specific 正例、wall/CPU/RSS/RPC/IO 最终值。
 - Linux/macOS、第二 Ruby ABI。
+
+## task-394 L161 勾选裁定（2026-12-03）
+
+### 裁定与依据
+
+`docs/roadmap.md:161` 已由 `- [ ]` 改为 `- [x]`，行内文字零改动、无内联注。**结论：L161 已按字面口径勾选；L168 未满足；M8 未完成。**
+
+- `docs/roadmap.md:5`：`[x]` 只表示已有实现或场景证据，不表示整个里程碑达到完整产品验收。
+- L161 的动词是「定义…协议」：定义版本化、批次级导出面，一次提交候选集。它不是「生产命令已切到该协议」；命令级启用属 L168 整体验收段与 S4。
+- `docs/roadmap.md:168` 是 M8 整体验收段（无变化 `lock`/`install` 的 Ruby 启动次数为零等），本行勾选不表示其满足。
+- 先例（均按字面口径勾选并附边界）：L162 `a048885`、L163 `c99061f`、L164 `4a55b42`、L165 `9b16138`、L166 `d5fd9b2`。
+
+### 四要素实现锚点
+
+1. **版本化**：`assets/bridge/server.rb:33-35`（`BRIDGE_PROTO = 2`、`BRIDGE_PROTO_MIN = 1`、`BRIDGE_PROTO_SUPPORTED = [1, 2]`）、`:45`（`BRIDGE_EVALUATE_BATCH_SCHEMA = "celerite.evaluate_batch/1"`）、`:387`（响应 `"schema"`）、`:398`（`bundler_version`）、`:404`（顶层 `platform`）；读侧 `src/celerite/bridge/client.cr:27`（同字面量）、`:830-841`（`BatchGemfileEvaluation` 增 `schema`/`platform`）、`:1106-1109`（未知 schema 在 `from_json` 前 fail-closed；缺键按旧读法）。
+2. **批次级求值**：`server.rb:933-949` 的 `op_evaluate_batch` 单请求只跑一次 `bridge_evaluate_gemfile`，按 `include` 追加 `gemspecs`/`fingerprint`/`plugins`；共用序列化器 `:369-414`。
+3. **批量求解协议版本化**：`src/celerite/bridge/solve_batch.cr:15` `SCHEMA = "celerite.solve_batch/3"`；`assets/bridge/server.rb:984-993`（任务书 `:983-992`，实测 `unless` 块止于 `:993`）版本不等整包拒绝，类别 `bundler_version_mismatch`；请求解析 `solve_batch.cr:575-608`，响应 schema 校验 `:945`。
+4. **单行请求/单响应**：`server.rb:1814-1839` 覆盖 JSONL 请求循环（`:1821` 起循环、`:1823` 读一行、`:1829` 解析、`:1839` 校验对象），每行一请求一响应。
+
+### 七类完整性
+
+| 类别 | 锚点 | 实测形态 |
+|---|---|---|
+| dependencies | `assets/bridge/server.rb:373-374` | 每依赖 `name` + `requirements`（`dep.requirement.as_list`） |
+| groups | `server.rb:375` | `dep.groups.map(&:to_s)` |
+| source | `server.rb:380`、`:390` | 每依赖 `source`，另有全局 `sources`（`all_sources`） |
+| autorequire | `server.rb:377` | `dep.autorequire` |
+| platform | `server.rb:376` + `:404` | 每依赖声明平台 `dep.platforms`；顶层 `platform` 是求值宿主（task-385，`bridge_platform_string`） |
+| Ruby 约束 | `server.rb:391-397` | **仅顶层** Gemfile `ruby` 指令：`ruby`/`ruby_version`/`ruby_patchlevel`/`ruby_engine`/`ruby_engine_version`；per-gem `required_ruby_version` 只在解算候选（`solve_batch.cr:27`、`:34`、`:536`）；求值面 `server.rb:370-382` 只有 `Bundler::Dependency`，拿不到 rubygems 源 spec |
+| 插件声明 | `server.rb:947-948` | `include` 含 `"plugins"` 时 `result["plugins"] = bridge_plugin_section(gemfile)`；与独立 op 同源同名已由 `spec/m8_batch_eval_spec.cr:310-337` 断言 |
+
+### 候选集一次提交
+
+- `src/celerite/resolution.cr:1294`：全仓唯一 `solve_batch` 调用（`grep '\.solve_batch\(' src` 仅此一处）；请求在 `:1435-1450` 组装 evaluation 与 closure（`"complete" => true` 在 `:1446`），`:1452` 一次 `SolveBatch::Request.build`。
+- `src/celerite/bridge/solve_batch.cr:16-21` 上限常量（32 MiB request / 8 MiB response / 100000 candidates / 4096 sources / 10000 names / 60 s），`:575-608` 单包解析并校验 digest、candidate/name count，`:578` 拒未知 schema。
+- `assets/bridge/solve_batch.rb:382-387` 一次 `Bundler::Resolver.new(base, promoter).start`（进程内单次求解，PubGrub 循环内无桥调用）；`:182-184` `specs` 只返回候选索引；`:186-206` remote/installed/cached/fetch 任一 materialization 立即 raise `NoMaterializationError`；`:397-399` 求解后复核 `materialization_calls.zero?`。
+- `server.rb:1814-1839` 单行 JSONL 请求、单响应（响应上限见 `:1768-1774`）。
+
+### 实证
+
+- 本机 A/B：`docs/compat-evidence/2026-12-01.md:27-51`——Bundler 4.0.24 `solve_count=1`、wall 779 s、lock 逐字节一致；2.7.2 `solve_count=0`、lock 一致。
+- CI：run `46813624406`，artifact `.tmp-ci-full353/m8-rails-final-46813624406-1-c1c6f8f31fdbd146a7ff54228b3b9b2efdaa5694/solver/off/solver-sidecar.json` 实测 `solve_count: 1`、`lock_parity: true`、`lock_sha256` 与 `reference_lock_sha256` 同为 `f5f6c1188c72ed2bf401eb32f45b361130858733e52b661c0b42d0d1f6be0e48`；`.github/workflows/m8-rails-final.yml:157-177` 的 `--solver-probe-only` 步骤无 `continue-on-error`，失败即 job 失败。
+
+### 强制披露（10 条）
+
+1. 「七类一次导出」是协议能力（`include:["plugins"]`，spec 已证），但生产唯一入口 `src/celerite/gemfile_evaluation.cr:30,47` 仍只请求 `fingerprint`+`gemspecs`，插件声明继续走 `bridge.plugin_gemfile_eval`（`:70-72`）。
+2. install/lock 的 Ruby 往返未因本行下降；install RPC `9→8` 在 task-378 时未成立（`docs/compat-evidence/2026-12-02.md:1407`），未重测。
+3. 「Ruby 约束」指 Gemfile 顶层 `ruby` 指令；per-gem `required_ruby_version` 只在解算候选，求值面拿不到 rubygems 源 spec。
+4. 候选集提交仅 Bundler 4.0.24 生效；2.7.2 下 `solve_count=0`（`2026-12-01.md:50`）。
+5. 闭包完整性由 Crystal 侧构造 `complete=true`（`resolution.cr:1446`）+ 桥端 digest 复核（`solve_batch.rb:473-475`），非第三方审计。
+6. `Ping.features` 无消费者（`client.cr:1031-1033`）；`BRIDGE_FEATURES`（`server.rb:104`）不含 `plugins` 段。
+7. 真实 Rails 证据来自本机 Windows + CI Linux run 46813624406；冻结夹具 `rails-8.0.2-64-solve-batch-smoke` 仍未创建（`2026-12-01.md:57`）。
+8. 现有 CI solver 证据的 `evaluate_batch` trace `schema` 为 `null`（版本化 `894adc8` 晚于该 run）；版本化只有本地 spec 证据（10 examples 0 failures）。
+9. stdout 进度点差异未消除（celerite 1 vs 参考 11，`2026-12-01.md:55`）。
+10. 本行勾选不表示 M8 完成或 L168 满足（`docs/roadmap.md:168`）。
+
+### 边界
+
+- `solve_batch` 的 `evaluation.plugins` 恒空（`src/celerite/resolution.cr:1442`）。
+- 除 `Rubygems` + `pure_data` 与非 deterministic fingerprint 外不支持（`src/celerite/bridge/solve_batch.cr:489-506`、`src/celerite/resolution.cr:1328`）。
+- 本行只按字面口径勾选协议定义；生产入口切换、命令级 RPC 下降与 L168 验收仍未完成，不得据此声称 M8 完成。
