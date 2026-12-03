@@ -1,0 +1,130 @@
+# M9 L178 安装失败清理与发布次序证据（task-403）
+
+## 1. 结论
+
+- task-403 把 `src/celerite/installer.cr` 的失败清理补全为「gems 目录、extensions 目录、spec、`cache/<full_name>.gem`、本 gem executables 的 bin stub（含 `.bat`）、`plugins/<name>_plugin{,.rb,.so}`」六类不留残留；同名但不属于本 gem 的 bin stub 与其它 gem 的 plugin 不动。
+- 发布次序对齐 RubyGems：`generate_plugins → spec → cache(last)`，bin 仍在 spec 前；cache 是最后一次 rename。
+- 成功路径用户可见结果不变：产物字节、最终布局、`install_file` 返回值、CLI 退出码与文案均未改；`installed?` 仍只看 spec + gems 目录。
+- `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落下「失败清理 + 发布次序」这一片，逐文件权限/大小检查、临时目录、原样 rename 的整体验收仍未完成。
+
+## 2. 基线与范围
+
+- 基线：`HEAD == origin/main == 6221f23329aff286e8c8c99b93975c632e9989ab`（`6221f23`）；`git fetch` 后 `git rev-list --left-right --count HEAD...origin/main` 为 `0	0`，未执行 rebase；施工前 tracked 树干净（仅历史未跟踪 `.tmp-*`、`docs/roadmap-gantt.*`）。
+- 提交：本文件与代码同一提交落地，message 为 `fix(m9): complete install failure cleanup and publish cache last (task-403)`；提交 SHA 见 `git log -1`（本文件写作时尚未提交，故不预填）。
+- 范围（4 文件）：`src/celerite/installer.cr`、`spec/m9_install_failure_cleanup_spec.cr`（新增）、`docs/compat-evidence/2026-12-03.md`、本文件。未改 `docs/roadmap.md`、`docs/compat-claims/*`、`.github/*`、`assets/*`、`src/celerite/tar.cr`、`src/celerite/gem_package.cr`、`src/celerite/static_gemspec.cr`、`src/celerite/install_plan.cr`。
+- 工具链：`Crystal 1.22.1 [23828b0a40] (2026-10-23)`，Windows 本机；跑 `crystal` 需 PATH 前置 `C:\msys64\usr\bin`。
+
+## 3. 参考写序（RubyGems 4.0.x，本机 `C:\Ruby40-x64\lib\ruby\4.0.0\rubygems`）
+
+- `installer.rb:280-293`：`extract_files → build_extensions → write_build_info_file → generate_bin → generate_plugins → write_spec → write_cache_file`，**cache 最后**。
+- `installer_uninstaller_utils.rb:7-22`：插件落盘名 `File.join(plugins_dir, "#{spec.name}_plugin#{File.extname(plugin)}")`，内容为 `require_relative '<相对 plugins 目录的路径>'`；`:24-25` 卸载按 `Gem.plugin_suffix_pattern` 删除，该常量为 `_plugin{,.rb,.so}`。实跑探针确认：gem `foo` + `lib/rubygems_plugin.rb` → `plugins/foo_plugin.rb`。
+- `installer.rb` `app_script_text`：bin stub 含 `# The application '<gem>' is installed as part of a gem` 与 `Gem.activate_and_load_bin_path('<gem>', '<exe>', version)`；Windows `.bat` 只有 `@ECHO OFF` / `@ruby.exe "%~dpn0" %*`，无 gem 标记。
+
+## 4. 代码改动（`src/celerite/installer.cr`，`1 file changed, 143 insertions(+), 40 deletions(-)`）
+
+- 修前（`6221f23`）：`install_file` 先发布 cache（`:280-282`），再 gems 目录（`:283`）、扩展构建（`:286-302`）、spec（`:304-306`）、bin（`:307-312`），`generate_plugins` 最后（`:317-322`）；`rescue InstallError`（`:325-338`）只删 spec 与 cache；通用 `rescue`（`:339-343`）走 `clean_partial(name, version, platform, full_name)`（`:414-419`），只删 gems/extensions/spec。
+- 修后：
+  - `:227` `install_file`；`begin` 前声明 `executable_names = [] of String`、`published_bin_stubs = [] of String`、`published_plugins = false`（供 rescue 判断「已发布」与「仅在临时目录」）。
+  - `:262` `written = Bridge::WrittenSpec.from_json(@bridge.write_installed_spec(gem_file, spec_destination, gem_dir, metadata_yaml: metadata_yaml).to_json)`；`:267` `executable_names = written.executables`。
+  - `:271-277` `generate_bin_stubs(gem_file, bin_dir, final_gem_dir)` 写入临时 bin；失败抛 `Error.new("bin stub generation failed for #{full_name}: …")`。
+  - `:287-289` 建目标子目录；`:293-294` 清空并 `File.rename(gem_dir, final_gem_dir)` 发布 gems 目录。
+  - `:297-313` 扩展构建；`:310` 失败 `raise InstallError.new(extension_failure_message(...))`。
+  - `:320-326` `generate_plugins(gem_file, @install_root, final_gem_dir)`；error 信封 → `Error.new("plugin generation failed for #{full_name}: …")`；成功后 `published_plugins = true`。
+  - `:333-341` bin 迁移：`Dir.children(bin_dir)` → 删同名目标文件 → `File.rename` → `published_bin_stubs << child`。
+  - `:343-345` spec 落地；`:350-352` cache **最后**落地。
+  - `:355-362` `rescue ex : InstallError`：`clean_partial(name, full_name, executables: executable_names, keep_gem_dir: true)` 后重抛。
+  - `:363-388` 通用 `rescue ex`：已发布过 bin/plugins 时逐项删除（gems、extensions、spec、cache、`published_bin_stubs` 内每个 stub、`plugins/<name>_plugin{,.rb,.so}`），否则整份 `clean_partial`；`:390` `ensure FileUtils.rm_rf(work)`。
+  - `:468-488` `private def clean_partial(name : String, full_name : String, executables : Array(String) = [] of String, keep_gem_dir : Bool = false) : Nil`。
+  - `:496-515` `remove_installed_bin_stub(bindir, executable, name)`；`:517-522` `bin_stub_owned_by?(content, name)`：标记为 `Gem.activate_and_load_bin_path('<name>',`、`'<name>",`、`The application '<name>' is installed as part of a gem`（单双引号两式）；内容不匹配则不删，读失败一律不删；`.bat` 只在脚本被删或脚本不存在时一并删。
+  - `:98-103` `installed?` 未改（spec + gems 目录）；`:209-225` `remove_installed` 未改。
+
+## 5. 与参考写序的对齐情况
+
+| 步骤 | RubyGems | 本实现（修后） | 说明 |
+| --- | --- | --- | --- |
+| gems 目录 | `extract_files` | `:294` rename | 一致（先落地，插件 `require_relative` 指向最终路径） |
+| 扩展构建 | `build_extensions` | `:297-313` | 一致 |
+| build_info | `write_build_info_file` | 无 | 本仓不写 build_info，不伪造该产物 |
+| bin | `generate_bin` | `:271-277` 生成 + `:333-341` 迁移 | 生成先于 plugins；迁移推迟到 plugins 成功后，仅为失败零残留 |
+| plugins | `generate_plugins` | `:320-326` | 一致 |
+| spec | `write_spec` | `:343-345` | 一致（在 plugins 之后） |
+| cache | `write_cache_file`（最后） | `:350-352`（最后） | 一致 |
+
+## 6. 失败残留矩阵（实测）
+
+同一份 `spec/m9_install_failure_cleanup_spec.cr`（6 例）在 `git worktree add --detach C:\Temp\celerite-t403-before 6221f23` 的修前树与当前树各跑一次，`M9C_DUMP_RESIDUE=<file>` 落盘；修前树把同一 spec 复制进去跑，跑完 `git worktree remove --force`。
+
+| 场景 | 修前 `6221f23` | 修后（本提交） |
+| --- | --- | --- |
+| 插件生成失败（未写出插件） | `gems=false spec=false cache=true bin=true plugins=false` | 五列全 false |
+| 插件生成失败（已写出插件后报错） | `gems=false spec=false cache=true bin=true plugins=true` | 五列全 false |
+| bin stub 生成失败（发布前） | 五列全 false | 五列全 false |
+| 扩展编译失败（`InstallError`） | `gems=true`、其余 false（gems 保留待检查） | 同左 |
+| 成功路径 `generate_plugins` 时点 | `spec=true cache=true` | `spec=false cache=false` |
+
+修前树实跑：`6 examples, 4 failures`（失败即上表加粗项与发布序断言）；当前树：`6 examples, 0 failures, 0 errors, 0 pending`。
+
+## 7. spec 覆盖（`spec/m9_install_failure_cleanup_spec.cr`，新增，6 例）
+
+- 辅助：`m9c_write_gem`（合成 `.gem`：`metadata.gz` + `data.tar.gz`，含 `bin/tool`、`lib/<name>.rb`、`lib/rubygems_plugin.rb`，扩展例另含 `ext/extconf.rb`）、`m9c_write_bridge`（本地 Ruby fake bridge，回报与真实 bridge 同形的 `{"error" => …, "backtrace" => …}` 信封）、`m9c_with_client`、`m9c_residue`（五列 + 可选 `M9C_DUMP_RESIDUE` 落盘）。
+- 例 1：`generate_plugins` 注错 → 五列全 false，`installed?` false。
+- 例 2：`CELERITE_TEST_PARTIAL_PLUGINS` 先写 `plugins/<name>_plugin.rb` 再报错 → 五列全 false（覆盖「已落盘插件必须被删」）。
+- 例 3：`generate_bin_stubs` 注错（发布前）→ 五列全 false，`installed?` false。
+- 例 4：`build_extension` 报错 → 抛 `Celerite::InstallError`，gems 保留、其余 false，`installed?` false。
+- 例 5：预置同名不同内容的 `bin/tool`+`tool.bat` 与 `plugins/other_plugin.rb`，`generate_plugins` 注错 → 三者均保留（只删本 gem 拥有的产物）。
+- 例 6：成功路径 → cache/spec/plugins/bin 全在、`installed?` true，顺序日志 `generate_plugins spec=false cache=false`。
+
+## 8. 门禁（实跑，2026-12-04；PATH 前置 `C:\msys64\usr\bin`，命令经 `bash -c` 执行以获得干净输出）
+
+```text
+$ crystal tool format --check src spec
+（无输出，EXIT 0）
+
+$ shards build
+I: Dependencies are satisfied
+I: Building: celerite
+（EXIT 0；仅既有 2 条 File.executable? deprecation warning，位于 src/celerite/cli/commands_install.cr:2159、:2222）
+
+$ crystal spec spec/m9_install_failure_cleanup_spec.cr
+......
+
+Finished in 3.77 seconds
+6 examples, 0 failures, 0 errors, 0 pending
+
+$ crystal spec spec/m7_install_failure_spec.cr
+.....
+
+Finished in 8.76 seconds
+5 examples, 0 failures, 0 errors, 0 pending
+
+$ crystal spec spec/tar_streaming_spec.cr spec/payload_destination_spec.cr spec/m9_payload_permissions_spec.cr spec/static_gemspec_spec.cr spec/m9_metadata_yaml_bridge_spec.cr
+..............................*................................
+
+Pending:
+  task-402 payload permissions aligns extracted payload permissions with the tar mode on POSIX
+
+Finished in 2.77 seconds
+63 examples, 0 failures, 0 errors, 1 pending
+
+$ ruby script/compat-claims-index --check
+compat-claims: 304 claims, index up to date
+
+$ git diff --check
+（无输出，EXIT 0）
+```
+
+## 9. 成功路径未变的证据
+
+- bin stub 内容与目标 gem 路径无关：`assets/bridge/server.rb:1277-1295` 的 `op_generate_bin_stubs` 只把 `payload["gem_dir"]` 用于 `spec.full_gem_path`，stub 字节来自 RubyGems `app_script_text`；把生成时传入的路径从 cache 包改为最终 gems 目录不改变字节。
+- 成功后最终布局不变：`gems/<full_name>`、`specifications/<full_name>.gemspec`、`cache/<full_name>.gem`、`bin/<exe>`（含 `.bat`）、`plugins/<name>_plugin.rb`；例 6 逐项断言存在且 `installed?` 为 true。
+- 退出码与文案未改：`install_file` 仍返回 `true`；扩展失败仍抛 `Celerite::InstallError`，`spec/m7_install_failure_spec.cr` 5 例全绿，含 exit 5 与「Gem files will remain installed … for inspection.」原文断言。
+- `installed?`（`:98-103`）与 `remove_installed`（`:209-225`）未改。
+
+## 10. 边界与未验证
+
+- 插件已发布、spec/cache 落地前的**本地** rename 失败路径（目标路径被目录占位等）未造端到端用例；该分支只由代码路径与 `published_bin_stubs`/`published_plugins` 标记支撑。
+- `remove_installed_bin_stub` 的「读内容失败则跳过」分支（权限拒绝）未实测。
+- 插件删除只实测 `.rb`（fake bridge 只写 `.rb`），`.so` 与无后缀分支未实测。
+- 未在原生 POSIX 主机/CI 复跑；未跑全量 `crystal spec`；本结论只覆盖上述 6 + 5 + 63 例与七道门禁。
+- `clean_partial` 会删除 `cache/<full_name>.gem`：若此前已有成功安装的 cache 而本次重装失败，cache 会被清掉（spec 也随失败删除，`installed?` 为 false，语义自洽）；未构造「先成功、后失败、再安装」的三段用例。
+- 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空。
