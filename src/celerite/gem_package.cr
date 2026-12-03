@@ -6,8 +6,11 @@ module Celerite
   # unpacking the payload. Fail-closed: any structural doubt yields Fallback,
   # never an exception and never a silent success.
   class GemPackage
+    # `Static` only means `metadata.gz` was located within `limit` and
+    # decompressed successfully. It does NOT mean the gemspec was parsed: no
+    # gemspec YAML subset check ran and no install plan was generated.
     enum Status
-      Static   # metadata.gz located and decompressed within the limit
+      Static   # located and decompressed; gemspec semantics were not evaluated
       Fallback # caller must use the Ruby bridge
     end
 
