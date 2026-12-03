@@ -1216,7 +1216,16 @@ def op_write_installed_spec(payload)
   require "fileutils"
   gem_path = payload["gem_path"]       # cache/<name>-<version>.gem
   destination = payload["destination"] # specifications/<full_name>.gemspec
-  spec = Gem::Package.new(gem_path).spec
+  spec = nil
+  if (metadata_yaml = payload["metadata_yaml"])
+    begin
+      loaded = Gem::Specification.from_yaml(metadata_yaml)
+      spec = loaded if loaded.is_a?(Gem::Specification)
+    rescue Exception # rubocop:disable Lint/RescueException — metadata may be hostile/invalid; fall back to package read
+      spec = nil
+    end
+  end
+  spec = Gem::Package.new(gem_path).spec if spec.nil?
   # Recording the install path keeps parity with RubyGems-installed specs
   spec.full_gem_path = payload["gem_dir"] if payload["gem_dir"]
   # RubyGems stamps the RubyGems version that performed the install; without

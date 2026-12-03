@@ -1294,8 +1294,15 @@ module Celerite
         }
       end
 
-      def write_installed_spec(gem_path : String, destination : String, gem_dir : String, unpack : Bool = false) : JSON::Any
-        request("write_installed_spec", {"gem_path" => gem_path, "destination" => destination, "gem_dir" => gem_dir, "unpack" => unpack ? "true" : ""})
+      def write_installed_spec(gem_path : String, destination : String, gem_dir : String, unpack : Bool = false, metadata_yaml : String? = nil) : JSON::Any
+        payload = {
+          "gem_path"    => gem_path,
+          "destination" => destination,
+          "gem_dir"     => gem_dir,
+          "unpack"      => unpack ? "true" : "",
+        } of String => String?
+        payload["metadata_yaml"] = metadata_yaml unless metadata_yaml.nil?
+        request("write_installed_spec", payload)
       end
 
       # `spec_name`/`spec_full_name` mirror the reference hook argument: the

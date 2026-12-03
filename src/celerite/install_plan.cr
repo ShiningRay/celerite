@@ -12,12 +12,17 @@ module Celerite
   # `Tuple`/`StaticArray` returns were rejected because they would change the
   # published getter types and break callers that assign the arrays.
   #
-  # This is a data boundary only: `Installer` does not consume it yet. The
-  # plan deliberately carries nothing that is not present in the gemspec
-  # (download URLs, checksums, signatures, and install actions are not
-  # derived here).
+  # `metadata_yaml` is the raw gemspec YAML read from `metadata.gz` for
+  # `Status::Static` plans. String is immutable, so no defensive copy is
+  # needed; nil means the plan was not produced from a static YAML payload
+  # (or the caller chose not to carry it). It exists to let the bridge reuse
+  # the already-parsed metadata instead of re-reading the `.gem`.
+  #
+  # This is a data boundary: the plan carries nothing that is not present in
+  # the gemspec (download URLs, checksums, signatures, and install actions
+  # are not derived here).
   struct InstallPlan
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     # A gemspec dependency. `requirements` is copied on construction and on
     # every read, so callers cannot mutate the stored requirement strings.
@@ -51,6 +56,7 @@ module Celerite
     getter required_ruby_version : String?
     getter required_rubygems_version : String?
     getter has_native_extensions : Bool
+    getter metadata_yaml : String?
 
     def executables : Array(String)
       @executables.dup
@@ -84,6 +90,7 @@ module Celerite
       @required_ruby_version : String? = nil,
       @required_rubygems_version : String? = nil,
       licenses : Array(String) = [] of String,
+      @metadata_yaml : String? = nil,
     )
       @schema_version = SCHEMA_VERSION
       @executables = executables.dup

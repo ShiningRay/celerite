@@ -151,7 +151,8 @@ describe Celerite::StaticGemspec do
       plan.required_ruby_version.should eq(fixture[:required_ruby_version]), "required_ruby_version for #{fixture[:path]}"
       plan.required_rubygems_version.should eq(fixture[:required_rubygems_version]), "required_rubygems_version for #{fixture[:path]}"
       plan.licenses.should eq(fixture[:licenses]), "licenses for #{fixture[:path]}"
-      plan.schema_version.should eq(1)
+      plan.schema_version.should eq(2)
+      plan.metadata_yaml.should_not be_nil
     end
   end
 
@@ -326,7 +327,7 @@ describe Celerite::StaticGemspec do
 
     copy = plan
     copy.name.should eq("net-smtp")
-    copy.schema_version.should eq(1)
+    copy.schema_version.should eq(2)
   end
 
   it "applies the documented defaults and platform suffix" do

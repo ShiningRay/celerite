@@ -75,10 +75,13 @@ module Celerite
     end
 
     # Parses metadata YAML; refuses anything it cannot prove static.
+    # On `Status::Static` the returned plan carries the source YAML in
+    # `metadata_yaml` so downstream callers can hand it to the bridge without
+    # re-reading the .gem. Any fallback returns a nil plan and no YAML.
     def self.parse(yaml : String) : StaticGemspec
       pull = YAML::PullParser.new(yaml)
       begin
-        plan = Parser.new(pull).build
+        plan = Parser.new(pull).build(yaml)
         new(Status::Static, plan, nil)
       ensure
         pull.close
@@ -161,7 +164,7 @@ module Celerite
         @nodes = 0
       end
 
-      def build : InstallPlan
+      def build(metadata_yaml : String? = nil) : InstallPlan
         @pull.read_next
         unless @pull.kind.document_start?
           fail("bad_type", "expected a YAML document at line #{@pull.start_line}")
@@ -178,7 +181,7 @@ module Celerite
           fail("bad_type", "multiple YAML documents are not supported")
         end
 
-        build_plan(root)
+        build_plan(root, metadata_yaml)
       end
 
       private def parse_node(depth : Int32) : Node
@@ -240,7 +243,7 @@ module Celerite
         fail("bad_type", "unexpected YAML event #{@pull.kind} at line #{@pull.start_line}")
       end
 
-      private def build_plan(root : Node) : InstallPlan
+      private def build_plan(root : Node, metadata_yaml : String? = nil) : InstallPlan
         unless root.kind.mapping?
           fail("not_mapping", "gemspec root is not a YAML mapping")
         end
@@ -286,6 +289,7 @@ module Celerite
           required_ruby_version: required_ruby_version,
           required_rubygems_version: required_rubygems_version,
           licenses: licenses,
+          metadata_yaml: metadata_yaml,
         )
       end
 
