@@ -161,8 +161,23 @@ module Celerite
       expected = normalize_checksum(checksum)
       return true if expected.nil?
 
-      actual = Digest::SHA256.hexdigest(File.read(path))
+      actual = stream_sha256_hex(path)
       actual.downcase == expected.downcase
+    end
+
+    # Streams the artifact through SHA-256 in 64 KiB chunks so peak memory stays
+    # bounded no matter how large the .gem is (M9: stream the checksum while
+    # downloading). The hex digest is identical to
+    # `Digest::SHA256.hexdigest(File.read(path))`.
+    private def stream_sha256_hex(path : String) : String
+      digest = Digest::SHA256.new
+      buffer = Bytes.new(64 * 1024)
+      File.open(path, "rb") do |file|
+        while (read = file.read(buffer)) > 0
+          digest.update(buffer[0, read])
+        end
+      end
+      digest.hexfinal
     end
 
     # Compact index checksums are raw hex, raw base64 or `sha256=<...>`;
