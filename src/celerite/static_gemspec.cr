@@ -41,12 +41,12 @@ module Celerite
     # because the checked-in fixtures contain them (all empty) even though
     # they are not part of the install plan.
     ROOT_KEYS = %w[
-      name version platform bindir executables extensions require_paths
-      dependencies required_ruby_version required_rubygems_version
-      licenses license summary description homepage authors email date
-      metadata specification_version rubygems_version files test_files
-      extra_rdoc_files rdoc_options cert_chain
-      requirements autorequire post_install_message signing_key
+      name version platform original_platform bindir executables extensions
+      require_paths dependencies required_ruby_version
+      required_rubygems_version licenses license summary description homepage
+      authors email date metadata specification_version rubygems_version files
+      test_files extra_rdoc_files rdoc_options cert_chain requirements
+      autorequire post_install_message signing_key
     ]
 
     STRING_SEQUENCE_KEYS = %w[
@@ -77,11 +77,12 @@ module Celerite
     # Parses metadata YAML; refuses anything it cannot prove static.
     # On `Status::Static` the returned plan carries the source YAML in
     # `metadata_yaml` so downstream callers can hand it to the bridge without
-    # re-reading the .gem. Any fallback returns a nil plan and no YAML.
-    def self.parse(yaml : String) : StaticGemspec
+    # re-reading the .gem. `checksum` is forwarded to the plan unchanged (the
+    # plan normalizes it); any fallback returns a nil plan and no YAML.
+    def self.parse(yaml : String, checksum : String? = nil) : StaticGemspec
       pull = YAML::PullParser.new(yaml)
       begin
-        plan = Parser.new(pull).build(yaml)
+        plan = Parser.new(pull).build(yaml, checksum)
         new(Status::Static, plan, nil)
       ensure
         pull.close
@@ -95,7 +96,9 @@ module Celerite
     end
 
     # Convenience: read .gem then parse; propagates GemPackage fallback codes.
-    def self.from_gem(gem_path : String) : StaticGemspec
+    # `checksum` (the verified artifact SHA-256, when the caller has one) is
+    # carried into the plan; no extra .gem read happens here.
+    def self.from_gem(gem_path : String, checksum : String? = nil) : StaticGemspec
       package = GemPackage.read_metadata(gem_path)
       if package.status.fallback?
         failure = package.fallback
@@ -106,7 +109,7 @@ module Celerite
       yaml = package.metadata_yaml
       return fallback("missing_metadata", "metadata.gz produced no YAML text") unless yaml
 
-      parse(yaml)
+      parse(yaml, checksum: checksum)
     rescue ex : ParseFailure
       fallback(ex.code, ex.detail)
     rescue ex
@@ -164,7 +167,7 @@ module Celerite
         @nodes = 0
       end
 
-      def build(metadata_yaml : String? = nil) : InstallPlan
+      def build(metadata_yaml : String? = nil, checksum : String? = nil) : InstallPlan
         @pull.read_next
         unless @pull.kind.document_start?
           fail("bad_type", "expected a YAML document at line #{@pull.start_line}")
@@ -181,7 +184,7 @@ module Celerite
           fail("bad_type", "multiple YAML documents are not supported")
         end
 
-        build_plan(root, metadata_yaml)
+        build_plan(root, metadata_yaml, checksum)
       end
 
       private def parse_node(depth : Int32) : Node
@@ -243,7 +246,7 @@ module Celerite
         fail("bad_type", "unexpected YAML event #{@pull.kind} at line #{@pull.start_line}")
       end
 
-      private def build_plan(root : Node, metadata_yaml : String? = nil) : InstallPlan
+      private def build_plan(root : Node, metadata_yaml : String? = nil, checksum : String? = nil) : InstallPlan
         unless root.kind.mapping?
           fail("not_mapping", "gemspec root is not a YAML mapping")
         end
@@ -263,6 +266,7 @@ module Celerite
         name = required_scalar(fields, "name", "gemspec")
         version = parse_version_field(fields, "version")
         platform = parse_platform(fields)
+        original_platform = parse_original_platform(fields)
         bindir = optional_scalar(fields, "bindir")
         bindir = "bin" if bindir.nil? || bindir.empty?
         executables = optional_string_sequence(fields, "executables", [] of String)
@@ -290,6 +294,8 @@ module Celerite
           required_rubygems_version: required_rubygems_version,
           licenses: licenses,
           metadata_yaml: metadata_yaml,
+          checksum: checksum,
+          original_platform: original_platform,
         )
       end
 
@@ -329,6 +335,29 @@ module Celerite
         if node = fields[key]?
           untagged_scalar(node, key)
         end
+      end
+
+      # RubyGems' legacy `original_platform` is a scalar platform string
+      # (`x86_64-linux`, ...) written next to `platform: ruby`. It is not part
+      # of the modern object shape, so only the scalar form is accepted.
+      #
+      # YAML::PullParser does not expose implicit scalar types: `42` and `"42"`
+      # both arrive as an untagged scalar with value "42". Reject the numeric
+      # shapes YAML itself would resolve to Integer/Float instead of silently
+      # turning a number into a platform name. A quoted numeric string is not a
+      # real platform either, so it is rejected by the same check.
+      private def parse_original_platform(fields : Hash(String, Node)) : String?
+        node = fields["original_platform"]?
+        return nil unless node
+        if node.kind.mapping? || node.kind.sequence?
+          fail("unsupported_tag", "original_platform: only a scalar platform string is supported")
+        end
+        value = untagged_scalar(node, "original_platform")
+        return nil if value.empty?
+        if value.matches?(/\A[-+]?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?\z/)
+          fail("bad_type", "original_platform: expected a platform string, got a number")
+        end
+        value
       end
 
       private def required_scalar(fields : Hash(String, Node), key : String, context : String) : String

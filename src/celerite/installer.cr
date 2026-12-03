@@ -24,6 +24,13 @@ module Celerite
     property dependency_tree : Proc(String, Array(NamedTuple(name: String, version: String?)))? = nil
     property gemfile_name : String = "Gemfile"
 
+    # Plan produced by the most recent `install`/`reinstall` call; nil when that
+    # call produced none (already installed, `--no-install`, download failure, or
+    # parser fallback). Kept for verification/tests: the plan is otherwise
+    # internal to the install transaction, and an installer is used
+    # sequentially by one caller.
+    getter last_install_plan : InstallPlan?
+
     # `--no-install` (set through `bundle cache`): download/cache the package but
     # leave `<gem_root>/gems` untouched, mirroring `source/rubygems.rb:211` and
     # `source/git.rb:202` in the reference.
@@ -34,6 +41,7 @@ module Celerite
     def initialize(@install_root : String, @ruby_abi : String, @bridge : Bridge::Client,
                    @downloader : Downloader, progress : IO)
       @progress = progress
+      @last_install_plan = nil
       Installer.ensure_layout(@install_root)
     end
 
@@ -124,28 +132,40 @@ module Celerite
     # Installs one gem; skips when already installed (idempotent parity).
     # Returns true when work was done.
     def install(name : String, version : String, platform : String?, checksum : String?, force : Bool = false, gem_file : String? = nil) : Bool
+      @last_install_plan = nil
       return false if installed?(name, version, platform) && !force
 
       full_name = (platform.nil? || platform == "ruby") ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
 
       # Callers that already materialized the package (downloaded or from
       # `vendor/cache`) pass it directly; the reference installs app-cache gems
-      # without a second fetch.
-      file = gem_file || begin
-        @downloader.fetch(name, version, platform, checksum)
-      rescue ex : Downloader::ForbiddenDownloadError
-        # RubyGems' downloader reports a `Bundler::HTTPError` that the install
-        # failure path then wraps like any other install error
-        # (installer/parallel_installer.rb:198).
-        raise InstallError.new(Installer.download_failure_message(name, version, ex))
+      # without a second fetch. In that case the caller's checksum is the one
+      # that was verified when the package was materialized; the plan
+      # normalizes it. A direct fetch returns the checksum the downloader just
+      # verified, so the plan records the actual artifact digest rather than
+      # the compact-index spelling.
+      package_file : String
+      verified_checksum : String?
+      if gem_file
+        package_file = gem_file
+        verified_checksum = checksum
+      else
+        begin
+          package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
+        rescue ex : Downloader::ForbiddenDownloadError
+          # RubyGems' downloader reports a `Bundler::HTTPError` that the install
+          # failure path then wraps like any other install error
+          # (installer/parallel_installer.rb:198).
+          raise InstallError.new(Installer.download_failure_message(name, version, ex))
+        end
       end
       if @no_install
         # The reference still caches the package under `<bundle_path>/cache`
         # (the downloader writes it there) but never unpacks it.
-        cache_package(file, full_name)
+        cache_package(package_file, full_name)
         return true
       end
-      install_file(file, name, version, platform, full_name)
+      install_file(package_file, name, version, platform, full_name, verified_checksum)
     end
 
     # `<install_root>/cache/<full_name>.gem` when the package is already cached
@@ -168,16 +188,20 @@ module Celerite
     # Reinstalls an installed gem from its cached package (pristine). The
     # package is re-downloaded when the install cache no longer holds it.
     def reinstall(name : String, version : String, platform : String?, checksum : String?) : Nil
+      @last_install_plan = nil
       full_name = (platform.nil? || platform == "ruby") ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
       cached = File.join(@install_root, "cache", "#{full_name}.gem")
-      gem_file = if File.file?(cached)
-                   cached
-                 else
-                   @downloader.fetch(name, version, platform, checksum)
-                 end
+      package_file : String
+      verified_checksum : String?
+      if File.file?(cached)
+        package_file = cached
+        verified_checksum = checksum
+      else
+        package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
+      end
 
-      remove_installed(name, version, platform, gem_file)
-      install_file(gem_file, name, version, platform, full_name)
+      remove_installed(name, version, platform, package_file)
+      install_file(package_file, name, version, platform, full_name, verified_checksum)
     end
 
     # Removes the installed artifacts for a gem before a pristine reinstall.
@@ -200,8 +224,10 @@ module Celerite
     end
 
     private def install_file(gem_file : String, name : String, version : String,
-                             platform : String?, full_name : String) : Bool
-      static_plan = StaticGemspec.from_gem(gem_file)
+                             platform : String?, full_name : String,
+                             checksum : String? = nil) : Bool
+      static_plan = StaticGemspec.from_gem(gem_file, checksum: checksum)
+      @last_install_plan = static_plan.plan
       metadata_yaml = static_plan.plan.try(&.metadata_yaml) if static_plan.status.static?
 
       # extraction root (temp, renamed per part at the end)

@@ -84,7 +84,7 @@ module Celerite
       @redirect_count = 0
       @download_dir = File.join(cache_root, "downloads")
       Dir.mkdir_p(@download_dir)
-      @inflight = Hash(String, Channel(String?)).new
+      @inflight = Hash(String, Channel({String, String?} | Nil)).new
       @mutex = Mutex.new
       @retries = retries < 0 ? 0 : retries
     end
@@ -94,15 +94,32 @@ module Celerite
     # present the downloaded artifact is verified before it is published.
     # A checksum mismatch leaves no usable artifact (architecture §4).
     def fetch(name : String, version : String, platform : String?, checksum : String?) : String
+      fetch_with_checksum(name, version, platform, checksum).first
+    end
+
+    # Same as `fetch`, but also returns the verified SHA-256 hex of the
+    # artifact: `{cached_path, checksum_hex}`.
+    #
+    # The checksum travels with the result rather than through shared state:
+    # one Downloader serves concurrent callers and single-flight waiters, so a
+    # `last_checksum` field could hand a caller another artifact's digest. The
+    # second element is nil when the caller supplied no checksum (nothing was
+    # verified). A supplied checksum is normalized to bare lowercase hex and
+    # verified against the bytes before they are published, so a non-nil value
+    # always names exactly these bytes. A single-flight waiter shares the
+    # owner's result; the in-flight key does not include the checksum, which is
+    # pre-existing behavior. Cache hits and `file:` sources follow the same
+    # rule.
+    def fetch_with_checksum(name : String, version : String, platform : String?, checksum : String?) : {String, String?}
       key = "#{name}-#{version}-#{platform || "ruby"}"
 
-      channel : Channel(String?)? = nil
+      channel : Channel({String, String?} | Nil)? = nil
       owner = false
       @mutex.synchronize do
         if existing = @inflight[key]?
           channel = existing
         else
-          channel = Channel(String?).new(1)
+          channel = Channel({String, String?} | Nil).new(1)
           @inflight[key] = channel
           owner = true
         end
@@ -117,7 +134,7 @@ module Celerite
         result = fetch_uncached(name, version, platform, checksum)
         channel.not_nil!.send(result)
         @mutex.synchronize { @inflight.delete(key) }
-        result || raise Error.new("download failed for #{key}")
+        result
       rescue ex
         channel.not_nil!.send(nil)
         @mutex.synchronize { @inflight.delete(key) }
@@ -125,28 +142,42 @@ module Celerite
       end
     end
 
-    private def fetch_uncached(name : String, version : String, platform : String?, checksum : String?) : String?
+    private def fetch_uncached(name : String, version : String, platform : String?, checksum : String?) : {String, String?}
       cache_path = cached_path(name, version, platform)
 
       if File.file?(cache_path)
-        if checksum.nil? || verify(cache_path, checksum)
-          return cache_path
+        if checksum.nil?
+          return {cache_path, nil}
+        elsif expected = normalize_checksum(checksum)
+          if actual = matching_checksum_hex(cache_path, expected)
+            return {cache_path, actual}
+          end
+          # corrupted cache entry: remove and re-download
+          File.delete(cache_path)
+        else
+          # An unparsable checksum cannot be verified; keep the pre-existing
+          # behavior of trusting the cached artifact (the caller's value was
+          # never usable as a checksum in the first place).
+          return {cache_path, nil}
         end
-        # corrupted cache entry: remove and re-download
-        File.delete(cache_path)
       end
 
       temp_path = "#{cache_path}.#{Process.pid}.tmp"
       begin
         download_to(name, version, platform, temp_path)
-        if checksum && !verify(temp_path, checksum)
-          File.delete(temp_path)
-          raise ChecksumMismatchError.new(
-            "SHA256 mismatch for #{name}-#{version}: downloaded artifact does not match the compact index checksum"
-          )
+        verified : String? = nil
+        if checksum && (expected = normalize_checksum(checksum))
+          actual = stream_sha256_hex(temp_path)
+          unless actual.downcase == expected.downcase
+            File.delete(temp_path)
+            raise ChecksumMismatchError.new(
+              "SHA256 mismatch for #{name}-#{version}: downloaded artifact does not match the compact index checksum"
+            )
+          end
+          verified = actual.downcase
         end
         File.rename(temp_path, cache_path)
-        cache_path
+        {cache_path, verified}
       ensure
         File.delete(temp_path) if File.file?(temp_path)
       end
@@ -157,12 +188,11 @@ module Celerite
       File.join(@download_dir, digest[0, 16] + "-#{name}-#{version}.gem")
     end
 
-    private def verify(path : String, checksum : String) : Bool
-      expected = normalize_checksum(checksum)
-      return true if expected.nil?
-
+    # Returns the artifact hex when it matches `expected`, nil otherwise.
+    # `expected` is already normalized by the caller.
+    private def matching_checksum_hex(path : String, expected : String) : String?
       actual = stream_sha256_hex(path)
-      actual.downcase == expected.downcase
+      actual.downcase == expected.downcase ? actual.downcase : nil
     end
 
     # Streams the artifact through SHA-256 in 64 KiB chunks (same hex as a

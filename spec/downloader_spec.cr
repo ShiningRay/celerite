@@ -87,6 +87,36 @@ module Celerite
       FileUtils.rm_rf(cache_root)
     end
 
+    it "returns the verified hex from fetch_with_checksum on fresh and cached paths" do
+      root, index_root, cache_root = task389_index_root("with-checksum")
+      source = File.join(index_root, "gems", "checksum_probe-1.0.gem")
+      begin
+        File.write(source, "checksum probe artifact\n")
+        expected = Digest::SHA256.hexdigest(File.read(source))
+        downloader = Downloader.new(file_source_url(index_root), cache_root, 0)
+
+        fresh_path, fresh_checksum = downloader.fetch_with_checksum(
+          "checksum_probe", "1.0", nil, "sha256=" + expected.upcase
+        )
+        fresh_path.should eq(downloader.cached_path("checksum_probe", "1.0", nil))
+        fresh_checksum.should eq(expected)
+
+        # Cache hit: delete the source so a re-download would fail; the cached
+        # artifact must still produce the verified hex (not just the path).
+        File.delete(source)
+        cached_path, cached_checksum = downloader.fetch_with_checksum("checksum_probe", "1.0", nil, expected)
+        cached_path.should eq(fresh_path)
+        cached_checksum.should eq(expected)
+
+        # No checksum supplied: nothing was verified, so no value is invented.
+        plain_path, plain_checksum = downloader.fetch_with_checksum("checksum_probe", "1.0", nil, nil)
+        plain_path.should eq(fresh_path)
+        plain_checksum.should be_nil
+      ensure
+        task389_cleanup(root)
+      end
+    end
+
     it "uses the configured mirror when the original remote is unreachable" do
       cache_root = File.tempname("celerite-dl", "cache")
       missing = file_source_url(File.expand_path(File.join(__DIR__, "..", "fixtures", "no-such-index")))

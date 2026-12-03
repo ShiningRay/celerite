@@ -1,6 +1,9 @@
+require "./checksum"
+
 module Celerite
-  # Immutable description of a single-gem install derived purely from
-  # metadata.gz. Never mutates after construction.
+  # Immutable description of a single-gem install derived from metadata.gz plus
+  # the artifact checksum supplied by the install path. Never mutates after
+  # construction.
   #
   # Immutability strategy: arrays are copied on the way in (constructor) and
   # copied on the way out (every getter call). A caller therefore never holds
@@ -18,11 +21,22 @@ module Celerite
   # (or the caller chose not to carry it). It exists to let the bridge reuse
   # the already-parsed metadata instead of re-reading the `.gem`.
   #
-  # This is a data boundary: the plan carries nothing that is not present in
-  # the gemspec (download URLs, checksums, signatures, and install actions
-  # are not derived here).
+  # `checksum` is the SHA-256 of the `.gem` artifact, normalized to bare
+  # 64-character lowercase hex. It is the one plan field that does not come from
+  # metadata.gz: the install path hands over the checksum the download layer
+  # verified (or the compact-index value it was given). `nil` means no checksum
+  # reached the plan; an unparsable value is dropped instead of failing the
+  # install, because verification is the downloader's job, not the plan's.
+  #
+  # `original_platform` is RubyGems' legacy platform field (`platform` is
+  # "ruby" when it is present). It is a scalar string or nil; it exists so a
+  # legacy gemspec's platform is visible without re-reading metadata.
+  #
+  # This is a data boundary: the plan carries nothing else that is not present
+  # in the gemspec (download URLs, signatures, and install actions are not
+  # derived here).
   struct InstallPlan
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     # A gemspec dependency. `requirements` is copied on construction and on
     # every read, so callers cannot mutate the stored requirement strings.
@@ -57,6 +71,8 @@ module Celerite
     getter required_rubygems_version : String?
     getter has_native_extensions : Bool
     getter metadata_yaml : String?
+    getter checksum : String?
+    getter original_platform : String?
 
     def executables : Array(String)
       @executables.dup
@@ -91,6 +107,8 @@ module Celerite
       @required_rubygems_version : String? = nil,
       licenses : Array(String) = [] of String,
       @metadata_yaml : String? = nil,
+      @checksum : String? = nil,
+      @original_platform : String? = nil,
     )
       @schema_version = SCHEMA_VERSION
       @executables = executables.dup
@@ -100,6 +118,7 @@ module Celerite
       @dependencies = dependencies.map do |dependency|
         Dependency.new(dependency.name, dependency.type, dependency.requirements)
       end
+      @checksum = checksum.try { |raw| Celerite::Checksum.normalize_hex(raw) }
       @full_name = if @platform == "ruby"
                      "#{@name}-#{@version}"
                    else

@@ -230,7 +230,7 @@ describe "task-398 metadata_yaml handoff" do
     end
   end
 
-  it "Fallback (original_platform) omits metadata_yaml and keeps old bridge behavior" do
+  it "Static (original_platform) records the legacy platform and still sends metadata_yaml" do
     pending! "ruby not available" unless m9_ruby_available?
     dir = File.tempname("m9-meta-yaml-fb", "spec")
     Dir.mkdir_p(dir)
@@ -239,27 +239,74 @@ describe "task-398 metadata_yaml handoff" do
       server = m9_write_recording_bridge(dir)
       gem_file = m9_build_original_platform_gem(dir)
 
-      # Verify the fixture is actually a fallback for the static parser.
+      # `original_platform` is a standard RubyGems root key: the static parser
+      # now accepts it and exposes it on the plan instead of falling back.
       parsed = Celerite::StaticGemspec.from_gem(gem_file)
-      parsed.status.fallback?.should be_true
-      parsed.plan.should be_nil
+      parsed.status.static?.should be_true
+      parsed.plan.not_nil!.original_platform.should eq("ruby")
+      parsed.plan.not_nil!.checksum.should be_nil
 
       install_root = File.join(dir, "install")
       m9_with_recording_client(log_path, server) do |client|
         installer = Celerite::Installer.new(install_root, "4.0.0", client,
           Celerite::Downloader.new("https://example.test", File.join(dir, "cache")), IO::Memory.new)
         installer.install("origplat", "1.0.0", "ruby", nil, gem_file: gem_file).should be_true
+        installer.last_install_plan.not_nil!.original_platform.should eq("ruby")
       end
 
       requests = m9_logged_requests(log_path)
       write_requests = requests.select { |request| request["op"].as_s == "write_installed_spec" }
       write_requests.size.should eq(1)
       payload = write_requests.first["payload"]
-      payload["metadata_yaml"]?.should be_nil
+      payload["metadata_yaml"]?.try(&.as_s?).should_not be_nil
+      payload["metadata_yaml"].as_s.should contain("original_platform: ruby")
 
       spec_path = File.join(install_root, "specifications", "origplat-1.0.0.gemspec")
       File.exists?(spec_path).should be_true
       File.read(spec_path).should contain("origplat")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "install path records the downloader-verified checksum in the plan" do
+    pending! "ruby not available" unless m9_ruby_available?
+    dir = File.tempname("m9-install-checksum", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      log_path = File.join(dir, "bridge.log")
+      server = m9_write_recording_bridge(dir)
+
+      index_root = File.join(dir, "index")
+      Dir.mkdir_p(File.join(index_root, "gems"))
+      metadata = m9_fixture_yaml
+        .sub("name: json_pure", "name: download_checksum")
+        .sub("version: 2.6.0", "version: 1.0.0")
+      source = File.join(index_root, "gems", "download_checksum-1.0.0.gem")
+      m9_write_gem(source, "download_checksum", metadata)
+      expected = Digest::SHA256.hexdigest(File.read(source))
+
+      # No gem_file: install must call fetch_with_checksum, verify the file:
+      # artifact, and hand the returned hex to the plan.
+      downloader = Celerite::Downloader.new(file_source_url(index_root), File.join(dir, "downloads"), 0)
+      install_root = File.join(dir, "install")
+      m9_with_recording_client(log_path, server) do |client|
+        installer = Celerite::Installer.new(install_root, "4.0.0", client, downloader, IO::Memory.new)
+        installer.install("download_checksum", "1.0.0", "ruby", expected).should be_true
+        plan = installer.last_install_plan || fail("expected an install plan")
+        plan.name.should eq("download_checksum")
+        plan.checksum.should eq(expected)
+        plan.original_platform.should be_nil
+
+        # A second call is a no-op (already installed) and must not expose the
+        # stale plan from the first call.
+        installer.install("download_checksum", "1.0.0", "ruby", expected).should be_false
+        installer.last_install_plan.should be_nil
+      end
+
+      requests = m9_logged_requests(log_path)
+      requests.select { |request| request["op"].as_s == "read_gem_spec" }.should be_empty
+      File.exists?(File.join(install_root, "specifications", "download_checksum-1.0.0.gemspec")).should be_true
     ensure
       FileUtils.rm_rf(dir)
     end

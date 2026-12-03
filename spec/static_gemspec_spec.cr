@@ -151,9 +151,47 @@ describe Celerite::StaticGemspec do
       plan.required_ruby_version.should eq(fixture[:required_ruby_version]), "required_ruby_version for #{fixture[:path]}"
       plan.required_rubygems_version.should eq(fixture[:required_rubygems_version]), "required_rubygems_version for #{fixture[:path]}"
       plan.licenses.should eq(fixture[:licenses]), "licenses for #{fixture[:path]}"
-      plan.schema_version.should eq(2)
+      plan.schema_version.should eq(3)
       plan.metadata_yaml.should_not be_nil
+      plan.checksum.should be_nil
+      plan.original_platform.should be_nil
     end
+  end
+
+  it "carries a legacy original_platform and a normalized checksum" do
+    yaml = TASK393_BASE_YAML +
+           "platform: ruby\n" +
+           "original_platform: x86_64-linux\n"
+    result = Celerite::StaticGemspec.parse(yaml, checksum: "sha256=" + "A" * 64)
+    result.status.should eq(Celerite::StaticGemspec::Status::Static)
+    plan = result.plan || fail("expected an install plan")
+
+    plan.platform.should eq("ruby")
+    plan.original_platform.should eq("x86_64-linux")
+    plan.checksum.should eq("a" * 64)
+    plan.schema_version.should eq(3)
+    plan.metadata_yaml.should eq(yaml)
+
+    empty = Celerite::StaticGemspec.parse(TASK393_BASE_YAML + "original_platform: \"\"\n").plan
+    empty.should_not be_nil
+    empty.not_nil!.original_platform.should be_nil
+  end
+
+  it "passes an explicit checksum through from_gem" do
+    result = Celerite::StaticGemspec.from_gem(
+      task393_path("fixtures/gem-index/gems/json_pure-2.6.0.gem"),
+      checksum: "B" * 64,
+    )
+    result.status.should eq(Celerite::StaticGemspec::Status::Static)
+    result.plan.not_nil!.checksum.should eq("b" * 64)
+  end
+
+  it "rejects a numeric original_platform with bad_type" do
+    task393_parse_fallback(TASK393_BASE_YAML + "original_platform: 42\n", "bad_type")
+  end
+
+  it "rejects a mapping original_platform with unsupported_tag" do
+    task393_parse_fallback(TASK393_BASE_YAML + "original_platform:\n  cpu: x86_64\n", "unsupported_tag")
   end
 
   it "normalizes the net-smtp runtime dependency" do
@@ -327,7 +365,7 @@ describe Celerite::StaticGemspec do
 
     copy = plan
     copy.name.should eq("net-smtp")
-    copy.schema_version.should eq(2)
+    copy.schema_version.should eq(3)
   end
 
   it "applies the documented defaults and platform suffix" do

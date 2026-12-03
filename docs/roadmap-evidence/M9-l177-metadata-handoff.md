@@ -1,10 +1,11 @@
-# M9 L177 metadata YAML 交接证据（task-398）
+# M9 L177 metadata YAML 与 checksum/original_platform 交接证据（task-398 + task-401）
 
 ## 1. 结论
 
 - `docs/roadmap.md:177` 的实质一步落地：静态安装计划现在携带从 `metadata.gz` 读出的 gemspec YAML，安装路径把它随 `write_installed_spec` 交给桥；桥优先 `Gem::Specification.from_yaml`，缺失/异常时静默回退 `Gem::Package.new(gem_path).spec`。
 - 同一次安装里，旧路径在 `installer.cr:202` 先发一次 `read_gem_spec`（Ruby 读一遍 `.gem` 的 metadata）且丢弃结果，随后 `write_installed_spec` 再由 Ruby 读一遍 `.gem`。本任务删掉前一次调用，改由已解析的静态计划提供 YAML。**每装一个 Static `.gem`，Ruby 侧 metadata 读取少一次。**
-- `docs/roadmap.md:176-181` 一行未勾。L177 仍缺 checksum、`original_platform`（计划字段）与文件操作统一承载；`generate_bin_stubs`、`generate_plugins`、`build_extension` 仍以 `gem_path` 为入口各自读包，L183「常规 `.gem` 安装只需要一次元数据读取」未达成。
+- `docs/roadmap.md:176-181` 一行未勾。L177 仍缺文件操作统一承载；`generate_bin_stubs`、`generate_plugins`、`build_extension` 仍以 `gem_path` 为入口各自读包，L183「常规 `.gem` 安装只需要一次元数据读取」未达成。
+- task-401（基准 `783511c`）补齐计划字段：`checksum`（下载层校验过的 64 位小写 hex）与 `original_platform`（legacy RubyGems 平台）进入 `InstallPlan`，`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作与上述三处 Ruby 读包，见第 10 节。
 
 ## 2. 改动前（基线 `e9a5ab7`）
 
@@ -50,7 +51,7 @@ probe=certificate from_yaml_raised=Psych::DisallowedClass fallback_bytes_equal=t
 2. 键存在但 `Gem::Specification.from_yaml` 抛任何异常（`rescue Exception`）→ 回退。
 3. 键存在、解析成功但返回值不是 `Gem::Specification` → 视为失败，回退。
 
-Fallback 的触发面沿用 `StaticGemspec` 的 14 个 code（`unknown_key`、`anchor`、`alias`、`unsupported_tag`、`bad_type`、`not_mapping`、`io_error`、`missing_metadata`、`metadata_too_large`、`corrupt_gzip`、`corrupt_tar`、`duplicate_metadata` 等）。已知夹具里没有 `original_platform` 或 anchor，故真实安装全部走 Static；两个 Fallback 用例的 `.gem` 由真实 `json_pure-2.6.0` 的 metadata 派生（追加 `original_platform` / 把 `name:` 改为 `&anchor`）构造，见 `spec/m9_metadata_yaml_bridge_spec.cr`。
+Fallback 的触发面沿用 `StaticGemspec` 的 14 个 code（`unknown_key`、`anchor`、`alias`、`unsupported_tag`、`bad_type`、`not_mapping`、`io_error`、`missing_metadata`、`metadata_too_large`、`corrupt_gzip`、`corrupt_tar`、`duplicate_metadata` 等）。task-398 时 `original_platform` 在白名单外，派生夹具走 `unknown_key`；task-401 起它在白名单内，该夹具转为 Static 并携带 `original_platform`，仍然只有 anchor 夹具走 Fallback。两个派生夹具（legacy 平台 / anchor）都由真实 `json_pure-2.6.0` 的 metadata 构造，见 `spec/m9_metadata_yaml_bridge_spec.cr`。
 
 ## 6. 测试
 
@@ -101,8 +102,9 @@ Syntax OK
 ## 8. 仍然存在的边界
 
 - `generate_bin_stubs`（`assets/bridge/server.rb:1263`）、`build_extension`（`:1367`）仍用 `Gem::Package.new(...).spec` 读包；`generate_plugins`（`:1302-1316`）用 `Gem::Installer.at(gem_path)`，其 `installer.spec` 仍来自 package。这三处没有消费计划里的 YAML。
-- `remove_installed`（`src/celerite/installer.cr:191`）仍走 `read_gem_spec`：它要删 binstub，必须先拿到 `executables`；这条不属安装主路径，未改。
-- L177 未承载的字段：checksum（`src/celerite/downloader.cr:160-181` 算出即弃，本任务禁改）、`original_platform`（`ROOT_KEYS` 白名单外）、文件操作；L183「一次元数据读取」仍差这些与上面三处 Ruby 读包。
+- `remove_installed`（`src/celerite/installer.cr:206`）仍走 `read_gem_spec`：它要删 binstub，必须先拿到 `executables`；这条不属安装主路径，未改。
+- L177 已由 task-401 承载的字段：checksum（`src/celerite/downloader.cr:111` `fetch_with_checksum` 返回校验 hex，`src/celerite/installer.cr:229-230` 写入计划）、`original_platform`（`ROOT_KEYS` 白名单内，`src/celerite/static_gemspec.cr:349-359` 解析）。
+- L177 未承载的字段：文件操作统一承载；L183「一次元数据读取」仍差文件操作与上面三处 Ruby 读包。
 - `docs/roadmap.md` 的 `:176`-`:181` 全部保持 `- [ ]`，本任务不勾任何一行。
 
 ## 9. 未验证项
@@ -110,3 +112,47 @@ Syntax OK
 - 未测真实 RubyGems 版本漂移下的 `from_yaml` 行为：证据只覆盖 Ruby 4.0.6 / RubyGems 4.0.16。
 - 未在 Linux/CI 复跑字节等价脚本；本机为 Windows + `C:\msys64` 工具链。
 - 未测性能收益（只证明少一次 Ruby 读包调用，未计时）。
+
+## 10. task-401 增量：checksum 与 original_platform 进入计划（基准 `783511c`）
+
+- 结论：`InstallPlan` 现携带 `checksum`（已校验的 64 位小写 hex，可能为 nil）与 `original_platform`；`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作统一承载与三处 Ruby 读包，L183 未达成。
+- 修前：`src/celerite/install_plan.cr:25` `SCHEMA_VERSION = 2`，无 checksum/original_platform getter；`src/celerite/static_gemspec.cr:43-50` 的 `ROOT_KEYS` 无 `original_platform`，legacy 平台走 `unknown_key`；`src/celerite/downloader.cr:160-181` 校验后丢弃 hex；`src/celerite/installer.cr:202` 的 `from_gem(gem_file)` 没有 checksum 通道。
+- 修后：
+  1. `src/celerite/install_plan.cr:39` `SCHEMA_VERSION = 3`；`:74-75` 两个 getter；`:111` 构造参数默认 nil；`:121` 用 `Celerite::Checksum.normalize_hex` 规范化，非法值置 nil 而不是让安装失败。无新增可变容器，深度不可变性质不变。
+  2. `src/celerite/static_gemspec.cr:44` `ROOT_KEYS` 增 `original_platform`；`:101` `from_gem(gem_path, checksum = nil)`；`:349-359` `parse_original_platform`：缺失/空串 → nil，mapping/sequence → `unsupported_tag`，数字形状 → `bad_type`，其余标量原样写入。`YAML::PullParser` 不暴露隐式标量类型（`42` 与 `"42"` 同为 tag=nil/value="42"），故用数字形状判定；引号包裹的纯数字同样拒绝（本就不是合法平台名）。
+  3. `src/celerite/downloader.cr:111` 新增 `fetch_with_checksum(...) : {String, String?}`；`:97` 旧 `fetch` 委托并只取 `.first`，对外契约不变。`:150` 缓存命中用 `matching_checksum_hex` 返回实际 hex（不匹配则删除重下）；未提供 checksum 时返回 nil；`file:` 源同路径。校验失败仍抛原文 `ChecksumMismatchError`（status 37，`src/celerite/downloader.cr:15-23`），错误文案逐字不变。
+  4. `src/celerite/installer.cr:32` 新增 `last_install_plan` 只读缝；`:229-230` `from_gem(gem_file, checksum: checksum)` 并保存计划；`install`/`reinstall` 入口先清空，已在装/`--no-install`/Fallback 时为 nil。无 `gem_file` 时用下载器返回的已验证 hex；有 `gem_file` 时用调用方 checksum（CLI 先批量下载再安装，无法回传下载器结果；该值仍是 task-389 校验过的 compact-index checksum）。
+- 方法选择与理由：选 `fetch_with_checksum` 而非 `last_checksum`。`Downloader` 被并发调用且有 single-flight，共享字段会把另一个 artifact 的 digest 交给调用方；元组随结果返回，无竞态。代价是 `@inflight` 值类型变为 `Channel({String, String?} | Nil)`，旧 `fetch` 行为不变。
+- 测试：`spec/static_gemspec_spec.cr` 27 例（新增 4 例：legacy 平台 + checksum 规范化、`from_gem` checksum 透传、数字 `bad_type`、map `unsupported_tag`；原 23 例断言未弱化，含 schema 2→3）；`spec/downloader_spec.cr` 10 例（新增 fresh/cache-hit 返回 hex、nil 无校验）；`spec/m9_metadata_yaml_bridge_spec.cr` 5 例（legacy original_platform 改为断言 Static + 字段 + payload；新增无 `gem_file` 的真实 `file:` 下载安装，断言 `last_install_plan.checksum == 下载校验 hex`，并断言二次安装不泄漏旧计划）。合并 42 例全绿；回归组 51 例全绿。
+- 门禁（实跑，PATH 前置 `C:\msys64\usr\bin`）：
+
+  ```text
+  $ crystal tool format --check src spec
+  （无输出，EXIT 0）
+
+  $ shards build
+  I: Dependencies are satisfied
+  I: Building: celerite
+  （EXIT 0；仅既有 2 条 File.executable? deprecation warning，位于 src/celerite/cli/commands_install.cr:2159、:2222）
+
+  $ crystal spec spec/static_gemspec_spec.cr
+  ...........................
+
+  Finished in 33.06 milliseconds
+  27 examples, 0 failures, 0 errors, 0 pending
+
+  $ crystal spec spec/downloader_spec.cr spec/gem_package_spec.cr spec/tar_streaming_spec.cr spec/payload_destination_spec.cr spec/m9_metadata_yaml_bridge_spec.cr
+  ...................................................
+
+  Finished in 2.68 seconds
+  51 examples, 0 failures, 0 errors, 0 pending
+
+  $ ruby script/compat-claims-index --check
+  compat-claims: 304 claims, index up to date
+
+  $ git diff --check
+  （无输出，EXIT 0）
+  ```
+
+- 仍未覆盖的 L177 项：文件操作统一承载；`assets/bridge/server.rb:1263` `generate_bin_stubs`、`:1367` `build_extension`、`:1302-1316` `generate_plugins` 仍各自读包；`src/celerite/installer.cr:206` `remove_installed` 仍走 `read_gem_spec`。`docs/roadmap.md:176-181` 保持 `- [ ]`。
+- 未验证：单个 `Downloader` 的 single-flight 等待者收到的是 owner 校验的 hex（`@inflight` key 不含 checksum，属既有语义），未测两调用方 checksum 不同的并发场景；`--no-install` 与缓存命中路径未做端到端 CLI 断言；隐式 YAML 标量只挡数字形状，`true`/日期等未逐一拒绝。
