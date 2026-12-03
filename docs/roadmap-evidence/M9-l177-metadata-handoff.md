@@ -4,7 +4,7 @@
 
 - `docs/roadmap.md:177` 的实质一步落地：静态安装计划现在携带从 `metadata.gz` 读出的 gemspec YAML，安装路径把它随 `write_installed_spec` 交给桥；桥优先 `Gem::Specification.from_yaml`，缺失/异常时静默回退 `Gem::Package.new(gem_path).spec`。
 - 同一次安装里，旧路径在 `installer.cr:202` 先发一次 `read_gem_spec`（Ruby 读一遍 `.gem` 的 metadata）且丢弃结果，随后 `write_installed_spec` 再由 Ruby 读一遍 `.gem`。本任务删掉前一次调用，改由已解析的静态计划提供 YAML。**每装一个 Static `.gem`，Ruby 侧 metadata 读取少一次。**
-- `docs/roadmap.md:176-181` 一行未勾。L177 仍缺文件操作统一承载；`generate_bin_stubs`、`generate_plugins`、`build_extension` 仍以 `gem_path` 为入口各自读包，L183「常规 `.gem` 安装只需要一次元数据读取」未达成。
+- `docs/roadmap.md:176-181` 一行未勾。L177 仍缺文件操作统一承载；`generate_bin_stubs`、`generate_plugins`、`build_extension` 仍以 `gem_path` 为入口各自读包，L183「常规 `.gem` 安装只需要一次元数据读取」未达成。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 - task-401（基准 `783511c`）补齐计划字段：`checksum`（下载层校验过的 64 位小写 hex）与 `original_platform`（legacy RubyGems 平台）进入 `InstallPlan`，`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作与上述三处 Ruby 读包，见第 10 节。
 
 ## 2. 改动前（基线 `e9a5ab7`）

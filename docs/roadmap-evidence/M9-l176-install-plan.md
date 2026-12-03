@@ -5,7 +5,7 @@
 - task-393（`d118a19`）的 `InstallPlan` 只在构造期 `dup`，getter 直接返回内部数组；调用方可用 `plan.executables << "x"`、`plan.dependencies[0].requirements << ">= 9"` 改到内部状态，且 `copy = plan` 的 struct 拷贝与原件共享数组。大理寺卿 dalisi-qing-24 已实测指出该缺陷。
 - task-395 把 `InstallPlan` 与 `Dependency` 改为「入参复制 + 每次 getter 返回副本」。三处缺陷均被堵住，且 `StaticGemspec` 调用点零改动。
 - 本任务只改 3 文件：`src/celerite/install_plan.cr`、`spec/static_gemspec_spec.cr`（纯追加 3 例）、本文件；`src/celerite/static_gemspec.cr` 未改。
-- `docs/roadmap.md:176` 仍为 `- [ ]`，L176 不可勾：`InstallPlan` 仍未接入安装路径。
+- `docs/roadmap.md:176` 仍为 `- [ ]`，L176 不可勾：`InstallPlan` 仍未接入安装路径。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 2. 缺陷复现（修复前 `d118a19`）
 
@@ -63,7 +63,7 @@ same_array_object=false
 
 - 安装路径仍走 Ruby bridge：`src/celerite/installer.cr:433-435` 的 `read_spec` 调用 `@bridge.read_gem_spec(gem_file)`（`:434`）。
 - `InstallPlan` 在 `src` 内的引用仅 `static_gemspec.cr` 与 `src/celerite.cr` 的 require；`installer.cr`、`install_fast_path.cr`、`gem_package.cr` 均未消费它。
-- 故本次只是把数据模型改成真不可变，不改变安装行为，也没有端到端安装收益；L176 仍不可勾。
+- 故本次只是把数据模型改成真不可变，不改变安装行为，也没有端到端安装收益；L176 仍不可勾。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 6. 已知限制（沿用 task-393 口径）
 

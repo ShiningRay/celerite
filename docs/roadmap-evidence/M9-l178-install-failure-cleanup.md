@@ -5,7 +5,7 @@
 - task-403 把 `src/celerite/installer.cr` 的失败清理补全为「gems 目录、extensions 目录、spec、`cache/<full_name>.gem`、本 gem executables 的 bin stub（含 `.bat`）、`plugins/<name>_plugin{,.rb,.so}`」六类不留残留；同名但不属于本 gem 的 bin stub 与其它 gem 的 plugin 不动。
 - 发布次序对齐 RubyGems：`generate_plugins → spec → cache(last)`，bin 仍在 spec 前；cache 是最后一次 rename。
 - 成功路径用户可见结果不变：产物字节、最终布局、`install_file` 返回值、CLI 退出码与文案均未改；`installed?` 仍只看 spec + gems 目录。
-- `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落下「失败清理 + 发布次序」这一片，逐文件权限/大小检查、临时目录、原样 rename 的整体验收仍未完成。
+- `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落下「失败清理 + 发布次序」这一片，逐文件权限/大小检查、临时目录、原样 rename 的整体验收仍未完成。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 2. 基线与范围
 
@@ -127,4 +127,4 @@ $ git diff --check
 - 插件删除只实测 `.rb`（fake bridge 只写 `.rb`），`.so` 与无后缀分支未实测。
 - 未在原生 POSIX 主机/CI 复跑；未跑全量 `crystal spec`；本结论只覆盖上述 6 + 5 + 63 例与七道门禁。
 - `clean_partial` 会删除 `cache/<full_name>.gem`：若此前已有成功安装的 cache 而本次重装失败，cache 会被清掉（spec 也随失败删除，`installed?` 为 false，语义自洽）；未构造「先成功、后失败、再安装」的三段用例。
-- 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空。
+- 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）

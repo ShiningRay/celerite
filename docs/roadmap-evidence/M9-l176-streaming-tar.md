@@ -5,7 +5,7 @@
 - task-397 为 tar 读取新增追加式 API `Celerite::Tar.each_entry_streaming`，普通文件条目的 data 以有界只读包装器 yield，不再整条目入内存；既有 `each_entry` 保留原语义（整读 + `IO::Memory`），`gem_package.cr` 未改。
 - `src/celerite/installer.cr` 的 `extract_payload` 改用 `Tar.each_entry_streaming` + `Tar.each_gzip_entry_streaming`，逐块 `IO.copy` 写目标文件；路径穿越检查原样搬入 `Installer.payload_destination`，消息与判定不变。
 - 实跑内存对比（2 MiB 单条目）：旧 API `GC.stats.heap_size` 峰值增量 6,258,688 B、峰值工作集 17,002,496 B；新 API 增量 0、峰值工作集 12,836,864 B。64 MiB 单条目：旧增量 135,274,496 B、峰值工作集 147,365,888 B；新增量 0、峰值工作集 12,845,056 B——新 API 峰值与条目大小脱钩。
-- `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落「流式 tar/gzip 解包」第一切片。下载整包缓冲、`metadata.gz` 整读、InstallPlan 未接仍是边界。
+- `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落「流式 tar/gzip 解包」第一切片。下载整包缓冲、`metadata.gz` 整读、InstallPlan 未接仍是边界。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 2. 基线与范围
 
@@ -77,7 +77,7 @@
 - 路径前缀检查沿用 `starts_with?`：`destination=/a/b` 时条目 `../b-evil/x` 展开为 `/a/b-evil/x` 仍以 `/a/b` 开头，可穿过；属改前既有缺陷，按「检查语义不变」未修，风险单列。
 - 无 `spec/installer_*` 文件可回归；`Installer` 的端到端安装未在本轮实跑（需 Ruby bridge 与真实 `.gem`，`pkg/` 被 `.gitignore` 忽略），因此「`.gem` 解包结果与整读完全一致」的断言只到 tar/gzip 字节层与 `payload_destination` 守卫，未覆盖真实安装产物（目录树、权限、原子 rename）。
 - 未跑全量 `crystal spec`；本轮绿只覆盖新增 11 例与指定 40 例回归。
-- `docs/roadmap.md:176-181` 全部保持 `- [ ]`，`git diff --exit-code -- docs/roadmap.md` 为空（见 §7 与提交范围）。
+- `docs/roadmap.md:176-181` 全部保持 `- [ ]`，`git diff --exit-code -- docs/roadmap.md` 为空（见 §7 与提交范围）。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 2026-12-03（task-402：POSIX payload 权限对齐）
 
@@ -90,4 +90,4 @@
 - 门禁（Windows 本机，PATH 前置 `C:\msys64\usr\bin`）：format EXIT 0；`shards build` EXIT 0（仅 2 条既有 `File.executable?` warning）；`tar_streaming_spec` 13/0/0/0；`m9_payload_permissions_spec` 1 例 1 pending（Windows 理由）；指定回归 67/0/0/0；`compat-claims: 304 claims, index up to date`；`git diff --check` EXIT 0。
 - POSIX 实测：Windows 本机额外用 `crystallang/crystal:1.22.1` Linux 容器（Ruby 4.0.7 卷，容器 umask 0022）跑同一 spec，`1 examples, 0 failures, 0 errors, 0 pending`；三文件实际为 0755、0644、0444。仅只读挂载仓库，无仓库写入。命令与完整输出见 `docs/compat-evidence/2026-12-03.md` 的 task-402 节。
 - 边界：§8 第 3 条中的「逐文件权限」POSIX 切片本轮完成；大小检查、临时目录、原子 rename、失败清理仍未完成，Windows 权限差异仍按只读位映射（不模拟 POSIX）。未在原生 POSIX 主机/CI 复跑，未测 macOS，未独立断言「目标已存在且 mode 变化」的二次安装，未测 setuid/setgid/sticky 实际落盘。额外在默认环境试跑全量 `crystal spec` 得 `1612 examples, 120 failures, 8 errors, 4 pending`，失败集中于 config/M7/M8 的 Windows 临时目录访问与 bridge 环境，未见 tar/payload 用例失败；未做改前基线对照，不据此宣称与本改动无关。
-- 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空；未改 `docs/roadmap.md`、`docs/compat-claims/*`、`.github/*`、`assets/*`、`src/celerite/gem_package.cr`、`src/celerite/static_gemspec.cr`、`src/celerite/install_plan.cr`。
+- 声明：`docs/roadmap.md:176-181` 一行未勾，`git diff --exit-code -- docs/roadmap.md` 为空；未改 `docs/roadmap.md`、`docs/compat-claims/*`、`.github/*`、`assets/*`、`src/celerite/gem_package.cr`、`src/celerite/static_gemspec.cr`、`src/celerite/install_plan.cr`。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）

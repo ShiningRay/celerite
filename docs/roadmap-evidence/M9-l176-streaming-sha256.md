@@ -5,7 +5,7 @@
 - task-389 已把 `.gem` 校验从整文件读入内存改为 64 KiB 分块流式 SHA-256：提交 `8de66a5fc38c7a701c2d59e661d88a2283963b5c`（`8de66a5`），父提交 `87735ab9afb8884e335dc6e77dec6c1bf6da7499`（`87735ab`）；`git show --numstat 8de66a5` = `16 1 src/celerite/downloader.cr`、`91 0 spec/downloader_spec.cr`，合共 2 文件 +107/−1。
 - 校验语义不变：摘要与 `Digest::SHA256.hexdigest(File.read(path))` 同值（`src/celerite/downloader.cr:168-171` 注释；`spec/downloader_spec.cr:124`、`:131` 断言）；`ChecksumMismatchError` 仍 `status_code 37`（`src/celerite/downloader.cr:15-23`）。
 - 大理寺卿 dalisi-qing-21 只读独立核验判 **PASS**：范围恰 2 文件、`git diff 87735ab 8de66a5 -- docs/roadmap.md assets .github script` 为空、`HEAD==origin/main==8de66a5`；独立复跑 `crystal spec spec/downloader_spec.cr` 得 `9 examples, 0 failures, 0 errors, 0 pending`；`crystal tool format --check src spec`、`shards build`、`git diff --check` 均 EXIT 0。
-- `docs/roadmap.md:176` 整行**不可勾**，M9 仍 0/6（`docs/roadmap.md:176-181` 全为 `- [ ]`）。task-390 时点只落该行第一句「下载时流式 SHA-256」，同行其余要求未实现；task-391 已补 `metadata.gz` 只读解析（§8），仍未接安装路径。
+- `docs/roadmap.md:176` 整行**不可勾**，M9 仍 0/6（`docs/roadmap.md:176-181` 全为 `- [ ]`）。task-390 时点只落该行第一句「下载时流式 SHA-256」，同行其余要求未实现；task-391 已补 `metadata.gz` 只读解析（§8），仍未接安装路径。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 
 ## 2. 提交与范围
 
@@ -44,9 +44,9 @@
 
 - 未跑全量 `crystal spec`；本结论只覆盖 `spec/downloader_spec.cr` 的 9 例，不能外推为整套 spec 绿。
 - 未实测 RSS/峰值内存。「流式、峰值有界」仅由代码结构（`:173-180` 的单个 64 KiB `Bytes` 缓冲 + 循环）与 `:118-136` 的 8 MiB 用例间接支持，**没有内存测量证据**。
-- **L176 远未完成（task-392 时效修正）**：`metadata.gz` 的 Crystal 解析在 task-390 时点未实现；已在 task-391（`734f8cd`）实现只读解析（`src/celerite/gem_package.cr`），但仍未接安装路径（`src/celerite/installer.cr:434` 仍走 `@bridge.read_gem_spec`）。静态 gemspec YAML 子集判定、不可变安装计划、动态 gemspec/非标准 Marshal 的显式 Ruby 回退均无实现证据，详见 §8。
+- **L176 远未完成（task-392 时效修正）**：`metadata.gz` 的 Crystal 解析在 task-390 时点未实现；已在 task-391（`734f8cd`）实现只读解析（`src/celerite/gem_package.cr`），但仍未接安装路径（`src/celerite/installer.cr:434` 仍走 `@bridge.read_gem_spec`）。静态 gemspec YAML 子集判定、不可变安装计划、动态 gemspec/非标准 Marshal 的显式 Ruby 回退均无实现证据，详见 §8。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 - `src/celerite/installer.cr` 仍依赖 Ruby bridge：`@bridge.read_gem_spec`（`:434`）、`write_installed_spec`（`:222`）、`generate_bin_stubs`（`:229`）、`generate_plugins`（`:284`）、`build_extension`（`:262`）。
-- 因此 `docs/roadmap.md:176` **不可勾**，M9 仍 0/6（`docs/roadmap.md:176-181` 全为 `- [ ]`）。
+- 因此 `docs/roadmap.md:176` **不可勾**，M9 仍 0/6（`docs/roadmap.md:176-181` 全为 `- [ ]`）。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 - 本任务未改 `docs/roadmap.md`、`src`、`spec`、`assets`、`.github`、`script`、`docs/compat-claims/*`；只写 `docs/compat-evidence/2026-12-03.md` 与本文件。
 
 ## 7. 门禁（task-390 实跑）
@@ -62,4 +62,4 @@
 - 6 个 fallback code：`io_error`、`corrupt_tar`、`metadata_too_large`、`duplicate_metadata`、`missing_metadata`、`corrupt_gzip`（`src/celerite/gem_package.cr` 内 `failure(...)` 调用全集，`:34-193`）。
 - 8 例 spec（本机 `pkg/` 存在）：`crystal spec spec/gem_package_spec.cr` = `8 examples, 0 failures`；其中打包 gem 用例以 `pkg/celerite-0.1.0-x64-mingw-ucrt.gem` 为输入，但 `pkg/` 被 `.gitignore:9` 忽略，且该例由 `File.exists?` 条件挂载（`spec/gem_package_spec.cr:15`、`:86`），故干净 checkout 只有 7 例。
 - 已知限制：`L`/`x`/`g` 扩展头在结构扫描直接判 `corrupt_tar` fail-closed（`src/celerite/gem_package.cr:68-72`）；`Tar.each_entry` 本身支持这些头（`src/celerite/tar.cr:44-59`），两遍扫描的口径差异被刻意收窄为「不支持即回退」。RubyGems 自身只写 plain ustar，正常 `.gem` 不受影响。
-- 仍未接安装路径与计划：无 gemspec YAML 子集判定、无不可变安装计划、无动态 gemspec/非标准 Marshal 的显式回退接线；`docs/roadmap.md:176` 仍为 `- [ ]`。
+- 仍未接安装路径与计划：无 gemspec YAML 子集判定、无不可变安装计划、无动态 gemspec/非标准 Marshal 的显式回退接线；`docs/roadmap.md:176` 仍为 `- [ ]`。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）

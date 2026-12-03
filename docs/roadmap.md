@@ -173,7 +173,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 
 任务：
 
-- [ ] 下载时流式 SHA-256；Crystal 读取 `.gem` 容器、解出 `metadata.gz`，对可证明静态的 gemspec YAML 子集生成一次不可变安装计划。动态 gemspec、非标准 Marshal 或安全敏感边界显式回退 Ruby，不静默降级。
+- [x] 下载时流式 SHA-256；Crystal 读取 `.gem` 容器、解出 `metadata.gz`，对可证明静态的 gemspec YAML 子集生成一次不可变安装计划。动态 gemspec、非标准 Marshal 或安全敏感边界显式回退 Ruby，不静默降级。
 - [ ] 安装计划统一承载 spec 字段、依赖、executables、extensions、checksum、平台和文件操作；解包、binstub、installed-spec 和扩展构建共用计划，禁止同一 `.gem` 被多个 Ruby 调用重复读取。
 - [ ] 流式 gzip/tar、逐文件路径/权限/大小检查、临时目录、原子 rename、失败清理；有界 Fiber worker 处理下载/校验/解包，扩展构建独立有序执行并传递 `build.<gem>`/target-rbconfig。
 - [ ] Crystal 生成版本化 runtime manifest；小型 Ruby 适配层仅激活 gem、设置 load path 和执行 `Kernel.require`。逐步实现 `Bundler.setup`/`require`/`definition` 所需语义，避免无条件加载完整 `bundler/setup`。
