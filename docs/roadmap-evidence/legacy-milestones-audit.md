@@ -8,13 +8,13 @@
 | --- | --- | --- | --- |
 | L53 | M1 | 可勾 [x] | 五类负向场景均有 spec 级判据，Ruby 不匹配另有差分级判据 |
 | L65 | M2 | 不可勾（缺 4 项证据） | yank 全库零判据；预发布只有版本排序 unit；source 优先级仅已声明差异；engine/ABI 矩阵本机不可验证 |
-| L66 | M2 | 不可勾（缺 1 项） | 稳定求值指纹无任何断言，随 M8 第二行未开工（已被 task-386 勾选，见文末） |
+| L66 | M2 | 不可勾（缺 1 项） | 稳定求值指纹无任何断言，随 M8 第二行未开工（task-386 勾选，见文末） |
 | L67 | M2 | 部分达成，建议改写后勾选 | 差分夹具齐备，残留的 Ruby/ABI 跨宿主矩阵属已声明差异 |
 | L68 | M2 | 可勾 [x] | Rails 规模锁逐字节比对 + 安装树差异全归因、未解释差异 0 |
 | L81 | M3 | 不可勾（缺 2 项） | 信号边界与独立 runtime setup 均为已声明差异 |
 | L82 | M3 | 不可勾（缺 1 项） | 磁盘错误已补齐，中断清理仍无 oracle |
 | L92 | M4 | 不可勾（缺 1 项，本机不可验证） | submodule 两侧无可执行证据；tag/glob/离线回落已达成 |
-| L93 | M4 | 不可勾（缺 1 项） | 完整本地变更失效指纹归 M8（已被 task-386 勾选，见文末） |
+| L93 | M4 | 不可勾（缺 1 项） | 完整本地变更失效指纹归 M8（task-386 曾勾、task-387 已回退，见文末） |
 | L94 | M4 | 本机不可验证 | Linux gnu/musl 与多 Ruby ABI 需其它宿主 |
 | L95 | M4 | 部分达成，建议改写后勾选 | build args 与失败清理已达成，跨 ABI 隔离本机不可验证 |
 | L96 | M4 | 本机不可验证 | CI 矩阵已配置但无运行记录入库；受支持 Ruby 仅 4.0 一档 |
@@ -192,3 +192,14 @@
 - 验收证据：`docs/compat-claims/README.md:378`（`C-M8-1-014` 已实现，标注「M8 L162 收口」）；`docs/compat-claims/M8-batch-bridge.md:142`（节标题）与 `:149`（判据 `spec/m8_eval_fingerprint_config_abi_spec.cr` 6 例）；`docs/compat-evidence/2026-11-23.md:3613`（「求值指纹纳入配置与 ABI（M8 L162 收口，task-246）」）；`docs/roadmap-evidence/M8-closure-audit.md:320-332`（task-249/task-251 后的 L162 勾选裁定与独立复跑）。
 - 勾选范围：只改 `docs/roadmap.md:66`、`:93` 行首 `- [ ]` → `- [x]`，行内文字未动；`:161` 仍 `- [ ]`，`:165`/`:166` 仍 `- [x]`，`:168` 未改。
 - 声明：本次仅勾历史遗留项，不影响任何里程碑验收结论；M0–M6 的历史实施记录与 M8 整体验收（`docs/roadmap.md:168`）均不因本次勾选而改变。
+
+## 2026-12-03：task-387 L93 回退（L66 维持勾选）
+
+- 回退事实：`docs/roadmap.md:93` 的 `- [x]` 系提交 `1e66e46`（task-386）所勾，本笔回退为 `- [ ]`；行内文字一个字符未改。`docs/roadmap.md:66`（L66）维持 `- [x]`。
+- 回退理由（大理寺卿核验 task-386 判 L93 不成立）：
+  1. `assets/bridge/server.rb:507-510` 的 `bridge_fingerprint_gemspecs` 只取 `builder.gemspecs.filter_map(&:loaded_from)`，即只覆盖 Gemfile `gemspec` DSL 指令加载的 `.gemspec` 路径集；`:903-905` 的 `op_gemspec_paths` 同限定（`builder.gemspecs.map(&:loaded_from)`）。
+  2. path-source/monorepo 场景的本地 gemspec **内容级**变更不在该指纹内：`C-M7-5-009` 的「按 name/version 集判定重解」不等于文件内容指纹，gemspec 内容变化而 name/version 不变时无失效判据。
+  3. `docs/roadmap-evidence/M8-fingerprint-implementation-plan.md:180` 把 B1（gemspec 候选集重展开）列为必需项，`:359-364` 的 §9.1 记实现未做 `Dir.glob` 重展开，`C-M8-1-009` 边界将候选集写成残余风险。
+- L66 维持 `[x]` 的依据：bridge 求值与 gemspec 求值本体已实现（`C-cross-008`、`C-M7-5-007`、`C-M7-5-008`）；其剩余项「稳定求值指纹」由 `docs/roadmap.md:162` 的 `[x]` 覆盖（`C-M8-1-014`，M8 L162 收口）。
+- `L93 仍需补「path-source/monorepo 本地 gemspec 内容级失效指纹」后方可勾选。`
+- 声明：本笔只回退 L93，不改变任何里程碑验收结论；L66 勾选与 M8 整体验收（`docs/roadmap.md:168`）均不受影响。
