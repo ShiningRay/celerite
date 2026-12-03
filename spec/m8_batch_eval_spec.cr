@@ -178,6 +178,46 @@ private def with_batch_project(files : Hash(String, String), & : String ->) : Ni
   end
 end
 
+# The platform a payload reports is `Gem::Platform.local.to_s` in the reference
+# interpreter (`server.rb` `bridge_platform_string`). Measured with the same two
+# lines instead of assumed, so the assertion below fails loudly when the host
+# platform differs from what the bridge actually printed.
+private def batch_wire_platform : String
+  output = IO::Memory.new
+  errors = IO::Memory.new
+  status = Process.run(
+    "ruby",
+    ["-e", %(require "rubygems/platform"; print Gem::Platform.local.to_s)],
+    output: output,
+    error: errors,
+  )
+  status.success?.should be_true, "ruby failed: #{errors.to_s}"
+  output.to_s
+end
+
+# Replays stored `evaluate_batch` result objects instead of evaluating a Gemfile:
+# these cases are about what the client makes of a payload, so the payload is the
+# input. The answers ride in a sibling file read through `__dir__`, so no Ruby
+# string escaping is involved and the script stays readable.
+private def with_scripted_bridge(results : Array(String), & : String ->) : Nil
+  script = <<-RUBY
+    require "json"
+
+    answers = JSON.parse(File.read(File.join(__dir__, "answers.json")))
+    served = 0
+    while (line = $stdin.gets)
+      request = JSON.parse(line)
+      answer = answers[served] || answers.last
+      served += 1
+      $stdout.puts JSON.generate({"proto" => request["proto"], "id" => request["id"], "ok" => true, "result" => answer})
+      $stdout.flush
+    end
+    RUBY
+  with_project({"bridge.rb" => script, "answers.json" => "[#{results.join(",")}]"}) do |project|
+    yield File.join(project, "bridge.rb")
+  end
+end
+
 describe "M8 task-227 evaluate_batch" do
   it "returns the evaluate_gemfile bytes when include is absent" do
     pending! "ruby not available" unless ruby_available?
@@ -358,6 +398,125 @@ describe "M8 task-227 evaluate_batch" do
         else
           ENV.delete("CELERITE_BRIDGE_STATS")
         end
+      end
+    end
+  end
+
+  # Roadmap L161, task-385 S1/S2: the payload names its own version and the host
+  # platform it was evaluated for, and the client surfaces both without inventing
+  # them (nil on a hit or on an old bridge).
+  it "declares the evaluate_batch schema and the evaluator platform" do
+    pending! "ruby not available" unless ruby_available?
+    with_batch_fixture do |gemfile|
+      responses = batch_exchange([
+        batch_request(1, "evaluate_gemfile", gemfile),
+        batch_request(2, "evaluate_batch", gemfile),
+      ])
+      batch = JSON.parse(responses[1])["result"]
+
+      # The literal is the contract (`server.rb` `BRIDGE_EVALUATE_BATCH_SCHEMA`),
+      # not a value derived from the bridge that happens to agree with itself.
+      batch["schema"].as_s.should eq("celerite.evaluate_batch/1")
+      batch["platform"].as_s.should eq(batch_wire_platform)
+      # Adding the fields kept the shared shape: the batch default is still the
+      # `evaluate_gemfile` answer byte for byte.
+      batch_result_bytes(responses[1]).should eq(batch_result_bytes(responses[0]))
+
+      client = Celerite::Bridge::Client.new(server_path: BATCH_SERVER_PATH)
+      begin
+        evaluation = client.evaluate_batch(gemfile)
+        evaluation.schema.should eq("celerite.evaluate_batch/1")
+        evaluation.platform.should eq(batch_wire_platform)
+      ensure
+        client.close
+      end
+    end
+  end
+
+  it "refuses an unknown schema before reading any field" do
+    pending! "ruby not available" unless ruby_available?
+    with_batch_fixture do |gemfile|
+      real = JSON.parse(batch_exchange([batch_request(1, "evaluate_batch", gemfile)])[0])["result"]
+      forged = real.as_h.dup
+      forged["schema"] = JSON::Any.new("celerite.evaluate_batch/999")
+      # A field of the wrong type on purpose: if the schema were checked after
+      # `from_json`, this answer would fail as a JSON parse error instead of a
+      # protocol error. The difference is the fail-closed assertion.
+      forged["gemfile"] = JSON::Any.new(12_i64)
+
+      with_scripted_bridge([JSON::Any.new(forged).to_json]) do |server|
+        client = Celerite::Bridge::Client.new(server_path: server)
+        begin
+          # No half-populated `BatchGemfileEvaluation` is returned: the call
+          # raises, and it raises the same protocol error class `solve_batch`
+          # uses for an unrecognized schema.
+          expect_raises(Celerite::Bridge::SolveBatch::ProtocolError, "unsupported evaluate_batch schema") do
+            client.evaluate_batch(gemfile)
+          end
+        ensure
+          client.close
+        end
+      end
+    end
+  end
+
+  it "reads a payload from a bridge that predates the schema and platform" do
+    pending! "ruby not available" unless ruby_available?
+    with_batch_fixture do |gemfile|
+      real = JSON.parse(batch_exchange([batch_request(1, "evaluate_batch", gemfile)])[0])["result"]
+      legacy = real.as_h.reject { |key, _| key == "schema" || key == "platform" }
+
+      with_scripted_bridge([JSON::Any.new(legacy).to_json]) do |server|
+        client = Celerite::Bridge::Client.new(server_path: server)
+        begin
+          batch = client.evaluate_batch(gemfile)
+          batch.schema.should be_nil
+          batch.platform.should be_nil
+          # Absent keys are the only difference: every other field is still read
+          # from the old payload, so backward compatibility is a full answer and
+          # not a degraded one.
+          batch.evaluation.gemfile.should eq(real["gemfile"].as_s)
+          batch.evaluation.dependencies.size.should eq(real["dependencies"].as_a.size)
+          batch.evaluation.bundler_version.should eq(real["bundler_version"].as_s)
+          batch.evaluation.gemfile_sha256.should eq(real["gemfile_sha256"].as_s)
+          batch.evaluation.warnings.should eq(real["warnings"].as_a.map(&.as_s))
+          batch.gemspecs.should be_nil
+        ensure
+          client.close
+        end
+      end
+    end
+  end
+
+  it "reports nil schema, platform and plugins on a cache hit" do
+    pending! "ruby not available" unless ruby_available?
+    with_batch_fixture do |gemfile|
+      Celerite::Bridge::EvaluationCache.begin_run
+      client = Celerite::Bridge::Client.new(server_path: BATCH_SERVER_PATH)
+      begin
+        first = client.evaluate_batch(gemfile, ["fingerprint"])
+        first.schema.should eq("celerite.evaluate_batch/1")
+        first.platform.should eq(batch_wire_platform)
+        # Precondition for the hit below: only a deterministic evaluation is
+        # stored, so a miss here would make the count assertion meaningless.
+        first.fingerprint.not_nil!.state.should eq(Celerite::EvalFingerprint::State::Deterministic)
+
+        hits = Celerite::Bridge::EvaluationCache.hits
+        second = client.evaluate_batch(gemfile, ["fingerprint"])
+        # The counters say this really was a hit: an assertion on the returned
+        # nils alone would also pass if the second call had reached the bridge
+        # and the bridge had answered without the new fields.
+        Celerite::Bridge::EvaluationCache.hits.should eq(hits + 1)
+
+        second.schema.should be_nil
+        second.platform.should be_nil
+        second.plugins.should be_nil
+        second.gemspecs.should be_nil
+        second.evaluation.should eq(first.evaluation)
+        second.fingerprint.should_not be_nil
+      ensure
+        client.close
+        Celerite::Bridge::EvaluationCache.finish
       end
     end
   end

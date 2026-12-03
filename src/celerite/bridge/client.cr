@@ -17,6 +17,15 @@ module Celerite
     PROTOCOL     = 2
     PROTOCOL_MIN = 1
 
+    # Wire schema of the `evaluate_batch` payload (roadmap L161, task-385),
+    # declared by `assets/bridge/server.rb` as `BRIDGE_EVALUATE_BATCH_SCHEMA`.
+    # Like `SolveBatch::SCHEMA`, the string is what the reader trusts: a payload
+    # that declares a schema other than this one is refused as a protocol error
+    # before any of it is read into a structure. A payload with no `schema` key
+    # was produced by a bridge older than the field and is read field by field,
+    # exactly as it was before the field existed.
+    EVALUATE_BATCH_SCHEMA = "celerite.evaluate_batch/1"
+
     # Batch bounds (roadmap L163, task-243). The reference Bundler has no batch
     # concept at all (`git grep batch` over bundler 4.0.24 finds nothing), so
     # these limits belong to this bridge protocol, not to a reference behaviour:
@@ -813,14 +822,22 @@ module Celerite
     # a second response type. `plugins` is also nil when the caller did include
     # it and the bridge could not run the plugin pass: the section degrades,
     # the request still succeeds (the server never fails the batch for it).
+    #
+    # `schema` and `platform` describe the payload that answered, not the
+    # Gemfile (roadmap L161, task-385): `schema` is nil when the answering bridge
+    # predates the declaration, and both are nil on a cache hit, which replays an
+    # evaluation rather than a wire answer — the same rule as `plugins` below.
     struct BatchGemfileEvaluation
       getter evaluation : GemfileEvaluation
       getter gemspecs : Array(String)?
       getter fingerprint : EvalFingerprint?
       getter plugins : Array(String)?
+      getter schema : String?
+      getter platform : String?
 
       def initialize(@evaluation : GemfileEvaluation, @gemspecs : Array(String)? = nil,
-                     @fingerprint : EvalFingerprint? = nil, @plugins : Array(String)? = nil)
+                     @fingerprint : EvalFingerprint? = nil, @plugins : Array(String)? = nil,
+                     @schema : String? = nil, @platform : String? = nil)
       end
     end
 
@@ -1065,6 +1082,11 @@ module Celerite
               # Unreachable with "plugins" in `sections`: such a request is not
               # cacheable, so no entry can be asked for the names here.
               nil,
+              # The entry carries an evaluation, not the wire payload that first
+              # produced it: no schema was declared by whoever answers now, and no
+              # platform was recorded, so both stay nil rather than being invented.
+              nil,
+              nil,
             )
           end
         end
@@ -1076,6 +1098,15 @@ module Celerite
 
         BridgeStats.record_evaluation
         result = request("evaluate_batch", payload, max_response_bytes: Bridge.batch_response_bytes_limit)
+        # S1: a payload that declares a schema must declare *this* schema. The
+        # check runs before `from_json` so an unknown schema can never be read
+        # into a half-populated evaluation and returned as a success; a payload
+        # with no `schema` key is a bridge older than the field and keeps the old
+        # field-by-field reading below (backward compatible).
+        schema_node = result["schema"]?
+        if schema_node && schema_node.as_s? != EVALUATE_BATCH_SCHEMA
+          raise SolveBatch::ProtocolError.new("unsupported evaluate_batch schema")
+        end
         evaluation = GemfileEvaluation.from_json(result.to_json)
         GemfileWarnings.record(evaluation.warnings)
         gemspecs = result["gemspecs"]?.try(&.as_a?).try(&.map(&.as_s))
@@ -1083,8 +1114,13 @@ module Celerite
         # An explicit `null` (the plugin pass refused the Gemfile) parses to
         # nil, exactly like an absent key: both mean "no names to report".
         plugins = result["plugins"]?.try(&.as_a?).try(&.map(&.as_s))
+        # S2: the evaluator host the bridge reported. Absent (old bridge) or a
+        # non-string value stays nil: platform is informational, and refusing the
+        # whole evaluation over it would be a stricter contract than the one this
+        # slice declares.
+        platform = result["platform"]?.try(&.as_s?)
         EvaluationCache.store(path, evaluation, cache_id, fingerprint, gemspecs)
-        BatchGemfileEvaluation.new(evaluation, gemspecs, fingerprint, plugins)
+        BatchGemfileEvaluation.new(evaluation, gemspecs, fingerprint, plugins, schema_node.try(&.as_s?), platform)
       end
 
       # M8 L161 S3a: transport and strict pure-data conversion only. Candidate

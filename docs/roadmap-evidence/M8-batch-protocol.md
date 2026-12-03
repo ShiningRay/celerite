@@ -203,6 +203,27 @@ check       bridge: procs=1 rpc=2 req_bytes=182 resp_bytes=1698   (exit 1，rake
 
 `gemfile_sha256` 必须在 batch 里同样返回：`EvaluationCache` 的命中判据依赖它复核磁盘字节（`client.cr:112-120`），C-M8-1-002 已把这一行为固定，batch 不得绕过。
 
+#### 5.1.1 已落地载荷（task-385 实测，以此为准）
+
+task-385 加了版本字段与顶层平台。**已实现**的字段按下表；上面草案表里的 `features` 与 `runtime` 两行从未实现，以本节为准。
+
+| 字段 | 类型 | 出现条件 | 说明 |
+| --- | --- | --- | --- |
+| `schema` | string | 恒出现（task-385 起） | 字面量 `"celerite.evaluate_batch/1"`（`assets/bridge/server.rb:45`）。客户端只认这个值：含 `schema` 且不等即抛 `SolveBatch::ProtocolError`（`src/celerite/bridge/client.cr:1106-1109`）；**不含** `schema` 视为旧桥，按老字段逐项读取 |
+| `gemfile` | string | 恒出现 | 同 `GemfileEvaluation#gemfile` |
+| `dependencies` | array<object> | 恒出现 | 子字段见 `server.rb:370-382` |
+| `sources`、`ruby`、`ruby_version`、`ruby_patchlevel`、`ruby_engine`、`ruby_engine_version`、`bundler_version` | 沿用 | 恒出现 | 见 `server.rb:390-398` |
+| `platform` | string | 恒出现（task-385 起） | 求值宿主平台，`bridge_platform_string` = `Gem::Platform.local.to_s`（`server.rb:135-138`），与 `ruby_environment` 及指纹的 `platform` 记录同源；per-dep 的 `platforms` 是依赖**声明**的平台，与此无关 |
+| `gemfile_sha256` | string | 恒出现 | 缓存复核依赖，见上 |
+| `warnings` | array<string> | 恒出现 | 与旧 op 同一收集器 |
+| `gemspecs` | array<string> \| null | `include` 含 `gemspecs` | 等价 `gemspec_paths` |
+| `fingerprint` | object | `include` 含 `fingerprint` | `EvalFingerprint.parse`（`client.cr:802-815`） |
+| `plugins` | array<string> \| null | `include` 含 `plugins` | 插件遍失败降级 `null`，请求仍成功 |
+
+- 版本字面量两侧同仓：服务端 `BRIDGE_EVALUATE_BATCH_SCHEMA`（`server.rb:45`），客户端 `EVALUATE_BATCH_SCHEMA`（`client.cr:27`）。
+- `schema` 与 `platform` 描述的是**载荷**而非 Gemfile：缓存命中时两者与 `plugins` 一样为 `nil`（`client.cr:1076-1092`），命中只重放求值结果，不伪造应答方身份。
+- 唯一序列化器是 `bridge_serialize_evaluation`（`server.rb:369-414`），`evaluate_gemfile` 与 `evaluate_batch` 共用，因此加字段后两者无 `include` 时仍逐字节等价（`spec/m8_batch_eval_spec.cr` 的 "returns the evaluate_gemfile bytes when include is absent"）。
+
 ### 5.2 错误形状
 
 完全复用现有信封，不新增字段：

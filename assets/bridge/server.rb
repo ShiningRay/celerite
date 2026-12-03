@@ -34,6 +34,16 @@ BRIDGE_PROTO = 2
 BRIDGE_PROTO_MIN = 1
 BRIDGE_PROTO_SUPPORTED = (BRIDGE_PROTO_MIN..BRIDGE_PROTO).to_a.freeze
 
+# Wire schema of the evaluation payload (roadmap L161, task-385), stated the way
+# `celerite.solve_batch/3` states its own (`src/celerite/bridge/solve_batch.cr`).
+# The reader compares this string instead of trusting the field set: a payload
+# that declares a schema it does not know is refused whole, never read field by
+# field (`src/celerite/bridge/client.cr#evaluate_batch`). `evaluate_gemfile`
+# returns the same payload (`bridge_serialize_evaluation` below is the one
+# serializer for both ops), so both declare it; a bridge older than this field
+# omits the key and is still read the old way.
+BRIDGE_EVALUATE_BATCH_SCHEMA = "celerite.evaluate_batch/1"
+
 # Batch bounds (roadmap L163, task-243). The reference Bundler has no batch
 # concept, so these are this protocol's own limits; exceeding one is a
 # structured `BatchTooLarge` rejection, never a truncated or sharded answer.
@@ -352,7 +362,10 @@ end
 
 # Serializes one evaluation for the native core. The key order is the wire
 # shape `evaluate_batch` reuses verbatim when `include` is absent, so the
-# default batch answer is byte-identical to `evaluate_gemfile`'s.
+# default batch answer is byte-identical to `evaluate_gemfile`'s — which is why
+# the schema and the evaluator platform below belong to this shared hash and not
+# to one op alone: adding them to only one side would break that byte equality
+# (`spec/m8_batch_eval_spec.cr`, "answers an include-less batch byte-for-byte").
 def bridge_serialize_evaluation(gemfile, builder, contents, warnings)
   deps = builder.dependencies.map do |dep|
     source = dep.source
@@ -371,6 +384,7 @@ def bridge_serialize_evaluation(gemfile, builder, contents, warnings)
   ruby_version = builder.instance_variable_get(:@ruby_version)
 
   {
+    "schema" => BRIDGE_EVALUATE_BATCH_SCHEMA,
     "gemfile" => gemfile,
     "dependencies" => deps,
     "sources" => builder.instance_variable_get(:@sources).all_sources.map { |s| serialize_source(s) },
@@ -382,6 +396,12 @@ def bridge_serialize_evaluation(gemfile, builder, contents, warnings)
     "ruby_engine" => ruby_version&.engine,
     "ruby_engine_version" => ruby_version&.engine_versions&.first,
     "bundler_version" => Bundler::VERSION,
+    # The platform this evaluation was made for, at top level (roadmap L161,
+    # task-385 S2). The per-dependency `platforms` arrays above are the
+    # *declared* platforms of one dependency; this one is the evaluator host, the
+    # same string `ruby_environment` and the fingerprint's `platform` record use
+    # (`bridge_platform_string`), so a reader needs no second RPC to learn it.
+    "platform" => bridge_platform_string,
     "gemfile_sha256" => Digest::SHA256.hexdigest(contents),
     # Warnings raised while evaluating this Gemfile (repeated `gem`
     # declarations, `dsl.rb:307-323`). They are returned instead of printed so
