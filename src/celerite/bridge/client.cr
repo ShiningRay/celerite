@@ -1330,8 +1330,16 @@ module Celerite
       end
 
       # Generates RubyGems-compatible executable wrappers for one installed gem.
-      def generate_bin_stubs(gem_path : String, destination : String, gem_dir : String) : JSON::Any
-        request("generate_bin_stubs", {"gem_path" => gem_path, "destination" => destination, "gem_dir" => gem_dir})
+      # `metadata_yaml` (from the install plan) lets the bridge skip verifying
+      # the package; nil keeps the old package read.
+      def generate_bin_stubs(gem_path : String, destination : String, gem_dir : String, metadata_yaml : String? = nil) : JSON::Any
+        payload = {
+          "gem_path"    => gem_path,
+          "destination" => destination,
+          "gem_dir"     => gem_dir,
+        } of String => String?
+        payload["metadata_yaml"] = metadata_yaml unless metadata_yaml.nil?
+        request("generate_bin_stubs", payload)
       end
 
       # `plugins/<gem>_plugin.rb`: RubyGems writes it during `install`

@@ -1260,7 +1260,19 @@ def op_generate_bin_stubs(payload)
   gem_path = payload["gem_path"]
   destination = payload["destination"] # <install_root>/bin
   gem_dir = payload["gem_dir"]
-  spec = Gem::Package.new(gem_path).spec
+  # The install plan already parsed this metadata (task-398 hands it over), so
+  # reuse it instead of verifying the whole package again. A hostile or absent
+  # YAML falls back to the package read.
+  spec = nil
+  if (metadata_yaml = payload["metadata_yaml"])
+    begin
+      loaded = Gem::Specification.from_yaml(metadata_yaml)
+      spec = loaded if loaded.is_a?(Gem::Specification)
+    rescue Exception # rubocop:disable Lint/RescueException — metadata may be hostile/invalid; fall back to package read
+      spec = nil
+    end
+  end
+  spec ||= Gem::Package.new(gem_path).spec
   spec.full_gem_path = gem_dir if gem_dir
   FileUtils.mkdir_p(destination)
   installer = Gem::Installer.at(gem_path,
@@ -1272,7 +1284,11 @@ def op_generate_bin_stubs(payload)
                                 env_shebang: true,
                                 document: [])
   spec.bindir = "bin" if spec.bindir.nil? || spec.bindir.empty?
-  installer.instance_variable_set(:@spec, spec)
+  # `Gem::Installer#spec` returns `@package.spec` (`installer.rb:253-255`), never
+  # the installer's own `@spec`, so plant the spec on the package object; that
+  # keeps `app_script_text`/`windows_stub_script` from verifying the same `.gem`
+  # a second time. Setting `installer.@spec` did nothing (dead code).
+  installer.instance_variable_get(:@package).instance_variable_set(:@spec, spec)
   written = []
   spec.executables.each do |executable|
     script_path = File.join(destination, installer.send(:formatted_program_filename, executable))

@@ -439,7 +439,7 @@ module Celerite
         # publish step; a stub-writing failure therefore leaves no residue.
         unless executable_names.empty?
           Dir.mkdir_p(bin_dir)
-          result = @bridge.generate_bin_stubs(gem_file, bin_dir, final_gem_dir)
+          result = @bridge.generate_bin_stubs(gem_file, bin_dir, final_gem_dir, metadata_yaml: metadata_yaml)
           if result["error"]?
             raise Error.new("bin stub generation failed for #{full_name}: #{result["error"].as_s}")
           end

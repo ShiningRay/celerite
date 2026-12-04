@@ -156,3 +156,10 @@ Syntax OK
 
 - 仍未覆盖的 L177 项：文件操作统一承载；`assets/bridge/server.rb:1263` `generate_bin_stubs`、`:1367` `build_extension`、`:1302-1316` `generate_plugins` 仍各自读包；`src/celerite/installer.cr:206` `remove_installed` 仍走 `read_gem_spec`。`docs/roadmap.md:176-181` 保持 `- [ ]`。
 - 未验证：单个 `Downloader` 的 single-flight 等待者收到的是 owner 校验的 hex（`@inflight` key 不含 checksum，属既有语义），未测两调用方 checksum 不同的并发场景；`--no-install` 与缓存命中路径未做端到端 CLI 断言；隐式 YAML 标量只挡数字形状，`true`/日期等未逐一拒绝。
+
+## task-422：generate_bin_stubs 复用 metadata_yaml、种入 installer package 的 @spec（基准 4eb4ac8）
+
+- 改法：同 `docs/compat-evidence/2026-12-03.md` `## task-422`；`assets/bridge/server.rb` `op_generate_bin_stubs` 先读 `payload["metadata_yaml"]`，`spec ||= Gem::Package.new(gem_path).spec` 回退保留；把 spec 写进 `installer.instance_variable_get(:@package).instance_variable_set(:@spec, spec)`，修掉原先写 `installer` 自身 `@spec` 的死代码（RubyGems 4.0.16 `installer.rb:253-255` 只读 `@package.spec`）。`src/celerite/bridge/client.cr` `generate_bin_stubs` 增可选 `metadata_yaml`；`src/celerite/installer.cr:442` 传入。
+- 实测：新 spec `spec/m9_l177_single_read_spec.cr` 4 例全绿（yaml 路径 `verify 0 / open <= 1`；对照 `verify 1 / open >= 1`；stub 字节相等；双 executable `verify 0`）；父提交 4eb4ac8 同 spec 3 例红（用例1/2/4，`{"open"=>2,"verify"=>2}`）。
+- 端到端：thor 计数 S1 前 `{"verify"=>8,"open"=>8}`（含 `op_generate_bin_stubs` 的 `:1263`+`:1279` 两处）→ S1 后 `{"verify"=>3,"open"=>3}`（该 op 0 次）；期望 4/4→3/2 未复现，差异见 compat-evidence 同一节。racc（Fallback）S1 前 10/10 → 后 9/9。
+- 边界：`build_extension`（`server.rb:1383`）与 `generate_plugins`（`:1330`）仍读包；L183 未达成；`docs/roadmap.md:177` 仍 `- [ ]`，五子句现状见 compat-evidence 同节。
