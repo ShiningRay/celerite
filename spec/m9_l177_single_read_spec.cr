@@ -237,3 +237,130 @@ describe "task-422 generate_bin_stubs single read (M9 L177 S1)" do
     end
   end
 end
+
+# task-425 (`M9 L177` slice S2): `generate_plugins` must reuse the same install
+# plan metadata instead of verifying the whole `.gem` again. The fixture is the
+# checked-in `plugin-gem-1.0.0.gem` from `fixtures/differential/
+# install-writes-rubygems-plugin`: its payload carries `lib/rubygems_plugin.rb`,
+# so RubyGems' `BasicSpecification#plugins` glob finds it under `full_gem_path`
+# and `Gem::Installer#generate_plugins` writes `plugins/plugin-gem_plugin.rb`.
+private T425_PLUGIN_GEM = File.expand_path(
+  "../fixtures/differential/install-writes-rubygems-plugin/extra/vendor/cache/plugin-gem-1.0.0.gem",
+  __DIR__
+)
+
+# The real staged tree extracts the payload under `<install_root>/gems/<full_name>`
+# before `generate_plugins` runs. The generated `require_relative` body only
+# depends on that path, so the file content itself is irrelevant here; the glob
+# only needs the payload path to exist.
+private def t425_prepare_plugin_gem_dir(install_root : String, full_name : String) : String
+  gem_dir = File.join(install_root, "gems", full_name)
+  lib_dir = File.join(gem_dir, "lib")
+  FileUtils.mkdir_p(lib_dir)
+  File.write(File.join(lib_dir, "rubygems_plugin.rb"), "Gem::Specification.new\n")
+  gem_dir
+end
+
+# Same anti-false-green trick as `t422_generate`: the parent commit's Client has
+# no `metadata_yaml` argument, so pick the call shape that compiles there and
+# let the yaml case fail on its assertion (verify == 0), not on compilation.
+private def t425_generate_plugins(client : Celerite::Bridge::Client, gem_file : String,
+                                  install_root : String, gem_dir : String,
+                                  metadata_yaml : String?) : JSON::Any
+  {% if Celerite::Bridge::Client.methods.any? { |m| m.name == "generate_plugins" && m.args.size >= 4 } %}
+    client.generate_plugins(gem_file, install_root, gem_dir, metadata_yaml: metadata_yaml)
+  {% else %}
+    client.generate_plugins(gem_file, install_root, gem_dir)
+  {% end %}
+end
+
+describe "task-425 generate_plugins single read (M9 L177 S2)" do
+  it "reuses metadata_yaml and performs zero package verifies" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s2", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      log = File.join(dir, "reads.log")
+      gem_file = T425_PLUGIN_GEM
+      File.exists?(gem_file).should be_true
+      yaml = Celerite::GemPackage.read_metadata(gem_file).metadata_yaml
+      yaml.should_not be_nil
+
+      install_root = File.join(dir, "install")
+      gem_dir = t425_prepare_plugin_gem_dir(install_root, "plugin-gem-1.0.0")
+
+      result = nil
+      t422_with_probe(log) do |client|
+        result = t425_generate_plugins(client, gem_file, install_root, gem_dir, yaml)
+      end
+      result.not_nil!["error"]?.should be_nil
+      plugin_files = result.not_nil!["plugins"].as_a.map(&.as_s)
+      plugin_files.size.should eq(1)
+      plugin_files.first.tr("\\", "/").should end_with("gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb")
+      File.exists?(File.join(install_root, "plugins", "plugin-gem_plugin.rb")).should be_true
+
+      reads = t422_reads(log, gem_file)
+      reads["verify"].should eq(0), "metadata_yaml path verified the package: #{reads.inspect}"
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "without metadata_yaml the control still verifies exactly once" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s2-control", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      log = File.join(dir, "reads.log")
+      gem_file = T425_PLUGIN_GEM
+      install_root = File.join(dir, "install")
+      gem_dir = t425_prepare_plugin_gem_dir(install_root, "plugin-gem-1.0.0")
+
+      result = nil
+      t422_with_probe(log) do |client|
+        result = client.generate_plugins(gem_file, install_root, gem_dir)
+      end
+      result.not_nil!["error"]?.should be_nil
+      File.exists?(File.join(install_root, "plugins", "plugin-gem_plugin.rb")).should be_true
+
+      reads = t422_reads(log, gem_file)
+      reads["verify"].should eq(1), "control path must read the package once: #{reads.inspect}"
+      reads["open"].should be >= 1, "control path never opened the package (probe not active): #{reads.inspect}"
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "produces byte-identical plugin files on both paths" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s2-bytes", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = T425_PLUGIN_GEM
+      yaml = Celerite::GemPackage.read_metadata(gem_file).metadata_yaml
+      yaml.should_not be_nil
+
+      root_yaml = File.join(dir, "from_yaml")
+      gem_dir_yaml = t425_prepare_plugin_gem_dir(root_yaml, "plugin-gem-1.0.0")
+      t422_with_probe(File.join(dir, "from_yaml.log")) do |client|
+        t425_generate_plugins(client, gem_file, root_yaml, gem_dir_yaml, yaml)["error"]?.should be_nil
+      end
+      from_yaml = t422_snapshot(File.join(root_yaml, "plugins"))
+
+      root_pkg = File.join(dir, "from_package")
+      gem_dir_pkg = t425_prepare_plugin_gem_dir(root_pkg, "plugin-gem-1.0.0")
+      t422_with_probe(File.join(dir, "from_package.log")) do |client|
+        client.generate_plugins(gem_file, root_pkg, gem_dir_pkg)["error"]?.should be_nil
+      end
+      from_package = t422_snapshot(File.join(root_pkg, "plugins"))
+
+      from_yaml.should eq(from_package)
+      from_yaml.keys.should eq(["plugin-gem_plugin.rb"])
+      from_yaml["plugin-gem_plugin.rb"].tr("\r\n", "\n").should eq(
+        "require_relative '../gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb'\n"
+      )
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

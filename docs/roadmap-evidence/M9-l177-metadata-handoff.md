@@ -163,3 +163,10 @@ Syntax OK
 - 实测：新 spec `spec/m9_l177_single_read_spec.cr` 4 例全绿（yaml 路径 `verify 0 / open <= 1`；对照 `verify 1 / open >= 1`；stub 字节相等；双 executable `verify 0`）；父提交 4eb4ac8 同 spec 3 例红（用例1/2/4，`{"open"=>2,"verify"=>2}`）。
 - 端到端：thor 计数 S1 前 `{"verify"=>8,"open"=>8}`（含 `op_generate_bin_stubs` 的 `:1263`+`:1279` 两处）→ S1 后 `{"verify"=>3,"open"=>3}`（该 op 0 次）；期望 4/4→3/2 未复现，差异见 compat-evidence 同一节。racc（Fallback）S1 前 10/10 → 后 9/9。
 - 边界：`build_extension`（`server.rb:1383`）与 `generate_plugins`（`:1330`）仍读包；L183 未达成；`docs/roadmap.md:177` 仍 `- [ ]`，五子句现状见 compat-evidence 同节。
+
+## task-425：generate_plugins 复用 metadata_yaml、种入 installer package 的 @spec（基准 53d5355）
+
+- 改法：同 `docs/compat-evidence/2026-12-03.md` `## task-425`；`assets/bridge/server.rb` `op_generate_plugins` 与 `op_generate_bin_stubs` 同构——先读 `payload["metadata_yaml"]` 得 `spec`，`spec ||= Gem::Package.new(gem_path).spec` 回退保留，把 `full_gem_path`（`payload["gem_dir"]`）设在 spec 上再 `Gem::Installer.at(...)`，随后 `installer.instance_variable_get(:@package).instance_variable_set(:@spec, spec)`，使 `installer.spec` 不再触发 `Gem::Package#spec` 的 verify。`src/celerite/bridge/client.cr` `generate_plugins` 增可选 `metadata_yaml`；`src/celerite/installer.cr` `publish_install` 传 `staged.plan.try(&.metadata_yaml)`（Fallback 为 nil，行为不变）。
+- 实测：`spec/m9_l177_single_read_spec.cr` 扩到 7 例全绿（本任务 3 例）：① 传 yaml 时 `{"open"=>1,"verify"=>0}`；② 对照不传时 `{"open"=>1,"verify"=>1}`；③ 两条路径 `plugins/` 快照逐文件字节相等，唯一文件 `plugin-gem_plugin.rb` 内容为 `require_relative '../gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb'`。op 级站点计数 `op_generate_plugins` **1 → 0**（元数据可用时；Fallback 仍 1）。
+- 红绿对照：父提交 `ab705de`（与基准 `53d5355` 的三个源文件逐字节相同）同 spec → `7 examples, 1 failures`，红点为用例① `{"open"=>1,"verify"=>1}`；②③ 在父提交仍绿。
+- 边界：本次只消掉一个重复读点。仍未消除：`build_extension`（`server.rb:1383`）、`op_read_gem_spec`（`:1153`，另有用途）、`remove_installed`（`installer.cr` 走 `read_gem_spec`）。`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(e) 扩展构建仍读包）；未声称 L177 闭合 / M9 完成。

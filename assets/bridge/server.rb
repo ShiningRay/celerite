@@ -1319,15 +1319,33 @@ def op_generate_plugins(payload)
   require "rubygems/installer"
   require "rubygems/package"
   gem_path = payload["gem_path"]
-  installer = Gem::Installer.at(gem_path,
-                                install_dir: payload["install_root"],
-                                ignore_dependencies: true,
-                                document: [])
+  # The install plan already parsed this metadata (task-398 hands it over), so
+  # reuse it instead of verifying the whole package again — same contract as
+  # `op_generate_bin_stubs`. A hostile or absent YAML falls back to the package.
+  spec = nil
+  if (metadata_yaml = payload["metadata_yaml"])
+    begin
+      loaded = Gem::Specification.from_yaml(metadata_yaml)
+      spec = loaded if loaded.is_a?(Gem::Specification)
+    rescue Exception # rubocop:disable Lint/RescueException — metadata may be hostile/invalid; fall back to package read
+      spec = nil
+    end
+  end
+  spec ||= Gem::Package.new(gem_path).spec
   # `Gem::Installer#spec` returns `@package.spec` (`installer.rb:253-255`), not
   # whatever `@spec` is set to, so the package spec itself must learn where the
   # gem was published: `BasicSpecification#plugins` globs `lib/rubygems_plugin.rb`
   # under `full_gem_path` (`basic_specification.rb:317-319`).
-  installer.spec.full_gem_path = payload["gem_dir"].to_s.tr("\\", "/") unless payload["gem_dir"].to_s.empty?
+  gem_dir = payload["gem_dir"].to_s.tr("\\", "/")
+  spec.full_gem_path = gem_dir unless gem_dir.empty?
+  installer = Gem::Installer.at(gem_path,
+                                install_dir: payload["install_root"],
+                                ignore_dependencies: true,
+                                document: [])
+  # `Gem::Installer#generate_plugins` reads `spec` (name, version, plugins), so
+  # plant the spec on the package object to keep it from verifying the same
+  # `.gem` a second time. Setting `installer.@spec` did nothing (dead code).
+  installer.instance_variable_get(:@package).instance_variable_set(:@spec, spec)
   installer.send(:generate_plugins)
   { "plugins" => installer.spec.plugins }
 rescue StandardError => e

@@ -1345,8 +1345,16 @@ module Celerite
       # `plugins/<gem>_plugin.rb`: RubyGems writes it during `install`
       # (`installer.rb:475-488`); paths are the published install root so the
       # `require_relative` body points at the final `gems/` directory.
-      def generate_plugins(gem_path : String, install_root : String, gem_dir : String) : JSON::Any
-        request("generate_plugins", {"gem_path" => gem_path, "install_root" => install_root, "gem_dir" => gem_dir})
+      # `metadata_yaml` (from the install plan) lets the bridge skip verifying
+      # the package; nil keeps the old package read.
+      def generate_plugins(gem_path : String, install_root : String, gem_dir : String, metadata_yaml : String? = nil) : JSON::Any
+        payload = {
+          "gem_path"     => gem_path,
+          "install_root" => install_root,
+          "gem_dir"      => gem_dir,
+        } of String => String?
+        payload["metadata_yaml"] = metadata_yaml unless metadata_yaml.nil?
+        request("generate_plugins", payload)
       end
 
       def load_gemspec_dir(dir : String, glob : String? = nil, name : String? = nil) : GemSpecInfo

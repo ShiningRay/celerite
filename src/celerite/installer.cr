@@ -533,8 +533,12 @@ module Celerite
         # `cleanup_plugins`), so an older version's plugin survives a failed
         # upgrade byte-for-byte.
         plugin_snapshot = snapshot_plugins(name)
+        # Reuse the plan metadata the staging half already parsed (same YAML
+        # handed to `write_installed_spec`/`generate_bin_stubs`), so the bridge
+        # does not verify the `.gem` a second time; Fallback plans carry nil and
+        # keep the package read.
         plugin_result = @bridge.generate_plugins(
-          gem_file, @install_root, final_gem_dir
+          gem_file, @install_root, final_gem_dir, metadata_yaml: staged.plan.try(&.metadata_yaml)
         )
         if error = plugin_result["error"]?
           raise Error.new("plugin generation failed for #{full_name}: #{error.as_s}")
