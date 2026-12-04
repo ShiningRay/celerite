@@ -35,7 +35,7 @@
 
 ## 结论句
 
-L176 已按字面口径勾选；L177/L178/L179/L180/L181 未完成；`docs/roadmap.md:183` 未达成；M9 未完成。
+L176 已按字面口径勾选；L177/L178/L179/L180/L181 未完成；`docs/roadmap.md:183` 未达成；M9 未完成。（已被 task-413 取代，见 `docs/roadmap-evidence/M9-l178-closure-audit.md`）
 
 ## 门禁
 

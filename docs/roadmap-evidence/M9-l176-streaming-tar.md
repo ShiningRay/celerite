@@ -2,7 +2,7 @@
 
 ## 1. 结论
 
-- task-397 为 tar 读取新增追加式 API `Celerite::Tar.each_entry_streaming`，普通文件条目的 data 以有界只读包装器 yield，不再整条目入内存；既有 `each_entry` 保留原语义（整读 + `IO::Memory`），`gem_package.cr` 未改。
+- task-397 为 tar 读取新增追加式 API `Celerite::Tar.each_entry_streaming`，普通文件条目的 data 以有界只读包装器 yield，不再整条目入内存；既有 `each_entry` 保留原语义（整读 + `IO::Memory`），`gem_package.cr` 未改。（已被 task-413 取代，见 `docs/roadmap-evidence/M9-l178-closure-audit.md`）
 - `src/celerite/installer.cr` 的 `extract_payload` 改用 `Tar.each_entry_streaming` + `Tar.each_gzip_entry_streaming`，逐块 `IO.copy` 写目标文件；路径穿越检查原样搬入 `Installer.payload_destination`，消息与判定不变。
 - 实跑内存对比（2 MiB 单条目）：旧 API `GC.stats.heap_size` 峰值增量 6,258,688 B、峰值工作集 17,002,496 B；新 API 增量 0、峰值工作集 12,836,864 B。64 MiB 单条目：旧增量 135,274,496 B、峰值工作集 147,365,888 B；新增量 0、峰值工作集 12,845,056 B——新 API 峰值与条目大小脱钩。
 - `docs/roadmap.md:176-181` 六行**均未改动、均未勾选**；L178 只落「流式 tar/gzip 解包」第一切片。下载整包缓冲、`metadata.gz` 整读、InstallPlan 未接仍是边界。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
