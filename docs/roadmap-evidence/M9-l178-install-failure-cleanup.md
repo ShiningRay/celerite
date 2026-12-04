@@ -166,3 +166,12 @@ $ git diff --check
 - 明确不做：解包后的发布阶段仍串行；扩展构建与 `build.<gem>`/target-rbconfig 传递不变；`gem_file` 直装路径、PATH/GIT/Plugin 源安装不变。
 - 测试：新增 `spec/m9_install_worker_spec.cr` 7 例（池 contract 3、上界解析 1、单飞行 1、CLI parity 1、失败注入 1）；`spec/downloader_spec.cr` 10 例未改且全绿；11 文件回归 102 例 0 失败 1 pending（task-402 POSIX-only）。完整门禁原文与未验证项见 `docs/compat-evidence/2026-12-03.md` 的 `## task-409`。
 - 边界：未跑原生 POSIX/CI、全量 `crystal spec`、真实网络并发、N=2/8、纯 Ruby + 原生 gem 混合 + N>1；共享 `Downloader` 的 `@redirect_count` 仍非 Fiber 局部（只影响重定向上限判定）。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。
+
+## 15. task-410 追加：pristine 删 bin stub 前先判所有权（2026-12-04）
+
+- 缺陷：`src/celerite/installer.cr:257-273`（修前）的 `remove_installed` 无条件删 `bin/<exe>` 与 `bin/<exe>.bat`。两个 gem 可声明同名 executable，后装者覆盖 stub；此时 `bundle pristine` 的重装前清理会删掉别人的 launcher，属真实数据破坏。
+- 修法：新增 `bin_stub_owned_by?`（`src/celerite/installer.cr:295-301`）：文件不存在 → `true`；内容含 `activate_and_load_bin_path('<gem>', '<exe>'` 或 `activate_bin_path('<gem>', '<exe>'` → `true`；否则 `false`。`remove_installed` 在 `:274` 加 `next unless bin_stub_owned_by?(...)`，stub 与 `.bat` 同判（`.bat` 无 marker）；gems/extensions/spec 仍无条件按 `full_name` 删；`install`/`stage_install`/`publish_install`/`clean_partial`/`StagedInstall` 未改。
+- 实测 marker（RubyGems 4.0.16，547 字节 stub，SHA-256 `40a90f9f5c498c340cf4fc0f4957f9691a43eaf817d7e49b95fe59023643e0a2`）：两条激活调用里带 gem 名与 exe 名；版本只在运行时由 `_x.y.z_` 参数覆盖，stub 内无版本字面量，故版本不参与判定。`.bat`（34 字节，SHA-256 `6a5130867fc9a2bccf55479c86385baea9498ba0c7a5f3496c6dfe6555bf4696`）不含 marker，随无后缀 stub 同判。
+- 测试：新增 `spec/m9_remove_installed_ownership_spec.cr` 4 例（正例删除；他 gem 同名 stub+`.bat` 保留且逐字节不变；用户自建同名脚本保留；`gem_file=nil` 不碰 `bin/`）。修前红：`4 examples, 2 failures`；修后绿：`4 examples, 0 failures`。
+- 门禁：`crystal tool format --check src spec`、`shards build`、新 spec、4 文件回归 `23 examples, 0 failures`、`ruby script/compat-claims-index --check`（304 claims）、`git diff --check` 全绿。
+- 未验证：RubyGems 4.0.24 渲染、旧式 `Gem.bin_path` launcher、符号链接 `bin/`、POSIX/CI 实跑。完整 before/after 与门禁原文见 `docs/compat-evidence/2026-12-03.md` 的 `## task-410`。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。

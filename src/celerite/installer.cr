@@ -265,11 +265,39 @@ module Celerite
         bindir = File.join(@install_root, "bin")
         info.executables.each do |executable|
           path = File.join(bindir, executable)
+          # Two gems may declare the same executable, and a `bin/` entry may be a
+          # hand-written script. `pristine` may only remove the launcher this gem
+          # installed, so both the stub and its `.bat` follow one ownership
+          # verdict: the `.bat` carries no marker of its own (measured: `@ECHO
+          # OFF` plus `@ruby.exe "%~dpn0" %*`), and RubyGems writes the pair
+          # together.
+          next unless bin_stub_owned_by?(path, name, version)
           File.delete(path) if File.file?(path)
           bat = File.join(bindir, "#{executable}.bat")
           File.delete(bat) if File.file?(bat)
         end
       end
+    end
+
+    # Ownership guard for `remove_installed` (task-410). RubyGems records the
+    # owning gem in every launcher it generates, inside the activation call:
+    #
+    #   Gem.activate_and_load_bin_path('<name>', '<exe>', version)
+    #   load Gem.activate_bin_path('<name>', '<exe>', version)   # older fallback
+    #
+    # Both forms were measured on a real install (RubyGems 4.0.16; the full stub
+    # text is quoted in `docs/compat-evidence/2026-12-03.md` under `## task-410`).
+    # A launcher without the marker is a user-written script, and one that names
+    # another gem belongs to that gem — neither is ours to delete. The stub does
+    # not embed the installed version (`version = ">= 0.a"` is reassigned from a
+    # `_x.y.z_` command-line prefix at run time), so *version* is accepted for
+    # symmetry with the delete site and is deliberately not part of the marker.
+    private def bin_stub_owned_by?(path : String, name : String, version : String) : Bool
+      _ = version
+      return true unless File.file?(path)
+      content = File.read(path)
+      content.includes?("activate_and_load_bin_path('#{name}'") ||
+        content.includes?("activate_bin_path('#{name}'")
     end
 
     # One gem unpacked into its private work directory, ready for the publish
