@@ -829,3 +829,142 @@ describe "task-415 failed reinstall preserves the published spec and cache" do
     end
   end
 end
+
+# task-418: two failure shapes left behind by task-415 at `e9d19e1`.
+#
+# A) A publish-stage generic failure (e.g. `generate_plugins`) removes the gem
+# dir in `clean_partial`, but task-415 restored the old spec/cache afterwards,
+# producing "specifications/ but no gems/" ghost entries: `installed?` is false
+# while tools that scan `specifications/` still list the version. The restore is
+# now gated on the gem dir (a missing gem dir restores neither spec nor cache).
+#
+# B) `clean_partial` deletes `extensions/<platform>/<abi>/<full_name>` for any
+# failed `full_name`, and task-415 snapshotted only spec/cache, so a failed
+# reinstall of a native gem lost the completed build tree (`gem.build_complete`
+# included). The extension tree is now snapshotted with `FileUtils.cp_r` and
+# restored under the same gem-dir gate.
+
+private def m9c_extension_path(install_root : String, full_name : String) : String
+  Celerite::Installer.extension_dir_for(install_root, "4.0.0", full_name)
+end
+
+private def m9c_preinstall_extension(install_root : String, full_name : String) : Hash(String, String)
+  files = {
+    "gem.build_complete" => "",
+    "lib/toolgem_ext.so" => "task-418 old native extension payload\n",
+  }
+  before = {} of String => String
+  files.each do |relative, content|
+    path = File.join(m9c_extension_path(install_root, full_name), relative)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, content)
+    before[relative] = m9c_sha256(path)
+  end
+  before
+end
+
+private def m9c_assert_extension_preserved(install_root : String, full_name : String,
+                                           before : Hash(String, String)) : Nil
+  extension_dir = m9c_extension_path(install_root, full_name)
+  Dir.exists?(extension_dir).should be_true
+  File.exists?(File.join(extension_dir, "gem.build_complete")).should be_true
+  before.each do |relative, sha|
+    path = File.join(extension_dir, relative)
+    File.exists?(path).should be_true
+    m9c_sha256(path).should eq(sha)
+  end
+end
+
+private def m9c_dump_418(line : String) : Nil
+  if path = ENV["M9C_DUMP_RESIDUE"]?
+    File.open(path, "a") { |io| io.puts "M418 #{line}" }
+  end
+end
+
+describe "task-418 no ghost install and extension tree restore" do
+  it "restores the extension tree, spec and cache when a reinstall fails" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task418", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+      before = m9c_preinstall_published(install_root, "toolgem", "1.0.0")
+      extension_before = m9c_preinstall_extension(install_root, "toolgem-1.0.0")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, fail_op: "write_installed_spec")
+      err.should_not be_a(Celerite::InstallError)
+      File.read(File.join(dir, "bridge.log")).should contain("write_installed_spec")
+
+      m9c_assert_preserved(install_root, before)
+      m9c_assert_extension_preserved(install_root, "toolgem-1.0.0", extension_before)
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_true
+
+      # The snapshot copy lives in the attempt's work directory, which is
+      # removed on every exit path.
+      Dir.glob(File.join(install_root, ".celerite-install-*")).should be_empty
+      m9c_dump_418("extension restored=#{Dir.exists?(m9c_extension_path(install_root, "toolgem-1.0.0"))} " \
+                   "build_complete=#{File.exists?(File.join(m9c_extension_path(install_root, "toolgem-1.0.0"), "gem.build_complete"))} " \
+                   "sha=#{m9c_sha256(File.join(m9c_extension_path(install_root, "toolgem-1.0.0"), "lib", "toolgem_ext.so"))}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "leaves no specification-only ghost when a publish-stage generic failure removes the gem dir" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task418", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+      m9c_preinstall_published(install_root, "toolgem", "1.0.0")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, fail_op: "generate_plugins")
+      err.should_not be_a(Celerite::InstallError)
+      File.read(File.join(dir, "bridge.log")).should contain("generate_plugins")
+
+      gem_exists = Dir.exists?(File.join(install_root, "gems", "toolgem-1.0.0"))
+      spec_path = File.join(install_root, "specifications", "toolgem-1.0.0.gemspec")
+      cache_path = File.join(install_root, "cache", "toolgem-1.0.0.gem")
+      gem_exists.should be_false
+      File.exists?(spec_path).should be_false
+      File.exists?(cache_path).should be_false
+      # The invariant the ghost violated: a specification or cache entry never
+      # outlives the gem directory it describes.
+      (File.exists?(spec_path) && !gem_exists).should be_false
+      (File.exists?(cache_path) && !gem_exists).should be_false
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_false
+      m9c_dump_418("ghost gems=#{gem_exists} spec=#{File.exists?(spec_path)} cache=#{File.exists?(cache_path)}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "does not invent spec/cache/extension artifacts when a fresh install fails" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task418", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, fail_op: "generate_plugins")
+      err.should_not be_a(Celerite::InstallError)
+
+      File.exists?(File.join(install_root, "gems", "toolgem-1.0.0")).should be_false
+      File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec")).should be_false
+      File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem")).should be_false
+      Dir.exists?(m9c_extension_path(install_root, "toolgem-1.0.0")).should be_false
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_false
+      m9c_dump_418("fresh gems=#{Dir.exists?(File.join(install_root, "gems", "toolgem-1.0.0"))} " \
+                   "spec=#{File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))} " \
+                   "extensions=#{Dir.exists?(m9c_extension_path(install_root, "toolgem-1.0.0"))}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

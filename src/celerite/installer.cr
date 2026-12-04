@@ -262,7 +262,7 @@ module Celerite
     def remove_installed(name : String, version : String, platform : String?, gem_file : String?) : Nil
       full_name = (platform.nil? || platform == "ruby") ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
       FileUtils.rm_rf(File.join(@install_root, "gems", full_name))
-      FileUtils.rm_rf(File.join(@install_root, "extensions", Gem::Platform.local.to_s, @ruby_abi, full_name))
+      FileUtils.rm_rf(File.join(@install_root, extension_artifact_path(full_name)))
       spec_path = File.join(@install_root, "specifications", "#{full_name}.gemspec")
       File.delete(spec_path) if File.file?(spec_path)
       if gem_file && File.file?(gem_file)
@@ -800,9 +800,10 @@ module Celerite
     # for `full_name`, so the next install sees a clean slate. gems/extensions/
     # spec/cache are keyed by `full_name`; for a fresh name that is
     # version-scoped, but a reinstall of an already published name has the old
-    # artifacts at those paths, so the caller snapshots spec/cache first and
-    # restores them afterwards (`snapshot_published_artifacts` /
-    # `restore_published_artifacts`, task-415). `bin/` is deliberately not
+    # artifacts at those paths, so the caller snapshots spec/cache and the
+    # extension tree first and restores them afterwards
+    # (`snapshot_published_artifacts` / `restore_published_artifacts`,
+    # task-415/task-418). `bin/` is deliberately not
     # touched here: stubs are the only shared-path artifact, and
     # `publish_bin_stubs` moves them into place only after everything else
     # succeeded. Plugins are shared by gem name, so they are cleaned against
@@ -814,7 +815,7 @@ module Celerite
                               plugin_snapshot : Hash(String, String?)? = nil,
                               keep_gem_dir : Bool = false) : Nil
       FileUtils.rm_rf(File.join(@install_root, "gems", full_name)) unless keep_gem_dir
-      FileUtils.rm_rf(File.join(@install_root, "extensions", Gem::Platform.local.to_s, @ruby_abi, full_name))
+      FileUtils.rm_rf(File.join(@install_root, extension_artifact_path(full_name)))
       spec_path = File.join(@install_root, "specifications", "#{full_name}.gemspec")
       File.delete(spec_path) if File.file?(spec_path)
       cache_path = File.join(@install_root, "cache", "#{full_name}.gem")
@@ -823,15 +824,17 @@ module Celerite
     end
 
     # Published artifacts of `full_name` that this attempt is about to
-    # overwrite. `clean_partial` deletes both unconditionally and the publish
-    # tail deletes the old file before renaming the new one in, so a failed
-    # reinstall used to leave `gems/` and `bin/` behind without a specification
-    # or cache entry. Copies go into `<work>/preserve/` (removed with the rest
-    # of the work directory). Returns true when at least one published artifact
-    # existed, so the caller can keep the matching gem directory too. Copy
-    # failures are swallowed: an unreadable old artifact must not turn an
-    # install that would otherwise succeed into a failure; a missing snapshot
-    # simply restores nothing.
+    # overwrite or delete. `clean_partial` deletes the spec/cache files and the
+    # `extensions/<platform>/<abi>/<full_name>` tree unconditionally, and the
+    # publish tail deletes the old files before renaming the new ones in, so a
+    # failed reinstall used to leave `gems/` and `bin/` behind without a
+    # specification or cache entry, and lose a completed extension build
+    # (`gem.build_complete` plus the build tree) for good. Copies go into
+    # `<work>/preserve/` (removed with the rest of the work directory). Returns
+    # true when at least one published spec/cache existed, so the caller can
+    # keep the matching gem directory too. Copy failures are swallowed: an
+    # unreadable old artifact must not turn an install that would otherwise
+    # succeed into a failure; a missing snapshot simply restores nothing.
     private def snapshot_published_artifacts(work : String, full_name : String) : Bool
       published = false
       published_artifact_paths(full_name).each do |relative|
@@ -847,26 +850,70 @@ module Celerite
           # and the corresponding restore is skipped.
         end
       end
+      extension_relative = extension_artifact_path(full_name)
+      extension_source = File.join(@install_root, extension_relative)
+      if File.directory?(extension_source)
+        begin
+          destination = File.join(work, "preserve", extension_relative)
+          Dir.mkdir_p(File.dirname(destination))
+          FileUtils.cp_r(extension_source, destination)
+        rescue
+          # Same best-effort rule: an unreadable tree restores nothing, but the
+          # install that follows still runs.
+        end
+      end
       published
     end
 
-    # Puts the pre-attempt spec/cache bytes back after `clean_partial`. Only
-    # files captured by `snapshot_published_artifacts` are restored; a fresh
-    # `full_name` has no snapshot, so this is a no-op. The copy is a
-    # same-name overwrite, and the snapshot holds the exact bytes, so a failed
-    # reinstall leaves the old published state byte-for-byte intact.
+    # Puts the pre-attempt spec/cache bytes and the
+    # `extensions/<platform>/<abi>/<full_name>` tree back after
+    # `clean_partial`. Only artifacts captured by
+    # `snapshot_published_artifacts` are restored; a fresh `full_name` has no
+    # snapshot, so this is a no-op.
+    #
+    # Everything is gated on `gems/<full_name>` still being a directory. The
+    # generic publish branch removes the gem dir (the failed attempt's gem was
+    # renamed into place and is then cleaned), so restoring the spec/cache
+    # afterwards used to leave `specifications/<full_name>.gemspec` behind with
+    # no `gems/<full_name>`: `installed?` is false while tools that scan
+    # `specifications/` still list the version (a "ghost install", task-418).
+    # With no gem dir there is nothing to activate, so neither the
+    # specification nor the cache is restored; generic publish failure does not
+    # promise the old version stays activatable, it only promises no ghost
+    # entry. The extension tree follows the same rule. If the directory state
+    # cannot be read, nothing is restored (conservative).
     private def restore_published_artifacts(work : String, full_name : String) : Nil
+      return unless File.directory?(File.join(@install_root, "gems", full_name))
       published_artifact_paths(full_name).each do |relative|
         snapshot = File.join(work, "preserve", relative)
         next unless File.file?(snapshot)
         Dir.mkdir_p(File.dirname(File.join(@install_root, relative)))
         FileUtils.cp(snapshot, File.join(@install_root, relative))
       end
+      extension_relative = extension_artifact_path(full_name)
+      snapshot_extension = File.join(work, "preserve", extension_relative)
+      return unless File.directory?(snapshot_extension)
+      begin
+        destination = File.join(@install_root, extension_relative)
+        FileUtils.rm_rf(destination)
+        Dir.mkdir_p(File.dirname(destination))
+        FileUtils.cp_r(snapshot_extension, destination)
+      rescue
+        # Best effort: never let cleanup mask the original install failure.
+      end
     end
 
     # The two files `clean_partial` deletes for every failed `full_name`.
     private def published_artifact_paths(full_name : String) : Array(String)
       ["specifications/#{full_name}.gemspec", "cache/#{full_name}.gem"]
+    end
+
+    # Version-scoped extension tree `clean_partial` deletes. Snapshot and
+    # restore use the same platform/abi roots as `extension_dir_for`, so a
+    # restored tree lands exactly where `build_extension` and
+    # `extension_build_needed?` expect it.
+    private def extension_artifact_path(full_name : String) : String
+      File.join("extensions", Gem::Platform.local.to_s, @ruby_abi, full_name)
     end
 
     # Plugin files RubyGems treats as belonging to gem `name`

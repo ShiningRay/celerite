@@ -40,6 +40,8 @@ L178 已按字面口径勾选；L179–L181 未完成；`docs/roadmap.md:183` �
 15. **D15 旧式 `Gem.bin_path` launcher 判 Foreign。** 不含 `activate_and_load_bin_path('<gem>'` / `activate_bin_path('<gem>'` marker 的旧式 launcher 被判 `Foreign` 而保留（`src/celerite/installer.cr:307-317`），未在 RubyGems 4.0.24 渲染上核对。
 16. **D16 L177 未勾、L179–L181 未完成、M9 未完成。** 本勾选只覆盖 L178 字面口径；L177 仍未勾选，L179–L181 仍未完成，M9 未完成（`docs/roadmap.md:177-181`）。
 
+task-418 关闭了 spec/cache ghost 与扩展目录丢失两条：generic publish 失败后不再恢复 spec/cache（避免「有 specs 无 gems」），扩展目录纳入失败重装快照并在 gem dir 仍在时恢复；实测与门禁见 `docs/compat-evidence/2026-12-03.md` 的 `## task-418` 小节。
+
 ## 4. 门禁与证据来源
 
 本审计为只读；门禁数字引自 `docs/compat-evidence/2026-12-03.md` 的 task-413 小节（`git grep -n '^## task-413'` 定位行号，勿照抄 1398）。实测该标题在 `4a50837` 上位于 `docs/compat-evidence/2026-12-03.md:1398`。
