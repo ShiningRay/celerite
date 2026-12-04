@@ -1,0 +1,770 @@
+require "./spec_helper"
+require "../src/celerite/runtime_manifest"
+require "../src/celerite/installer"
+require "../src/celerite/downloader"
+require "file_utils"
+require "json"
+
+# task-416: the S1 runtime manifest. The unit examples exercise the schema and
+# validator directly; the wiring examples run a real `Installer` against a
+# synthetic `.gem` and a minimal fake bridge, which is the same shape used by
+# `spec/m9_install_failure_cleanup_spec.cr`.
+
+private def m9rm_abi : String
+  "4.0.0"
+end
+
+private def m9rm_platform : String
+  Celerite::Gem::Platform.local.to_s
+end
+
+private def m9rm_tempdir : String
+  dir = File.tempname("m9rm-manifest", "spec")
+  Dir.mkdir_p(dir)
+  dir
+end
+
+private def m9rm_relative(root : String, path : String) : String
+  absolute_root = File.expand_path(root)
+  relative = Path[File.expand_path(path)].relative_to?(Path[absolute_root])
+  relative.not_nil!.to_s.tr("\\", "/")
+end
+
+# A complete, self-consistent installed tree plus the manifest that describes
+# it. Optional extension entries add a marker so the positive extension case
+# has a real artifact.
+private def m9rm_fixture(dir : String, with_extension : Bool = false) : {Celerite::RuntimeManifest, String}
+  root = File.join(dir, "install")
+  full_name = "demo-1.0.0"
+  gem_dir = File.join(root, "gems", full_name)
+  spec_dir = File.join(root, "specifications")
+  Dir.mkdir_p(File.join(gem_dir, "lib"))
+  File.write(File.join(gem_dir, "lib", "demo.rb"), "module Demo\nend\n")
+  Dir.mkdir_p(spec_dir)
+  spec_path = File.join(spec_dir, "#{full_name}.gemspec")
+  File.write(spec_path, "# installed spec\n")
+
+  extension_dir = nil
+  build_complete = true
+  extensions = [] of String
+  if with_extension
+    extensions = ["ext/demo/extconf.rb"]
+    absolute_extension_dir = File.join(root, "extensions", m9rm_platform, m9rm_abi, full_name)
+    Dir.mkdir_p(absolute_extension_dir)
+    File.write(File.join(absolute_extension_dir, "gem.build_complete"), "")
+    extension_dir = m9rm_relative(root, absolute_extension_dir)
+  end
+
+  gem = Celerite::RuntimeManifest::RuntimeGem.new(
+    name: "demo",
+    version: "1.0.0",
+    platform: "ruby",
+    full_name: full_name,
+    bindir: "bin",
+    gem_dir: m9rm_relative(root, gem_dir),
+    spec_path: m9rm_relative(root, spec_path),
+    build_complete: build_complete,
+    require_paths: ["lib"],
+    extensions: extensions,
+    executables: ["demo"],
+    dependencies: [
+      Celerite::RuntimeManifest::RuntimeGem::Dependency.new("dep", "runtime", [">= 0"]),
+    ],
+    checksum: "a" * 64,
+    original_platform: nil,
+    extension_dir: extension_dir,
+  )
+
+  manifest = Celerite::RuntimeManifest.new(
+    generator: "celerite spec",
+    ruby_abi: m9rm_abi,
+    platform: m9rm_platform,
+    install_root: root,
+    generated_at: "2026-12-04T00:00:00Z",
+    gems: [gem],
+    lockfile_digest: nil,
+  )
+  {manifest, root}
+end
+
+private def m9rm_validate(manifest : Celerite::RuntimeManifest, root : String,
+                          ruby_abi : String = m9rm_abi,
+                          platform : String = m9rm_platform,
+                          lockfile_digest : String? = nil,
+                          checksums : Hash(String, String)? = nil) : {Bool, String}
+  Celerite::RuntimeManifest.validate(manifest, root, ruby_abi, platform, lockfile_digest, checksums)
+end
+
+private def m9rm_mutated(manifest : Celerite::RuntimeManifest,
+                         & : Hash(String, JSON::Any) ->) : Celerite::RuntimeManifest
+  hash = JSON.parse(manifest.to_json).as_h
+  yield hash
+  Celerite::RuntimeManifest.from_json(hash.to_json)
+end
+
+private def m9rm_mutated_gem(manifest : Celerite::RuntimeManifest,
+                             & : Hash(String, JSON::Any) ->) : Celerite::RuntimeManifest
+  m9rm_mutated(manifest) do |hash|
+    gem = hash["gems"].as_a.first.as_h
+    yield gem
+  end
+end
+
+private def m9rm_ruby_available? : Bool
+  Process.run("ruby -v", shell: true).success?
+rescue
+  false
+end
+
+private def m9rm_tar_header(name : String, size : Int64) : Bytes
+  header = Bytes.new(512)
+  name.to_slice.each_with_index { |byte, index| header[index] = byte }
+  "0000644".to_slice.each_with_index { |byte, index| header[100 + index] = byte }
+  size.to_s(8).rjust(11, '0').to_slice.each_with_index { |byte, index| header[124 + index] = byte }
+  header[156] = '0'.ord.to_u8
+  "ustar".to_slice.each_with_index { |byte, index| header[257 + index] = byte }
+  header[263] = 0x30_u8
+  header[264] = 0x30_u8
+  header[148, 8].fill(0x20_u8)
+  checksum = 0_u64
+  header.each { |byte| checksum += byte }
+  checksum.to_s(8).rjust(6, '0').to_slice.each_with_index { |byte, index| header[148 + index] = byte }
+  header[154] = 0_u8
+  header[155] = 0x20_u8
+  header
+end
+
+private def m9rm_gzip(data : String | Bytes) : Bytes
+  bytes = data.is_a?(String) ? data.to_slice : data
+  io = IO::Memory.new
+  Compress::Gzip::Writer.open(io) { |gz| gz.write(bytes) }
+  io.to_slice
+end
+
+# Synthetic gem with metadata matching the manifest fields the installer
+# reads: one executable, bindir "bin", no extensions.
+private def m9rm_write_gem(path : String, name : String, version : String = "1.0.0") : Nil
+  metadata = <<-YAML
+--- !ruby/object:Gem::Specification
+name: #{name}
+version: !ruby/object:Gem::Version
+  version: #{version}
+platform: ruby
+original_platform: ""
+authors:
+- test
+bindir: bin
+cert_chain: []
+date: 2026-01-01 00:00:00.000000000 Z
+dependencies: []
+description: test gem
+email:
+executables:
+- tool
+extensions: []
+extra_rdoc_files: []
+files:
+- lib/#{name}.rb
+homepage: ""
+licenses: []
+metadata: {}
+rdoc_options: []
+require_paths:
+- lib
+required_ruby_version: !ruby/object:Gem::Requirement
+  requirements:
+  - - ">="
+    - !ruby/object:Gem::Version
+      version: '0'
+required_rubygems_version: !ruby/object:Gem::Requirement
+  requirements:
+  - - ">="
+    - !ruby/object:Gem::Version
+      version: '0'
+requirements: []
+rubygems_version: 3.5.0
+specification_version: 4
+summary: test gem
+test_files: []
+YAML
+
+  entries = {
+    "lib/#{name}.rb" => "module #{name.capitalize}\nend\n",
+  }
+
+  data_tar_io = IO::Memory.new
+  entries.each do |entry_name, content|
+    payload = content.to_slice
+    data_tar_io.write(m9rm_tar_header(entry_name, payload.bytesize.to_i64))
+    data_tar_io.write(payload)
+    padding = (512 - (payload.bytesize % 512)) % 512
+    data_tar_io.write(Bytes.new(padding)) if padding > 0
+  end
+  data_tar_io.write(Bytes.new(1024))
+
+  File.open(path, "wb") do |io|
+    [{"metadata.gz", m9rm_gzip(metadata)}, {"data.tar.gz", m9rm_gzip(data_tar_io.to_slice)}].each do |entry_name, content|
+      io.write(m9rm_tar_header(entry_name, content.bytesize.to_i64))
+      io.write(content)
+      padding = (512 - (content.bytesize % 512)) % 512
+      io.write(Bytes.new(padding)) if padding > 0
+    end
+    io.write(Bytes.new(1024))
+  end
+end
+
+# Minimal bridge: writes the installed spec from the synthetic package, emits
+# the expected bin wrapper, and can fail a chosen op through M9RM_FAIL_OP.
+private def m9rm_write_bridge(dir : String) : String
+  path = File.join(dir, "manifest_bridge.rb")
+  File.write(path, <<-'RUBY')
+require "json"
+require "rubygems/package"
+require "fileutils"
+
+$stdout.sync = true
+fail_op = ENV["M9RM_FAIL_OP"].to_s
+
+while line = $stdin.gets
+  request = JSON.parse(line)
+  id = request["id"]
+  op = request["op"].to_s
+  payload = request["payload"] || {}
+
+  if !fail_op.empty? && fail_op == op
+    $stdout.puts JSON.generate({ "proto" => request["proto"], "id" => id, "ok" => true,
+      "result" => { "error" => "injected failure at #{op}", "backtrace" => [] } })
+    next
+  end
+
+  begin
+    result = case op
+    when "ping"
+      { "ruby" => RUBY_VERSION, "features" => [] }
+    when "write_installed_spec"
+      gem_path = payload["gem_path"].to_s
+      destination = payload["destination"].to_s
+      gem_dir = payload["gem_dir"].to_s
+      spec = Gem::Package.new(gem_path).spec
+      spec.full_gem_path = gem_dir unless gem_dir.empty?
+      FileUtils.mkdir_p(File.dirname(destination))
+      File.binwrite(destination, spec.to_ruby_for_cache)
+      {
+        "name" => spec.name,
+        "full_name" => spec.full_name,
+        "executables" => spec.executables,
+        "bindir" => spec.bindir,
+        "extensions" => spec.extensions,
+      }
+    when "generate_bin_stubs"
+      destination = payload["destination"].to_s
+      gem_path = payload["gem_path"].to_s
+      spec = Gem::Package.new(gem_path).spec
+      FileUtils.mkdir_p(destination)
+      written = []
+      spec.executables.each do |exe|
+        File.write(File.join(destination, exe), "#!/usr/bin/env ruby\n")
+        written << exe
+      end
+      { "written" => written }
+    when "generate_plugins"
+      { "plugins" => [] }
+    else
+      {}
+    end
+    $stdout.puts JSON.generate({ "proto" => request["proto"], "id" => id, "ok" => true, "result" => result })
+  rescue => e
+    $stdout.puts JSON.generate({ "proto" => request["proto"], "id" => id, "ok" => false,
+      "error" => { "class" => e.class.name, "message" => e.message, "backtrace" => e.backtrace.first(4) } })
+  end
+end
+RUBY
+  path
+end
+
+private def m9rm_with_client(server_path : String, fail_op : String? = nil,
+                             & : Celerite::Bridge::Client ->)
+  previous = ENV["M9RM_FAIL_OP"]?
+  if fail_op
+    ENV["M9RM_FAIL_OP"] = fail_op
+  else
+    ENV.delete("M9RM_FAIL_OP")
+  end
+  client = Celerite::Bridge::Client.new(server_path: server_path)
+  begin
+    yield client
+  ensure
+    client.close
+    if previous
+      ENV["M9RM_FAIL_OP"] = previous
+    else
+      ENV.delete("M9RM_FAIL_OP")
+    end
+  end
+end
+
+describe "task-416 runtime manifest (S1)" do
+  describe "RuntimeManifest" do
+    it "round-trips every field through JSON and validates against its own tree" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        path = Celerite::RuntimeManifest.path_for(root)
+        manifest.write_atomic(path)
+
+        File.file?(path).should be_true
+        Dir.glob("#{path}.tmp.*").should be_empty
+
+        loaded, reason = Celerite::RuntimeManifest.load(path)
+        reason.should be_nil
+        loaded.should eq(manifest)
+
+        gem = loaded.not_nil!.gems.first
+        gem.name.should eq("demo")
+        gem.version.should eq("1.0.0")
+        gem.platform.should eq("ruby")
+        gem.full_name.should eq("demo-1.0.0")
+        gem.require_paths.should eq(["lib"])
+        gem.executables.should eq(["demo"])
+        gem.bindir.should eq("bin")
+        gem.build_complete.should be_true
+        gem.dependencies.first.name.should eq("dep")
+        gem.dependencies.first.type.should eq("runtime")
+        gem.dependencies.first.requirements.should eq([">= 0"])
+
+        # Stored paths are relative and stay below the install root when
+        # expanded, so the manifest remains usable after the root moves.
+        Path[gem.gem_dir].absolute?.should be_false
+        Path[gem.spec_path].absolute?.should be_false
+        Path[File.expand_path(gem.gem_dir, root)].relative_to?(Path[File.expand_path(root)]).should_not be_nil
+
+        ok, message = m9rm_validate(loaded.not_nil!, root)
+        ok.should be_true
+        message.should eq("")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "replaces an existing manifest on a second write without leaving a temp file" do
+      dir = m9rm_tempdir
+      begin
+        first, root = m9rm_fixture(dir)
+        path = Celerite::RuntimeManifest.path_for(root)
+        first.write_atomic(path)
+
+        second = Celerite::RuntimeManifest.new(
+          generator: "celerite spec",
+          ruby_abi: m9rm_abi,
+          platform: m9rm_platform,
+          install_root: root,
+          generated_at: "2026-12-05T00:00:00Z",
+          gems: first.gems,
+          lockfile_digest: "lock-digest",
+        )
+        second.write_atomic(path)
+
+        Dir.glob("#{path}.tmp.*").should be_empty
+        loaded, reason = Celerite::RuntimeManifest.load(path)
+        reason.should be_nil
+        loaded.should eq(second)
+        loaded.not_nil!.generated_at.should eq("2026-12-05T00:00:00Z")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "validates an extension gem whose build marker is present" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir, with_extension: true)
+        gem = manifest.gems.first
+        gem.extension_dir.should_not be_nil
+        gem.extensions.should eq(["ext/demo/extconf.rb"])
+        ok, message = m9rm_validate(manifest, root)
+        ok.should be_true
+        message.should eq("")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "accepts a checksum map that does not mention every gem" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        ok, _ = m9rm_validate(manifest, root, checksums: {"another-gem-1.0.0" => "b" * 64})
+        ok.should be_true
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a schema version it does not know" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated(manifest) { |hash| hash["schema_version"] = JSON::Any.new(2_i64) }
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("schema version mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an unknown format string" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated(manifest) do |hash|
+          hash["format"] = JSON::Any.new("celerite-runtime-manifest/0")
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("format mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an unknown top-level key instead of ignoring it" do
+      dir = m9rm_tempdir
+      begin
+        manifest, _ = m9rm_fixture(dir)
+        expect_raises(Celerite::RuntimeManifest::ParseError, /unknown key/) do
+          m9rm_mutated(manifest) { |hash| hash["future_field"] = JSON::Any.new(true) }
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an unknown gem key instead of ignoring it" do
+      dir = m9rm_tempdir
+      begin
+        manifest, _ = m9rm_fixture(dir)
+        expect_raises(Celerite::RuntimeManifest::ParseError, /unknown key/) do
+          m9rm_mutated_gem(manifest) { |gem| gem["future_field"] = JSON::Any.new(true) }
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a missing gem_dir" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated_gem(manifest) do |gem|
+          gem["gem_dir"] = JSON::Any.new("gems/not-installed")
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("gem_dir missing")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a missing spec_path" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated_gem(manifest) do |gem|
+          gem["spec_path"] = JSON::Any.new("specifications/not-installed.gemspec")
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("spec_path missing")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an extension gem whose build marker is missing" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir, with_extension: true)
+        extension_dir = manifest.gems.first.extension_dir.not_nil!
+        File.delete(File.join(root, extension_dir, "gem.build_complete"))
+        ok, reason = m9rm_validate(manifest, root)
+        ok.should be_false
+        reason.should contain("build_complete missing")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an extension gem that records build_complete false" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir, with_extension: true)
+        mutated = m9rm_mutated_gem(manifest) do |gem|
+          gem["build_complete"] = JSON::Any.new(false)
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("build_complete missing")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an extension gem without an extension_dir" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir, with_extension: true)
+        mutated = m9rm_mutated_gem(manifest) { |gem| gem.delete("extension_dir") }
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("extension_dir missing")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a manifest built for another ruby ABI" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        ok, reason = m9rm_validate(manifest, root, ruby_abi: "3.4.0")
+        ok.should be_false
+        reason.should contain("ruby ABI mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a manifest built for another platform" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        ok, reason = m9rm_validate(manifest, root, platform: "x86_64-linux")
+        ok.should be_false
+        reason.should contain("platform mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a manifest built for another install root" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        other_root = File.join(dir, "elsewhere")
+        Dir.mkdir_p(other_root)
+        ok, reason = m9rm_validate(manifest, other_root)
+        ok.should be_false
+        reason.should contain("install_root mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a lockfile digest mismatch" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        ok, reason = m9rm_validate(manifest, root, lockfile_digest: "deadbeef")
+        ok.should be_false
+        reason.should contain("lockfile digest mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a `..` path escape" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated_gem(manifest) do |gem|
+          gem["gem_dir"] = JSON::Any.new("../outside")
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("path escape: gem_dir")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects an absolute path" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        mutated = m9rm_mutated_gem(manifest) do |gem|
+          gem["spec_path"] = JSON::Any.new(File.join(root, gem["spec_path"].as_s))
+        end
+        ok, reason = m9rm_validate(mutated, root)
+        ok.should be_false
+        reason.should contain("path escape: spec_path")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "rejects a checksum that disagrees with the caller's value" do
+      dir = m9rm_tempdir
+      begin
+        manifest, root = m9rm_fixture(dir)
+        full_name = manifest.gems.first.full_name
+        ok, reason = m9rm_validate(manifest, root, checksums: {full_name => "b" * 64})
+        ok.should be_false
+        reason.should contain("checksum mismatch")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "returns a reason instead of raising for corrupt JSON" do
+      dir = m9rm_tempdir
+      begin
+        _, root = m9rm_fixture(dir)
+        path = Celerite::RuntimeManifest.path_for(root)
+        File.write(path, "{ this is not json")
+
+        manifest, reason = Celerite::RuntimeManifest.load(path)
+        manifest.should be_nil
+        reason.not_nil!.should contain("invalid runtime manifest JSON")
+
+        ok, validation_reason = Celerite::RuntimeManifest.validate_file(
+          path, root, m9rm_abi, m9rm_platform, nil
+        )
+        ok.should be_false
+        validation_reason.should contain("invalid runtime manifest JSON")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "returns a reason instead of raising for a missing manifest file" do
+      dir = m9rm_tempdir
+      begin
+        _, root = m9rm_fixture(dir)
+        path = Celerite::RuntimeManifest.path_for(root)
+        manifest, reason = Celerite::RuntimeManifest.load(path)
+        manifest.should be_nil
+        reason.not_nil!.should contain("cannot read runtime manifest")
+
+        ok, _ = Celerite::RuntimeManifest.validate_file(path, root, m9rm_abi, m9rm_platform, nil)
+        ok.should be_false
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  describe "Installer wiring" do
+    it "writes a valid manifest after a successful publish" do
+      pending! "ruby not available" unless m9rm_ruby_available?
+      dir = m9rm_tempdir
+      begin
+        server = m9rm_write_bridge(dir)
+        gem_file = File.join(dir, "toolgem-1.0.0.gem")
+        m9rm_write_gem(gem_file, "toolgem")
+        install_root = File.join(dir, "install")
+
+        m9rm_with_client(server) do |client|
+          installer = Celerite::Installer.new(install_root, m9rm_abi, client,
+            Celerite::Downloader.new("https://example.test", File.join(dir, "cache")), IO::Memory.new)
+          installer.install("toolgem", "1.0.0", "ruby", nil, gem_file: gem_file).should be_true
+        end
+
+        path = Celerite::RuntimeManifest.path_for(install_root)
+        File.file?(path).should be_true
+        Dir.glob("#{path}.tmp.*").should be_empty
+        File.file?(File.join(install_root, "bin", "tool")).should be_true
+
+        manifest, reason = Celerite::RuntimeManifest.load(path)
+        reason.should be_nil
+        manifest.should_not be_nil
+        manifest.not_nil!.install_root.should eq(File.expand_path(install_root))
+        manifest.not_nil!.ruby_abi.should eq(m9rm_abi)
+        manifest.not_nil!.platform.should eq(m9rm_platform)
+        manifest.not_nil!.lockfile_digest.should be_nil
+        manifest.not_nil!.gems.size.should eq(1)
+
+        gem = manifest.not_nil!.gems.first
+        gem.name.should eq("toolgem")
+        gem.version.should eq("1.0.0")
+        gem.full_name.should eq("toolgem-1.0.0")
+        gem.gem_dir.should eq("gems/toolgem-1.0.0")
+        gem.spec_path.should eq("specifications/toolgem-1.0.0.gemspec")
+        gem.executables.should eq(["tool"])
+        gem.build_complete.should be_true
+        gem.extension_dir.should be_nil
+
+        ok, validation_reason = Celerite::RuntimeManifest.validate_file(
+          path, install_root, m9rm_abi, m9rm_platform, nil
+        )
+        ok.should be_true
+        validation_reason.should eq("")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "leaves no manifest and no temp file when the publish fails" do
+      pending! "ruby not available" unless m9rm_ruby_available?
+      dir = m9rm_tempdir
+      begin
+        server = m9rm_write_bridge(dir)
+        gem_file = File.join(dir, "toolgem-1.0.0.gem")
+        m9rm_write_gem(gem_file, "toolgem")
+        install_root = File.join(dir, "install")
+
+        error = nil
+        installer_ref = nil
+        m9rm_with_client(server, fail_op: "generate_plugins") do |client|
+          installer = Celerite::Installer.new(install_root, m9rm_abi, client,
+            Celerite::Downloader.new("https://example.test", File.join(dir, "cache")), IO::Memory.new)
+          installer_ref = installer
+          begin
+            installer.install("toolgem", "1.0.0", "ruby", nil, gem_file: gem_file)
+          rescue ex
+            error = ex
+          end
+        end
+
+        error.should_not be_nil
+        error.not_nil!.message.to_s.should contain("plugin generation failed")
+        installer_ref.not_nil!.installed?("toolgem", "1.0.0", "ruby").should be_false
+
+        path = Celerite::RuntimeManifest.path_for(install_root)
+        File.file?(path).should be_false
+        Dir.glob("#{path}.tmp.*").should be_empty
+        Dir.glob(File.join(install_root, "**", ".celerite-runtime-manifest.json*")).should be_empty
+        Dir.exists?(File.join(install_root, "gems", "toolgem-1.0.0")).should be_false
+        File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec")).should be_false
+        File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem")).should be_false
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "does not write a manifest for --no-install (cache only)" do
+      pending! "ruby not available" unless m9rm_ruby_available?
+      dir = m9rm_tempdir
+      begin
+        server = m9rm_write_bridge(dir)
+        gem_file = File.join(dir, "toolgem-1.0.0.gem")
+        m9rm_write_gem(gem_file, "toolgem")
+        install_root = File.join(dir, "install")
+
+        m9rm_with_client(server) do |client|
+          installer = Celerite::Installer.new(install_root, m9rm_abi, client,
+            Celerite::Downloader.new("https://example.test", File.join(dir, "cache")), IO::Memory.new)
+          installer.no_install = true
+          installer.install("toolgem", "1.0.0", "ruby", nil, gem_file: gem_file).should be_true
+        end
+
+        File.file?(File.join(install_root, "cache", "toolgem-1.0.0.gem")).should be_true
+        Dir.exists?(File.join(install_root, "gems", "toolgem-1.0.0")).should be_false
+        File.file?(Celerite::RuntimeManifest.path_for(install_root)).should be_false
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+end

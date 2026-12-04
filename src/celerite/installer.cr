@@ -3,6 +3,7 @@ require "./downloader"
 require "./bridge/client"
 require "./gem/platform"
 require "./install_plan"
+require "./runtime_manifest"
 require "./static_gemspec"
 require "./errors"
 require "./install_error"
@@ -335,12 +336,18 @@ module Celerite
       getter bin_dir : String
       getter spec_destination : String
       getter extensions : Array(String)
+      # Metadata and executable names captured while staging; `publish_install`
+      # uses them to describe the published artifact in the runtime manifest.
+      getter plan : InstallPlan?
+      getter executables : Array(String)
 
       def initialize(@installer : Installer, @name : String, @version : String,
                      @platform : String?, @full_name : String, @package_file : String,
                      @checksum : String?, @work : String, @gem_dir : String,
                      @cache_dir : String, @spec_dir : String, @bin_dir : String,
-                     @spec_destination : String, @extensions : Array(String))
+                     @spec_destination : String, @extensions : Array(String),
+                     @plan : InstallPlan?, executables : Array(String))
+        @executables = executables.dup
       end
 
       # Runs the ordered publish sequence (`Installer#publish_install`).
@@ -434,7 +441,8 @@ module Celerite
         end
 
         StagedInstall.new(self, name, version, platform, full_name, gem_file, checksum,
-          work, gem_dir, cache_dir, spec_dir, bin_dir, spec_destination, written.extensions)
+          work, gem_dir, cache_dir, spec_dir, bin_dir, spec_destination, written.extensions,
+          static_plan.plan, written.executables)
       rescue ex
         # Nothing was published yet: drop the staging directory and keep the
         # version-scoped cleanup contract. `keep_gem_dir` also keeps the gem
@@ -542,6 +550,12 @@ module Celerite
         # restores the targets it moved aside if the final move fails midway.
         publish_bin_stubs(bin_dir, target_bin, File.join(work, "bin-backup"))
 
+        # The runtime manifest is the final publish step: it describes the
+        # tree that is now fully in place, and any earlier failure never
+        # reaches this call (so a failed install leaves no manifest). Writing
+        # it last also keeps the ordered move sequence above untouched.
+        write_runtime_manifest(staged)
+
         true
       rescue ex : InstallError
         # Native-extension failures keep the partially installed gem for
@@ -571,6 +585,71 @@ module Celerite
       ensure
         FileUtils.rm_rf(work)
       end
+    end
+
+    # Writes the S1 runtime manifest (`RuntimeManifest`) for the gem this
+    # publish just completed. The manifest is an install-root descriptor, but
+    # this slice writes the gem of the most recent publish only: the installer
+    # is called once per gem and does not accumulate earlier `StagedInstall`s
+    # (see docs/roadmap-evidence/M9-l179-runtime-manifest.md). A fallback
+    # metadata parse leaves `plan` nil; the install still succeeds and simply
+    # writes no manifest.
+    private def write_runtime_manifest(staged : StagedInstall) : Nil
+      plan = staged.plan
+      return if plan.nil?
+
+      full_name = staged.full_name
+      root = File.expand_path(@install_root)
+      final_gem_dir = File.join(root, "gems", full_name)
+      final_spec = File.join(root, "specifications", "#{full_name}.gemspec")
+      extension_dir = Installer.extension_dir_for(root, @ruby_abi, full_name)
+      has_extensions = !staged.extensions.empty?
+
+      dependencies = plan.dependencies.map do |dependency|
+        RuntimeManifest::RuntimeGem::Dependency.new(
+          dependency.name, dependency.type, dependency.requirements
+        )
+      end
+
+      gem = RuntimeManifest::RuntimeGem.new(
+        name: plan.name,
+        version: plan.version,
+        platform: plan.platform,
+        full_name: full_name,
+        bindir: plan.bindir,
+        gem_dir: relative_publish_path(final_gem_dir),
+        spec_path: relative_publish_path(final_spec),
+        build_complete: !has_extensions || File.file?(File.join(extension_dir, "gem.build_complete")),
+        require_paths: plan.require_paths,
+        extensions: staged.extensions,
+        executables: staged.executables,
+        dependencies: dependencies,
+        checksum: staged.checksum || plan.checksum,
+        original_platform: plan.original_platform,
+        extension_dir: has_extensions ? relative_publish_path(extension_dir) : nil,
+      )
+
+      manifest = RuntimeManifest.new(
+        generator: "celerite #{Celerite::VERSION}",
+        ruby_abi: @ruby_abi,
+        platform: Gem::Platform.local.to_s,
+        install_root: root,
+        generated_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%SZ"),
+        gems: [gem],
+        # The publish half has no lockfile digest today; the field is written
+        # as null instead of widening the CLI install signature. A later slice
+        # can pass the definition's digest without changing this call shape.
+        lockfile_digest: nil,
+      )
+      manifest.write_atomic(RuntimeManifest.path_for(root))
+    end
+
+    # Path of an already-published artifact relative to the install root, in
+    # the manifest's forward-slash form.
+    private def relative_publish_path(path : String) : String
+      root = File.expand_path(@install_root)
+      relative = Path[File.expand_path(path)].relative_to?(Path[root])
+      relative.not_nil!.to_s.tr("\\", "/")
     end
 
     # Reference `installer/gem_installer.rb:44-57` + `parallel_installer.rb:198`:
