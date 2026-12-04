@@ -31,7 +31,7 @@
 - `gems[]` 字段：`name`、`version`、`platform`、`full_name`、`checksum`（String?）、`original_platform`（String?）、`metadata_source`（String?，task-417 新增，见下）、`require_paths`、`extensions`、`executables`、`bindir`、`gem_dir`、`spec_path`、`extension_dir`（String?）、`build_complete`（Bool）、`dependencies`（`[{name, type, requirements}]`）。
 - `metadata_source`：`"plan"` 表示条目来自完整 `InstallPlan`；`"fallback"` 表示 `StaticGemspec` 回退、字段不完整（见 §4.7）；旧文件无该键时解析为 `null`。task-417 之前的读者按严格未知键拒绝新文件（fail-closed，符合仓库策略），task-417 读者接受旧文件——迁移是单向的。
 - 路径字段一律相对 `install_root`、分隔符统一 `/`；`validate`/`resolve_inside` 展开后必须仍在根内，绝对路径、空路径、`..` 越界、已存在路径的 symlink/junction realpath 逃逸均返回 `{false, "path escape: <field>"}`（`:660-678`）。
-- `from_json` 严格：未知顶层键、未知 gem 键、未知 dependency 键、缺字段或类型不符均抛 `RuntimeManifest::ParseError`，不静默忽略（`:428`）。`load`/`validate_file` 把解析失败与 IO 失败转成 `{nil, reason}` / `{false, reason}`，调用方不接异常（`:517`/`:527`）。
+- `from_json` 严格：未知顶层键、未知 gem 键、未知 dependency 键、缺字段或类型不符均抛 `RuntimeManifest::ParseError`，不静默忽略（`:487-513`）。`load`/`validate_file` 把解析失败与 IO 失败转成 `{nil, reason}` / `{false, reason}`，调用方不接异常（`:517`/`:527`）。
 
 ## 3. 样例（单条 entry，真实安装产出）
 
@@ -404,7 +404,7 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 
 ### 已知未修
 
-- §2「`from_json` 严格……（`:428`）」：`:428` 本轮仍未复核，保留旧值；task-426 已定位 `def self.from_json` 在 `:487`、`end` 在 `:513`（原记主体 `:480-513` 的 `:480` 是 `to_json` 内 `gems` 字段块的 `end`）。
+- §2「`from_json` 严格……（`:428`）」：task-428 已定位并订正——HEAD `1486907` 的 `:428` 是空行（`:416-427` 为 `acquire_flock` 主体，`:429` 起为 `acquire_directory_lock`），与 `from_json` 无关；`def self.from_json` 在 `:487`、`end` 在 `:513`，§2 现记 `:487-513`。
 - §4.10 `fallback_runtime_gem` 原记 `installer.cr:676`：task-423 时未复核；task-426 在 HEAD `3d264d9` 复核为 `:690`（`ab705de` 时为 `:686`，task-425 使 `installer.cr` 行号 +4）。
 - 未重跑 spec/build：纯文档改动；门禁仅 `git diff --check`、`git diff --cached --check`、`crystal tool format --check src spec`。
 - 未勾 `docs/roadmap.md:179/180/181`，未声称 L179 闭合或 M9 完成。
@@ -436,4 +436,13 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
   3. `installer.cr` `fallback_runtime_gem`：`676` → `690`。HEAD 的 `def` 在 `:690`，`:680` 是上一处调用 `write_runtime_gem(...)` 的 `)`；`ab705de` 时为 `:686`/`:676`，task-425 在 `installer.cr` 增加 `metadata_yaml:` 实参后 +4。改 §4.10（`:84`）；`## task-423` 已知未修（`:408`）改为记录复核结果。
 - 核对计数：本轮实际核对 12 处引用——`to_json` `:466-482`、`from_json` `:487`/`:513`、`resolve_inside` `:660`/`:678`、`within?` `:684`（注释 `:680-683`）、`fallback_runtime_gem` `:690`（`ab705de` `:686`）、`validate_entries` 止 `:605`、`validate_gem` 止 `:655`、`structural_reason` 止 `:632`、`load` `:517`、`validate_file` `:527`、`write_atomic` `:455`。其余正文引用（`path_for`、`with_file_lock`、`LockTimeout`、`acquire_directory_lock`、`installer.cr:642`/`:645`、`parse_gem` `:704-756`、`:428` 等）未逐一复核。
 - 依据（实跑）：`Select-String -Path src/celerite/runtime_manifest.cr -Pattern "def self\.from_json|def self\.resolve_inside|def self\.within\?"` → `:487`/`:660`/`:684`；`Get-Content src/celerite/installer.cr` 取 `:690` `private def fallback_runtime_gem`；`git show ab705de:src/celerite/installer.cr` 逐行取 `:686`。
-- 未验证：Linux/CI 未复跑；`:428` 引用仍未定位。
+- 未验证：Linux/CI 未复跑；`:428` 引用由 task-428 定位（HEAD `1486907` 该行为空行，见 `## task-428`）。
+
+## task-428：订正 §2 `from_json` 的 `:428` 旧引用（基线 1486907）
+
+- 执行人：工部尚书 gongbu-t428（首辅分派 task-428）。基线 `HEAD == origin/main == 1486907105a8a0a8100d4dcb8bb8d9e656251d84`（实测一致）。只改本文件与 `docs/compat-evidence/2026-12-03.md`；未改 `docs/roadmap.md`（L177/179/180/181 仍 `- [ ]`）、`src/**`、`spec/**`、`assets/**`、`docs/compat-claims/**`、`.github/**`；未声称 L177/L179 闭合或 M9 完成。
+- 触发：task-426 在「已知未修」登记 §2 的 `:428` 未复核，并在「未验证」写「`:428` 引用仍未定位」。
+- 定位（实跑）：`src/celerite/runtime_manifest.cr:428` 在 HEAD `1486907` 为空行（`:416-427` 为 `private def self.acquire_flock` 主体，`:429` 起为 `private def self.acquire_directory_lock`），与 `from_json` 无关。`def self.from_json` 在 `:487`、`end` 在 `:513`；`:494` 调 `reject_unknown_keys`，即严格拒绝未知键。`git show ab705de:src/celerite/runtime_manifest.cr` 的 `from_json` 同为 `:487`（task-426 已交叉核对）。
+- 订正（原 → 新）：§2「`from_json` 严格……（`:428`）」→「……（`:487-513`）」；「已知未修」该条改为已订正记录；`## task-426` 的「未验证」改为已定位。
+- 依据：`src/celerite/runtime_manifest.cr:428`（空行）、`:487`（`def self.from_json`）、`:513`（`end`）、`:494`（`reject_unknown_keys`）。
+- 未验证：Linux/CI 未复跑；纯文档改动，未重跑 spec/build；门禁见本文件与 `docs/compat-evidence/2026-12-03.md` 的 `## task-428`。
