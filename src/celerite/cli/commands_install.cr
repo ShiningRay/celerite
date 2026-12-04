@@ -846,35 +846,49 @@ module Celerite
             {spec: spec, package_file: package_file, staged: staged, native: native}
           end
 
-          # First failure cancels the rest of the pool; the staged halves that
-          # did succeed are disposed of, so no other gem leaves a half-product.
+          # First failure cancels the rest of the pool. Every result the pool
+          # produced is disposed of, not only the successful prefix: a worker
+          # that was already in flight when the failure landed still finishes
+          # its staging, and its `<install_root>/.celerite-install-*` work
+          # directory would otherwise leak (task-411).
           if error = outcome.error
-            outcome.results.each { |prepared_gem| prepared_gem[:staged].try(&.discard) }
+            outcome.produced.each { |prepared_gem| prepared_gem[:staged].try(&.discard) }
             raise error
           end
 
-          prepared = outcome.results
+          prepared = outcome.produced
           pure, ext = prepared.partition { |prepared_gem| !prepared_gem[:native] }
-          (pure + ext).each do |prepared_gem|
-            spec = prepared_gem[:spec]
-            cached = prepared_gem[:package_file]
-            unless no_install
-              install_events << {
-                kind: "install",
-                name: spec.full_name,
-                line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(bridge, cached)}",
-              }
+          # Staged halves still owed a publish. A publish that raises cleans up
+          # its own work directory, but the later ones have not run yet, so the
+          # `ensure` below disposes of whatever is left (task-411).
+          staged_left = prepared.map { |prepared_gem| prepared_gem[:staged] }.compact
+          begin
+            (pure + ext).each do |prepared_gem|
+              spec = prepared_gem[:spec]
+              cached = prepared_gem[:package_file]
+              unless no_install
+                install_events << {
+                  kind: "install",
+                  name: spec.full_name,
+                  line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(bridge, cached)}",
+                }
+              end
+              # The ordered publish (gem dir -> extensions -> plugins -> spec ->
+              # cache -> bin) always runs here, on one fiber, in submission order.
+              if staged = prepared_gem[:staged]
+                staged.publish
+                staged_left.delete(staged)
+              end
+              cached_paths[spec.full_name] = cached
+              # The reference records the installed package's sha256 in CHECKSUMS
+              # even for file:// sources.
+              if cached && File.file?(cached)
+                sha = Digest::SHA256.hexdigest(File.read(cached))
+                resolution.install_checksums["#{spec.name}-#{spec.version}"] = "sha256=#{sha}"
+              end
             end
-            # The ordered publish (gem dir -> extensions -> plugins -> spec ->
-            # cache -> bin) always runs here, on one fiber, in submission order.
-            prepared_gem[:staged].try(&.publish)
-            cached_paths[spec.full_name] = cached
-            # The reference records the installed package's sha256 in CHECKSUMS
-            # even for file:// sources.
-            if cached && File.file?(cached)
-              sha = Digest::SHA256.hexdigest(File.read(cached))
-              resolution.install_checksums["#{spec.name}-#{spec.version}"] = "sha256=#{sha}"
-            end
+          ensure
+            staged_left.each(&.discard)
           end
           force_install.each do |spec|
             install_events << {

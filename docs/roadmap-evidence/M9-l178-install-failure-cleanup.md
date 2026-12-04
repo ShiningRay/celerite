@@ -160,11 +160,11 @@ $ git diff --check
 
 ## 14. task-409 追加：下载/校验/解包的有界 Fiber worker（2026-12-04）
 
-- 结论：`src/celerite/installer.cr` 的 `install_file` 拆成 `stage_install`（`:324`，下载后校验 + 解包到 `<install_root>/.celerite-install-*`）与 `publish_install`（`:389`，原发布段逐行搬移，顺序不变），新增 `StagedInstall`（`:279-311`）与 `stage_gem`（`:195`，保留「已装且非 force 返回 nil」「`@no_install` 只 cache」）；新增 `src/celerite/install_worker.cr`（`InstallWorker#run`，bound 个 worker Fiber + 按提交索引的结果槽，结果为提交序前缀，首例失败取消余项）；`src/celerite/cli/commands_install.cr:771-878` 的安装主循环统一走该池，`jobs = config["jobs"]`（nil 或 <1 → 1）。发布（gem dir → 扩展构建 `:434-435` → plugins → spec → cache → bin）仍在调用 Fiber 上按提交顺序单线程执行，stdout 由既有 `install_events` 缓冲按提交序 flush，故 N>1 不重排、worker 前缀仍恒 `0`（`:1104-1107` 的陈旧注释已就地更正）。
+- 结论：`src/celerite/installer.cr` 的 `install_file` 拆成 `stage_install`（`:324`，下载后校验 + 解包到 `<install_root>/.celerite-install-*`）与 `publish_install`（`:389`，原发布段逐行搬移，顺序不变），新增 `StagedInstall`（`:279-311`）与 `stage_gem`（`:195`，保留「已装且非 force 返回 nil」「`@no_install` 只 cache」）；新增 `src/celerite/install_worker.cr`（`InstallWorker#run`，bound 个 worker Fiber + 按提交索引的结果槽，`results` 为提交序可发布前缀、`produced` 为池实际产出的全部结果，首例失败取消余项）；`src/celerite/cli/commands_install.cr:771-878` 的安装主循环统一走该池，`jobs = config["jobs"]`（nil 或 <1 → 1）。发布（gem dir → 扩展构建 `:434-435` → plugins → spec → cache → bin）仍在调用 Fiber 上按提交顺序单线程执行，stdout 由既有 `install_events` 缓冲按提交序 flush，故 N>1 不重排、worker 前缀仍恒 `0`（`:1104-1107` 的陈旧注释已就地更正）。
 - 并发前置修复：`src/celerite/downloader.cr:89-158` 的单飞行由「一个共享 Channel 只 send 一次」改为「每个等待者一个 Channel + owner 完成后在 mutex 内广播 outcome」，N 个 Fiber 并发请求同一 gem 得到同一结果且只下载一次（修复前第二个等待者永久阻塞）。
-- 等价性实测：同一临时目录、同一 `vendor/cache`（`install --local`，3 个合成 gem）分别以默认 jobs（→1）与 `BUNDLE_JOBS=4`（`config["jobs"]=4`）安装，退出码均 0，stdout/stderr 逐字节相同，`bundle/ruby/4.0.0` 下 18 个文件的 `path → sha256` 全等（`TREES_EQUAL=True`）。失败注入（`CELERITE_MAX_PAYLOAD_ENTRY_BYTES=100` + beta payload 超限）两种 bound 均 `code=5`、stderr 相同、安装树为空、无 `.celerite-install-*` 残留。
+- 等价性实测：同一临时目录、同一 `vendor/cache`（`install --local`，3 个合成 gem）分别以默认 jobs（→1）与 `BUNDLE_JOBS=4`（`config["jobs"]=4`）安装，退出码均 0，stdout/stderr 逐字节相同，`bundle/ruby/4.0.0` 下 18 个文件的 `path → sha256` 全等（`TREES_EQUAL=True`）。失败注入（`CELERITE_MAX_PAYLOAD_ENTRY_BYTES=100` + beta payload 超限）两种 bound 均 `code=5`、stderr 相同、安装树为空。残留断言在 task-409 当时用默认 `Dir.glob("**/.celerite-install-*")`，对点目录恒空（假绿）；task-411 改 `match: File::MatchOptions::All` 后复跑确认无 `.celerite-install-*` 残留，并加负对照用例把该假绿钉住。
 - 明确不做：解包后的发布阶段仍串行；扩展构建与 `build.<gem>`/target-rbconfig 传递不变；`gem_file` 直装路径、PATH/GIT/Plugin 源安装不变。
-- 测试：新增 `spec/m9_install_worker_spec.cr` 7 例（池 contract 3、上界解析 1、单飞行 1、CLI parity 1、失败注入 1）；`spec/downloader_spec.cr` 10 例未改且全绿；11 文件回归 102 例 0 失败 1 pending（task-402 POSIX-only）。完整门禁原文与未验证项见 `docs/compat-evidence/2026-12-03.md` 的 `## task-409`。
+- 测试：新增 `spec/m9_install_worker_spec.cr` 9 例（池 contract 4、上界解析 1、单飞行 1、CLI parity 1、失败注入 1、残留检测负对照 1）；`spec/downloader_spec.cr` 10 例未改且全绿；11 文件回归 102 例 0 失败 1 pending（task-402 POSIX-only）。完整门禁原文与未验证项见 `docs/compat-evidence/2026-12-03.md` 的 `## task-409`。
 - 边界：未跑原生 POSIX/CI、全量 `crystal spec`、真实网络并发、N=2/8、纯 Ruby + 原生 gem 混合 + N>1；共享 `Downloader` 的 `@redirect_count` 仍非 Fiber 局部（只影响重定向上限判定）。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。
 
 ## 15. task-410 追加：pristine 删 bin stub 前先判所有权（2026-12-04）
@@ -175,3 +175,13 @@ $ git diff --check
 - 测试：新增 `spec/m9_remove_installed_ownership_spec.cr` 4 例（正例删除；他 gem 同名 stub+`.bat` 保留且逐字节不变；用户自建同名脚本保留；`gem_file=nil` 不碰 `bin/`）。修前红：`4 examples, 2 failures`；修后绿：`4 examples, 0 failures`。
 - 门禁：`crystal tool format --check src spec`、`shards build`、新 spec、4 文件回归 `23 examples, 0 failures`、`ruby script/compat-claims-index --check`（304 claims）、`git diff --check` 全绿。
 - 未验证：RubyGems 4.0.24 渲染、旧式 `Gem.bin_path` launcher、符号链接 `bin/`、POSIX/CI 实跑。完整 before/after 与门禁原文见 `docs/compat-evidence/2026-12-03.md` 的 `## task-410`。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。
+
+## 16. task-411 追加：worker 失败后丢弃全部已产出 staged 安装，修正常空残留断言（2026-12-04）
+
+- 缺陷（R1，产品）：task-409 的 `InstallWorker#run` 只回传「可发布前缀」，`src/celerite/cli/commands_install.cr:855` 也只 discard 该前缀。第一个失败之后仍在飞并成功 staged 的项不在前缀里，其 `<install_root>/.celerite-install-*` 工作目录无人清理。池级复核（bound=3，idx0 成功、idx1 抛错、idx2 在飞成功）：修前 `results=1 produced=2 discarded=1 OLD_LEFTOVER=1`；修后 `discarded=2 NEW_LEFTOVER=0`。
+- 修法：`Outcome` 增加 `produced`（池实际产出的全部结果，按提交序；`src/celerite/install_worker.cr:20-28`），收尾先 `slots.each(&.close)`（`:94`）再按索引收集，`produced << value` 恒收集、`prefix << value if prefix_open`（`:97-109`）；失败分支改为 `outcome.produced.each { ... discard }`（`commands_install.cr:855`）；成功路径把尚未 publish 的 staged 收进 `staged_left`（`:864`），用 `ensure` 兜底 discard（`:891`），publish 成功后从集合移除（`:880`）。
+- 缺陷（R2，测试假绿）：task-409 的残留断言 `Dir.glob("**/.celerite-install-*")` 在 Crystal 1.22.1 下默认 `match_hidden: false`，看不见点目录，断言恒空。修前探针：`plain=[] hidden=[...] all=[...]`。改为 `Dir.glob(..., match: File::MatchOptions::All)`，并新增负对照用例（造 `.celerite-install-123-456`，断言默认 glob 为空、`match: All` 找到 1 条）。
+- CLI 级实测：3 gem、`BUNDLE_JOBS=4`、第 2 个 gem payload 超限 → `code=5`，stderr 与 task-409 相同，`residue_plain=0 residue_all=0`。该夹具里第 3 个 gem 在失败落定前未产出 staged 结果（取消后 worker 跳过），故修前/修后 CLI 级都无残留；泄漏由池级探针与新增 spec 用例复现。
+- 测试：`spec/m9_install_worker_spec.cr` 9 例（新增「bound=3 第 2 项失败后第 3 项在飞成功 → `results == [0]`、`produced == [0, 2]`」与残留检测负对照）。
+- 门禁：`crystal tool format --check src spec`、`shards build`（仅 2 条既有 `File.executable?` 弃用警告）、`spec/m9_install_worker_spec.cr` 9 例 0 失败、`spec/downloader_spec.cr` 10 例 0 失败、11 文件回归 102 例 0 失败 1 pending（task-402 POSIX-only）、`ruby script/compat-claims-index --check`（304 claims）、`git diff --check` 全绿。
+- 不做：不把被跳过项重新排队、不改发布顺序、不改 `downloader.cr` 与 `installer.cr` 的既有语义。完整 before/after 见 `docs/compat-evidence/2026-12-03.md` 的 `## task-411`。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。

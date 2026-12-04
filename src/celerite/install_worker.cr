@@ -6,17 +6,26 @@ module Celerite
   # installed tree never depends on worker scheduling. The first failure stops
   # new work: the remaining workers keep draining the queue (so the producer
   # never blocks on a full channel) but skip the block, and the outcome carries
-  # that error together with the results that did succeed, so the caller can
-  # dispose of their staging directories before re-raising.
+  # that error together with every result the pool produced, so the caller can
+  # dispose of all their staging directories before re-raising.
   #
   # With `bound == 1` the pool is a plain in-order loop: same work, same order,
   # no fiber hand-off. That is the `jobs = 1` (and default) path.
   class InstallWorker
     struct Outcome(R)
+      # Longest prefix of successfully produced results, in submission order,
+      # starting at index 0. A failure at index k leaves `results.size == k`;
+      # this is the sequence a caller may publish as-is.
       getter results : Array(R)
+      # Every result the pool actually produced, in submission order. Unlike
+      # `results` it is not truncated at the first failure: a worker that was
+      # already in flight when the failure landed still finishes its work, and
+      # those results need disposal too (task-411: the staged work directory of
+      # such a job used to leak because only `results` was cleaned up).
+      getter produced : Array(R)
       getter error : Exception?
 
-      def initialize(@results : Array(R), @error : Exception?)
+      def initialize(@results : Array(R), @produced : Array(R), @error : Exception?)
       end
     end
 
@@ -28,17 +37,17 @@ module Celerite
 
     def run(items : Array(T), &block : T -> R) : Outcome(R) forall T, R
       results = [] of R
-      return Outcome(R).new(results, nil) if items.empty?
+      return Outcome(R).new(results, [] of R, nil) if items.empty?
 
       if @bound == 1
         items.each do |item|
           begin
             results << block.call(item)
           rescue ex
-            return Outcome(R).new(results, ex)
+            return Outcome(R).new(results, results.dup, ex)
           end
         end
-        return Outcome(R).new(results, nil)
+        return Outcome(R).new(results, results.dup, nil)
       end
 
       size = Math.min(@bound, items.size)
@@ -84,18 +93,27 @@ module Celerite
       # unbounded wait.
       slots.each(&.close)
 
-      collected = [] of R
+      prefix = [] of R
+      produced = [] of R
+      prefix_open = true
       items.size.times do |index|
         value = slots[index].receive?
-        break if value.nil?
-        collected << value
+        if value.nil?
+          # The failure index and any item the feeder never queued. Keep
+          # scanning: later indices can still hold results from workers that
+          # were in flight when the failure landed.
+          prefix_open = false
+          next
+        end
+        produced << value
+        prefix << value if prefix_open
       end
 
       error = failure
-      if error.nil? && collected.size != items.size
-        error = Error.new("install worker pool dropped #{items.size - collected.size} job(s)")
+      if error.nil? && prefix.size != items.size
+        error = Error.new("install worker pool dropped #{items.size - prefix.size} job(s)")
       end
-      Outcome(R).new(collected, error)
+      Outcome(R).new(prefix, produced, error)
     end
   end
 end

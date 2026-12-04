@@ -254,6 +254,24 @@ describe "task-409 bounded install worker" do
       error.should_not be_nil
       error.not_nil!.message.should eq("boom at 1")
     end
+
+    it "reports the in-flight result that completes after a sibling failed" do
+      # task-411: item 1 fails early while item 2 is still staging. The pool
+      # must hand item 2's result to the caller even though the publishable
+      # prefix stops at item 0, otherwise item 2's staging directory leaks.
+      worker = Celerite::InstallWorker.new(3)
+      outcome = worker.run([0, 1, 2]) do |item|
+        if item == 1
+          sleep 5.milliseconds
+          raise "boom at 1"
+        end
+        sleep 60.milliseconds if item == 2
+        item
+      end
+      outcome.results.should eq([0])
+      outcome.produced.should eq([0, 2])
+      outcome.error.not_nil!.message.should eq("boom at 1")
+    end
   end
 
   describe "single-flight fan-out" do
@@ -362,14 +380,37 @@ describe "task-409 bounded install worker" do
         pool_err.should eq(serial_err)
         pool_err.should contain "payload entry 'lib/beta.rb'"
         pool_out.should eq(serial_out)
-        # Nothing was published for alpha or gamma: the staged work directories
-        # of the other workers were discarded and the batch stopped.
+        # Nothing was published for alpha or gamma: every staged work directory
+        # (including the ones still in flight when beta failed) was discarded and
+        # the batch stopped.
         serial_tree.should be_empty
         pool_tree.should be_empty
         residue_glob = "#{dir.gsub('\\', "/")}/**/.celerite-install-*"
-        Dir.glob(residue_glob).should be_empty
+        # `Dir.glob` skips dot directories by default (Crystal 1.22.1), which
+        # made this assertion vacuous: the staging directories are dot-named.
+        # `match_hidden: true` actually sees them.
+        Dir.glob(residue_glob, match: File::MatchOptions::All).should be_empty
       ensure
         previous_limit ? (ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = previous_limit) : ENV.delete("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  describe "residue detection" do
+    it "sees dot-named staging directories, so residue assertions are not vacuous" do
+      dir = File.tempname("m9w-residue", "spec")
+      staging = File.join(dir, "bundle", "ruby", "4.0.0", ".celerite-install-123-456")
+      Dir.mkdir_p(staging)
+      begin
+        pattern = "#{dir.gsub('\\', "/")}/**/.celerite-install-*"
+        # Crystal 1.22.1's default globbing hides dot directories, which is what
+        # made the task-409 failure-injection assertion pass vacuously (task-411).
+        Dir.glob(pattern).should be_empty
+        found = Dir.glob(pattern, match: File::MatchOptions::All)
+        found.size.should eq(1)
+        File.basename(found.first).should eq(".celerite-install-123-456")
+      ensure
         FileUtils.rm_rf(dir)
       end
     end
