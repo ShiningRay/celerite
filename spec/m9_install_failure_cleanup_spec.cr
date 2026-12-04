@@ -4,6 +4,7 @@ require "../src/celerite/installer"
 require "../src/celerite/downloader"
 require "file_utils"
 require "json"
+require "digest/sha256"
 
 private def m9c_ruby_available? : Bool
   Process.run("ruby -v", shell: true).success?
@@ -610,6 +611,219 @@ YAML
       if dump_path = ENV["M9C_DUMP_RESIDUE"]?
         File.open(dump_path, "a") { |io| io.puts "ORDER #{plugin_line}" }
       end
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end
+
+# task-415: a failed reinstall of an already published `full_name` must not
+# destroy the old `specifications/<full_name>.gemspec` and
+# `cache/<full_name>.gem`. `clean_partial` deletes both unconditionally, while
+# the old `gems/<full_name>/` and bin stubs stay behind, so before the fix the
+# version degraded to a "gems/ + bin/ but no spec/cache" hybrid that `list`,
+# `check` and `gem list` no longer see. The new cases reuse the task-403 fake
+# bridge/gem fixture from this file and inject the two failure sources named by
+# the task: an in-envelope `write_installed_spec` error and an
+# `extract_payload` size-limit `InstallError`.
+
+private M9C_OLD_GEM_LIB = "OLD-GEM: module Toolgem\nend\n"
+
+private def m9c_old_spec(full_name : String) : String
+  "# task-415 preinstall: old installed specification #{full_name}\n"
+end
+
+private def m9c_old_cache(full_name : String) : String
+  # Binary-ish bytes so a text-mode rewrite would be visible in the digest.
+  "task-415 preinstall: old cached package #{full_name}\n\x00\x01\x02\xFF"
+end
+
+private def m9c_old_stub(name : String) : String
+  "#!/usr/bin/env ruby\n# task-415 preinstall stub\n" \
+  "Gem.activate_and_load_bin_path('#{name}', 'tool', version)\n"
+end
+
+private def m9c_sha256(path : String) : String
+  Digest::SHA256.hexdigest(File.read(path))
+end
+
+# Layout of an already-installed `name-version`: gem dir, installed
+# specification, cached package and one bin stub. Returns the pre-attempt
+# SHA-256 of every file a failed reinstall must leave byte-for-byte intact.
+private def m9c_preinstall_published(install_root : String, name : String,
+                                     version : String) : Hash(String, String)
+  full_name = "#{name}-#{version}"
+  paths = {
+    "gems/#{full_name}/lib/#{name}.rb"    => M9C_OLD_GEM_LIB,
+    "specifications/#{full_name}.gemspec" => m9c_old_spec(full_name),
+    "cache/#{full_name}.gem"              => m9c_old_cache(full_name),
+    "bin/tool"                            => m9c_old_stub(name),
+  }
+  before = {} of String => String
+  paths.each do |relative, content|
+    path = File.join(install_root, relative)
+    Dir.mkdir_p(File.dirname(path))
+    File.write(path, content)
+    before[relative] = m9c_sha256(path)
+  end
+  before
+end
+
+private def m9c_assert_preserved(install_root : String, before : Hash(String, String)) : Nil
+  before.each do |relative, sha|
+    path = File.join(install_root, relative)
+    File.exists?(path).should be_true
+    m9c_sha256(path).should eq(sha)
+  end
+end
+
+private def m9c_dump_415(line : String) : Nil
+  if path = ENV["M9C_DUMP_RESIDUE"]?
+    File.open(path, "a") { |io| io.puts "M415 #{line}" }
+  end
+end
+
+# Runs a doomed reinstall of `toolgem-1.0.0` against `install_root` and returns
+# the raised exception plus the installer for `installed?` checks.
+private def m9c_failed_reinstall(dir : String, install_root : String, gem_file : String,
+                                 fail_op : String? = nil, entry_limit : String? = nil) : {Exception, Celerite::Installer}
+  server = m9c_write_bridge(dir)
+  previous_limit = ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"]?
+  entry_limit ? (ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = entry_limit) : ENV.delete("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
+  err = nil
+  installer_ref = nil
+  begin
+    m9c_with_client(File.join(dir, "bridge.log"), server, fail_op: fail_op) do |client|
+      installer = Celerite::Installer.new(install_root, "4.0.0", client,
+        Celerite::Downloader.new("https://example.test", File.join(dir, "download-cache")), IO::Memory.new)
+      installer_ref = installer
+      begin
+        # `force: true` is what a reinstall of an already-installed version does;
+        # without it `install` returns early on `installed?`.
+        installer.install("toolgem", "1.0.0", "ruby", nil, force: true, gem_file: gem_file)
+      rescue ex
+        err = ex
+      end
+    end
+  ensure
+    previous_limit ? (ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = previous_limit) : ENV.delete("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
+  end
+  raise "expected the reinstall to fail" if err.nil?
+  {err.not_nil!, installer_ref.not_nil!}
+end
+
+describe "task-415 failed reinstall preserves the published spec and cache" do
+  it "restores spec/cache byte-for-byte when write_installed_spec fails" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task415", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+      before = m9c_preinstall_published(install_root, "toolgem", "1.0.0")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, fail_op: "write_installed_spec")
+
+      # The injected failure must be the generic (non-`InstallError`) branch:
+      # that is the path that used to delete the old gem dir as well.
+      err.should_not be_a(Celerite::InstallError)
+      File.read(File.join(dir, "bridge.log")).should contain("write_installed_spec")
+
+      m9c_assert_preserved(install_root, before)
+      File.read(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))
+        .should eq(m9c_old_spec("toolgem-1.0.0"))
+      File.read(File.join(install_root, "cache", "toolgem-1.0.0.gem"))
+        .should eq(m9c_old_cache("toolgem-1.0.0"))
+      File.read(File.join(install_root, "gems", "toolgem-1.0.0", "lib", "toolgem.rb"))
+        .should eq(M9C_OLD_GEM_LIB)
+      File.read(File.join(install_root, "bin", "tool")).should eq(m9c_old_stub("toolgem"))
+
+      # The restored spec/cache still describe the surviving gem directory.
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_true
+
+      m9c_dump_415("bridge spec before=#{before["specifications/toolgem-1.0.0.gemspec"]} after=#{m9c_sha256(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))}")
+      m9c_dump_415("bridge cache before=#{before["cache/toolgem-1.0.0.gem"]} after=#{m9c_sha256(File.join(install_root, "cache", "toolgem-1.0.0.gem"))}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "restores spec/cache byte-for-byte when extract_payload exceeds the entry limit" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task415", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+      before = m9c_preinstall_published(install_root, "toolgem", "1.0.0")
+
+      # `lib/toolgem.rb` is 19 bytes, so an 8-byte per-entry limit rejects it
+      # during extraction with the `InstallError` branch (gem dir kept).
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, entry_limit: "8")
+      err.should be_a(Celerite::InstallError)
+      err.message.to_s.should contain("lib/toolgem.rb")
+      err.message.to_s.should contain("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
+
+      m9c_assert_preserved(install_root, before)
+      File.read(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))
+        .should eq(m9c_old_spec("toolgem-1.0.0"))
+      File.read(File.join(install_root, "cache", "toolgem-1.0.0.gem"))
+        .should eq(m9c_old_cache("toolgem-1.0.0"))
+      File.read(File.join(install_root, "gems", "toolgem-1.0.0", "lib", "toolgem.rb"))
+        .should eq(M9C_OLD_GEM_LIB)
+      File.read(File.join(install_root, "bin", "tool")).should eq(m9c_old_stub("toolgem"))
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_true
+
+      m9c_dump_415("limit spec before=#{before["specifications/toolgem-1.0.0.gemspec"]} after=#{m9c_sha256(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))}")
+      m9c_dump_415("limit cache before=#{before["cache/toolgem-1.0.0.gem"]} after=#{m9c_sha256(File.join(install_root, "cache", "toolgem-1.0.0.gem"))}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "does not invent a spec/cache when write_installed_spec fails with no old version" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task415", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, fail_op: "write_installed_spec")
+      err.should_not be_a(Celerite::InstallError)
+
+      File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec")).should be_false
+      File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem")).should be_false
+      File.exists?(File.join(install_root, "gems", "toolgem-1.0.0")).should be_false
+      File.exists?(File.join(install_root, "bin", "tool")).should be_false
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_false
+      m9c_dump_415("bridge-negative spec=#{File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))} cache=#{File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem"))}")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "does not invent a spec/cache when extract_payload rejects a fresh install" do
+    pending! "ruby not available" unless m9c_ruby_available?
+    dir = File.tempname("m9c-task415", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9c_write_gem(gem_file, "toolgem")
+      install_root = File.join(dir, "install")
+
+      err, installer = m9c_failed_reinstall(dir, install_root, gem_file, entry_limit: "8")
+      err.should be_a(Celerite::InstallError)
+
+      File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec")).should be_false
+      File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem")).should be_false
+      File.exists?(File.join(install_root, "gems", "toolgem-1.0.0")).should be_false
+      File.exists?(File.join(install_root, "bin", "tool")).should be_false
+      installer.installed?("toolgem", "1.0.0", "ruby").should be_false
+      m9c_dump_415("limit-negative spec=#{File.exists?(File.join(install_root, "specifications", "toolgem-1.0.0.gemspec"))} cache=#{File.exists?(File.join(install_root, "cache", "toolgem-1.0.0.gem"))}")
     ensure
       FileUtils.rm_rf(dir)
     end

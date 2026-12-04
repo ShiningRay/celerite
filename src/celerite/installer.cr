@@ -381,6 +381,7 @@ module Celerite
       bin_dir = File.join(work, "bin")
 
       executable_names = [] of String
+      published_before = false
 
       begin
         # Create the staging tree inside the failure guard. `work` is a
@@ -393,6 +394,15 @@ module Celerite
         Dir.mkdir_p(gem_dir)
         Dir.mkdir_p(cache_dir)
         Dir.mkdir_p(spec_dir)
+
+        # A reinstall of an already published `full_name` overwrites (and
+        # `clean_partial` deletes) `<root>/specifications/<full_name>.gemspec`
+        # and `<root>/cache/<full_name>.gem`. Capture the pre-attempt bytes in
+        # this attempt's private work directory first, so a later failure can
+        # put them back instead of leaving `gems/` and `bin/` without a
+        # specification/package (task-415). A fresh `full_name` snapshots
+        # nothing and the restore is a no-op.
+        published_before = snapshot_published_artifacts(work, full_name)
 
         final_gem_dir = File.join(@install_root, "gems", full_name)
 
@@ -427,9 +437,16 @@ module Celerite
           work, gem_dir, cache_dir, spec_dir, bin_dir, spec_destination, written.extensions)
       rescue ex
         # Nothing was published yet: drop the staging directory and keep the
-        # version-scoped cleanup contract.
+        # version-scoped cleanup contract. `keep_gem_dir` also keeps the gem
+        # directory of an already published `full_name` (the staging half never
+        # writes into `<root>/gems`), so restoring its spec/cache does not
+        # describe a gem directory that cleanup just deleted. Afterwards the
+        # pre-attempt spec/cache bytes are put back; a fresh `full_name` has no
+        # snapshot and nothing is restored.
+        clean_partial(name, full_name, plugin_snapshot: nil,
+          keep_gem_dir: ex.is_a?(InstallError) || published_before)
+        restore_published_artifacts(work, full_name)
         FileUtils.rm_rf(work)
-        clean_partial(name, full_name, plugin_snapshot: nil, keep_gem_dir: ex.is_a?(InstallError))
         raise ex
       end
     end
@@ -534,6 +551,9 @@ module Celerite
         # point (`plugin_snapshot` is nil), and `bin/` is never touched before
         # the final publish step, so neither can contain residue.
         clean_partial(name, full_name, plugin_snapshot: plugin_snapshot, keep_gem_dir: true)
+        # An already published `full_name` loses its spec/cache in
+        # `clean_partial`; put the pre-attempt bytes back (task-415).
+        restore_published_artifacts(work, full_name)
         raise ex
       rescue ex
         # Failure cleanup: remove only the artifacts this attempt created.
@@ -543,6 +563,10 @@ module Celerite
         # `publish_bin_stubs` is the sole writer and rolls its own partial move
         # back before raising.
         clean_partial(name, full_name, plugin_snapshot: plugin_snapshot)
+        # Same restore as the `InstallError` branch: a generic publish failure
+        # must not erase the published spec/cache of an earlier `full_name`
+        # install. The snapshot is empty for a fresh install.
+        restore_published_artifacts(work, full_name)
         raise ex
       ensure
         FileUtils.rm_rf(work)
@@ -616,15 +640,18 @@ module Celerite
 
     # Failure cleanup: remove the artifacts a failed attempt may have published
     # for `full_name`, so the next install sees a clean slate. gems/extensions/
-    # spec/cache are version-scoped by `full_name`, so deleting them cannot touch
-    # a previously installed version. `bin/` is deliberately not touched here:
-    # stubs are the only shared-path artifact, and `publish_bin_stubs` moves them
-    # into place only after everything else succeeded. Plugins are shared by gem
-    # name, so they are cleaned against the pre-generation snapshot: files that
-    # already existed are restored byte-for-byte and never removed; only files
-    # this attempt created are deleted. `installed?` stays semantics-only
-    # (spec+gems) — callers decide what "clean enough" means for their failure
-    # mode.
+    # spec/cache are keyed by `full_name`; for a fresh name that is
+    # version-scoped, but a reinstall of an already published name has the old
+    # artifacts at those paths, so the caller snapshots spec/cache first and
+    # restores them afterwards (`snapshot_published_artifacts` /
+    # `restore_published_artifacts`, task-415). `bin/` is deliberately not
+    # touched here: stubs are the only shared-path artifact, and
+    # `publish_bin_stubs` moves them into place only after everything else
+    # succeeded. Plugins are shared by gem name, so they are cleaned against
+    # the pre-generation snapshot: files that already existed are restored
+    # byte-for-byte and never removed; only files this attempt created are
+    # deleted. `installed?` stays semantics-only (spec+gems) — callers decide
+    # what "clean enough" means for their failure mode.
     private def clean_partial(name : String, full_name : String,
                               plugin_snapshot : Hash(String, String?)? = nil,
                               keep_gem_dir : Bool = false) : Nil
@@ -635,6 +662,53 @@ module Celerite
       cache_path = File.join(@install_root, "cache", "#{full_name}.gem")
       File.delete(cache_path) if File.file?(cache_path)
       cleanup_plugins(name, plugin_snapshot) if plugin_snapshot
+    end
+
+    # Published artifacts of `full_name` that this attempt is about to
+    # overwrite. `clean_partial` deletes both unconditionally and the publish
+    # tail deletes the old file before renaming the new one in, so a failed
+    # reinstall used to leave `gems/` and `bin/` behind without a specification
+    # or cache entry. Copies go into `<work>/preserve/` (removed with the rest
+    # of the work directory). Returns true when at least one published artifact
+    # existed, so the caller can keep the matching gem directory too. Copy
+    # failures are swallowed: an unreadable old artifact must not turn an
+    # install that would otherwise succeed into a failure; a missing snapshot
+    # simply restores nothing.
+    private def snapshot_published_artifacts(work : String, full_name : String) : Bool
+      published = false
+      published_artifact_paths(full_name).each do |relative|
+        source = File.join(@install_root, relative)
+        next unless File.file?(source)
+        published = true
+        begin
+          destination = File.join(work, "preserve", relative)
+          Dir.mkdir_p(File.dirname(destination))
+          FileUtils.cp(source, destination)
+        rescue
+          # Best effort: see the method comment. The artifact is left in place
+          # and the corresponding restore is skipped.
+        end
+      end
+      published
+    end
+
+    # Puts the pre-attempt spec/cache bytes back after `clean_partial`. Only
+    # files captured by `snapshot_published_artifacts` are restored; a fresh
+    # `full_name` has no snapshot, so this is a no-op. The copy is a
+    # same-name overwrite, and the snapshot holds the exact bytes, so a failed
+    # reinstall leaves the old published state byte-for-byte intact.
+    private def restore_published_artifacts(work : String, full_name : String) : Nil
+      published_artifact_paths(full_name).each do |relative|
+        snapshot = File.join(work, "preserve", relative)
+        next unless File.file?(snapshot)
+        Dir.mkdir_p(File.dirname(File.join(@install_root, relative)))
+        FileUtils.cp(snapshot, File.join(@install_root, relative))
+      end
+    end
+
+    # The two files `clean_partial` deletes for every failed `full_name`.
+    private def published_artifact_paths(full_name : String) : Array(String)
+      ["specifications/#{full_name}.gemspec", "cache/#{full_name}.gem"]
     end
 
     # Plugin files RubyGems treats as belonging to gem `name`
