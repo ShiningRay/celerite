@@ -255,35 +255,53 @@ module Celerite
         package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
       end
 
-      remove_installed(name, version, platform, package_file)
+      remove_installed(name, version, platform)
       install_file(package_file, name, version, platform, full_name, verified_checksum)
     end
 
     # Removes the installed artifacts for a gem before a pristine reinstall.
-    def remove_installed(name : String, version : String, platform : String?, gem_file : String?) : Nil
+    # `gem_file` is accepted for call-site compatibility and deliberately
+    # ignored: deciding which `bin/` launchers belong to this gem used to require
+    # reading the package's executable list through the Ruby bridge, which made
+    # uninstall depend on the `.gem` it is about to replace. Ownership is proven
+    # by the marker RubyGems bakes into the stub instead (tasks 410/412/434).
+    def remove_installed(name : String, version : String, platform : String?, gem_file : String? = nil) : Nil
+      _ = gem_file
       full_name = (platform.nil? || platform == "ruby") ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
       FileUtils.rm_rf(File.join(@install_root, "gems", full_name))
       FileUtils.rm_rf(File.join(@install_root, extension_artifact_path(full_name)))
       spec_path = File.join(@install_root, "specifications", "#{full_name}.gemspec")
       File.delete(spec_path) if File.file?(spec_path)
-      if gem_file && File.file?(gem_file)
-        info = read_spec(gem_file)
-        bindir = File.join(@install_root, "bin")
-        info.executables.each do |executable|
-          path = File.join(bindir, executable)
-          # Two gems may declare the same executable, and a `bin/` entry may be a
-          # hand-written script. `pristine` may only remove the launcher this gem
-          # installed. The `.bat` carries no marker of its own (measured: `@ECHO
-          # OFF` plus `@ruby.exe "%~dpn0" %*`), so it follows the un-suffixed
-          # stub's verdict: it is removed only when this gem's own stub was
-          # found and deleted. A missing stub proves nothing about the `.bat`,
-          # which may belong to another gem, so `Missing` and `Foreign` leave it
-          # alone (task-412: the missing-stub case used to delete it).
-          next unless bin_stub_ownership(path, name, version).owned?
-          File.delete(path) if File.file?(path)
-          bat = File.join(bindir, "#{executable}.bat")
-          File.delete(bat) if File.file?(bat)
-        end
+      remove_owned_launchers(name, version)
+    end
+
+    # Deletes the launchers in `<install_root>/bin` that this gem owns. Every
+    # RubyGems launcher names its owner in the activation call, so the `bin/`
+    # directory can be scanned without knowing the gem's executable list.
+    #
+    # Two gems may declare the same executable, and a `bin/` entry may be a
+    # hand-written script. `pristine` may only remove the launcher this gem
+    # installed. The `.bat` carries no marker of its own (measured: `@ECHO OFF`
+    # plus `@ruby.exe "%~dpn0" %*`), so it follows the un-suffixed stub's
+    # verdict: it is removed only when this gem's own stub was found and
+    # deleted. A missing stub proves nothing about the `.bat`, which may belong
+    # to another gem, so `Missing` and `Foreign` leave it alone (task-412: the
+    # missing-stub case used to delete it). `.bat` entries are skipped as scan
+    # candidates for the same reason; they are handled as companions.
+    private def remove_owned_launchers(name : String, version : String) : Nil
+      bindir = File.join(@install_root, "bin")
+      return unless Dir.exists?(bindir)
+      Dir.children(bindir).each do |entry|
+        # Windows filenames are case-insensitive; skip the companion launcher by
+        # extension so it is never judged as a stub.
+        next if entry.downcase.ends_with?(".bat")
+        path = File.join(bindir, entry)
+        # Directories (and other non-file entries) cannot be launchers.
+        next unless File.file?(path)
+        next unless bin_stub_ownership(path, name, version).owned?
+        File.delete(path)
+        bat = "#{path}.bat"
+        File.delete(bat) if File.file?(bat)
       end
     end
 
@@ -1077,10 +1095,6 @@ module Celerite
         LibC.umask(mask)
         (tar_mode & 0o7777) & ~mask.to_i32
       {% end %}
-    end
-
-    private def read_spec(gem_file : String) : Bridge::GemSpecInfo
-      Bridge::GemSpecInfo.from_json(@bridge.read_gem_spec(gem_file).to_json)
     end
 
     # Resolves a payload entry name inside *destination*, rejecting paths that

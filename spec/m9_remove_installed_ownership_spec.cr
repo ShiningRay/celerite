@@ -272,7 +272,7 @@ describe "task-410 remove_installed bin stub ownership" do
     end
   end
 
-  it "leaves bin untouched when gem_file is nil" do
+  it "removes an owned launcher when gem_file is nil (the marker is enough)" do
     pending! "ruby not available" unless m9r_ruby_available?
     dir = File.tempname("m9-remove-nil-gem", "spec")
     Dir.mkdir_p(dir)
@@ -283,12 +283,10 @@ describe "task-410 remove_installed bin stub ownership" do
       bat = "#{stub}.bat"
       m9r_write(stub, m9r_stub("probeone", "probetool"))
       m9r_write(bat, M9R_BAT)
-      before_stub = m9r_sha256(stub)
-      before_bat = m9r_sha256(bat)
 
       server = m9r_write_bridge(dir)
       specs_path = File.join(dir, "specs.json")
-      # Empty map: `gem_file` is nil, so the bridge is never asked for a spec.
+      # Empty map: `gem_file` is nil and the bridge is never asked for a spec.
       File.write(specs_path, "{}")
       m9r_with_client(specs_path, server) do |client|
         installer = Celerite::Installer.new(install_root, "4.0.0", client,
@@ -296,11 +294,10 @@ describe "task-410 remove_installed bin stub ownership" do
         installer.remove_installed("probeone", "1.0.0", "ruby", nil)
       end
 
-      # Without a package there is no spec to read, so `bin/` is never consulted.
-      File.exists?(stub).should be_true
-      File.exists?(bat).should be_true
-      m9r_sha256(stub).should eq(before_stub)
-      m9r_sha256(bat).should eq(before_bat)
+      # task-434: the ownership marker in `bin/probetool` is enough, so both
+      # launchers are removed without ever reading the package.
+      File.exists?(stub).should be_false
+      File.exists?(bat).should be_false
       Dir.exists?(File.join(install_root, "gems", "probeone-1.0.0")).should be_false
       File.exists?(File.join(install_root, "specifications", "probeone-1.0.0.gemspec")).should be_false
     ensure
