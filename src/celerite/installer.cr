@@ -267,11 +267,13 @@ module Celerite
           path = File.join(bindir, executable)
           # Two gems may declare the same executable, and a `bin/` entry may be a
           # hand-written script. `pristine` may only remove the launcher this gem
-          # installed, so both the stub and its `.bat` follow one ownership
-          # verdict: the `.bat` carries no marker of its own (measured: `@ECHO
-          # OFF` plus `@ruby.exe "%~dpn0" %*`), and RubyGems writes the pair
-          # together.
-          next unless bin_stub_owned_by?(path, name, version)
+          # installed. The `.bat` carries no marker of its own (measured: `@ECHO
+          # OFF` plus `@ruby.exe "%~dpn0" %*`), so it follows the un-suffixed
+          # stub's verdict: it is removed only when this gem's own stub was
+          # found and deleted. A missing stub proves nothing about the `.bat`,
+          # which may belong to another gem, so `Missing` and `Foreign` leave it
+          # alone (task-412: the missing-stub case used to delete it).
+          next unless bin_stub_ownership(path, name, version).owned?
           File.delete(path) if File.file?(path)
           bat = File.join(bindir, "#{executable}.bat")
           File.delete(bat) if File.file?(bat)
@@ -279,25 +281,40 @@ module Celerite
       end
     end
 
-    # Ownership guard for `remove_installed` (task-410). RubyGems records the
-    # owning gem in every launcher it generates, inside the activation call:
+    # Ownership verdict for the un-suffixed launcher in `bin/` (tasks 410/412).
+    # RubyGems records the owning gem in every launcher it generates, inside the
+    # activation call:
     #
     #   Gem.activate_and_load_bin_path('<name>', '<exe>', version)
     #   load Gem.activate_bin_path('<name>', '<exe>', version)   # older fallback
     #
     # Both forms were measured on a real install (RubyGems 4.0.16; the full stub
     # text is quoted in `docs/compat-evidence/2026-12-03.md` under `## task-410`).
-    # A launcher without the marker is a user-written script, and one that names
-    # another gem belongs to that gem — neither is ours to delete. The stub does
-    # not embed the installed version (`version = ">= 0.a"` is reassigned from a
-    # `_x.y.z_` command-line prefix at run time), so *version* is accepted for
-    # symmetry with the delete site and is deliberately not part of the marker.
-    private def bin_stub_owned_by?(path : String, name : String, version : String) : Bool
+    private enum BinStubOwnership
+      # The launcher names this gem in its activation call: ours to delete.
+      Owned
+      # The launcher exists but names another gem, or has no RubyGems marker at
+      # all (a hand-written script). Neither is ours to delete.
+      Foreign
+      # There is no un-suffixed launcher to read, so ownership cannot be proven.
+      # Nothing in `bin/` is deleted, including the marker-less `.bat`.
+      Missing
+    end
+
+    # The stub does not embed the installed version (`version = ">= 0.a"` is
+    # reassigned from a `_x.y.z_` command-line prefix at run time), so *version*
+    # is accepted for symmetry with the delete site and is deliberately not part
+    # of the marker.
+    private def bin_stub_ownership(path : String, name : String, version : String) : BinStubOwnership
       _ = version
-      return true unless File.file?(path)
+      return BinStubOwnership::Missing unless File.file?(path)
       content = File.read(path)
-      content.includes?("activate_and_load_bin_path('#{name}'") ||
-        content.includes?("activate_bin_path('#{name}'")
+      if content.includes?("activate_and_load_bin_path('#{name}'") ||
+         content.includes?("activate_bin_path('#{name}'")
+        BinStubOwnership::Owned
+      else
+        BinStubOwnership::Foreign
+      end
     end
 
     # One gem unpacked into its private work directory, ready for the publish

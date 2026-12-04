@@ -307,4 +307,67 @@ describe "task-410 remove_installed bin stub ownership" do
       FileUtils.rm_rf(dir)
     end
   end
+
+  # task-412 regression: the un-suffixed launcher is gone (the owning gem was
+  # removed by hand, or another tool deleted it) while a foreign `.bat` is still
+  # on disk. `bin_stub_owned_by?` used to answer `true` for a missing file, so
+  # `remove_installed` deleted the foreign `.bat`; a missing stub is `Missing`
+  # now and nothing in `bin/` is removable without a marker to read.
+  it "keeps a foreign .bat when the un-suffixed stub is missing" do
+    pending! "ruby not available" unless m9r_ruby_available?
+    dir = File.tempname("m9-remove-missing-stub", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      install_root = File.join(dir, "install")
+      gem_file = File.join(dir, "probeone-1.0.0.gem")
+      m9r_write(gem_file, "fixture package; read through the bridge only\n")
+      m9r_install_layout(install_root, "probeone")
+      bat = File.join(install_root, "bin", "probetool.bat")
+      m9r_write(bat, M9R_BAT)
+      m9r_sha256(bat).should eq("6a5130867fc9a2bccf55479c86385baea9498ba0c7a5f3496c6dfe6555bf4696")
+      File.exists?(File.join(install_root, "bin", "probetool")).should be_false
+
+      server = m9r_write_bridge(dir)
+      m9r_run(dir, install_root, gem_file, File.join(dir, "specs.json"), server)
+
+      File.exists?(bat).should be_true
+      m9r_sha256(bat).should eq("6a5130867fc9a2bccf55479c86385baea9498ba0c7a5f3496c6dfe6555bf4696")
+      # The unguarded half still runs: gem dir and installed spec go away.
+      Dir.exists?(File.join(install_root, "gems", "probeone-1.0.0")).should be_false
+      File.exists?(File.join(install_root, "specifications", "probeone-1.0.0.gemspec")).should be_false
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  # Conservative boundary (task-412, optional case): the same bytes could be a
+  # leftover of this gem's own `.bat`. The `.bat` has no marker of its own, so an
+  # orphaned `.bat` is indistinguishable from a foreign one and is never deleted;
+  # the next install rewrites it.
+  it "keeps an orphaned .bat whose un-suffixed stub is gone" do
+    pending! "ruby not available" unless m9r_ruby_available?
+    dir = File.tempname("m9-remove-orphan-bat", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      install_root = File.join(dir, "install")
+      gem_file = File.join(dir, "probeone-1.0.0.gem")
+      m9r_write(gem_file, "fixture package; read through the bridge only\n")
+      m9r_install_layout(install_root, "probeone")
+      bat = File.join(install_root, "bin", "probetool.bat")
+      m9r_write(bat, M9R_BAT)
+      before_bat = m9r_sha256(bat)
+
+      server = m9r_write_bridge(dir)
+      m9r_run(dir, install_root, gem_file, File.join(dir, "specs.json"), server)
+
+      File.exists?(bat).should be_true
+      m9r_sha256(bat).should eq(before_bat)
+      File.read(bat).should eq(M9R_BAT)
+      # Only the `.bat` is orphaned; the unguarded half still removes records.
+      Dir.exists?(File.join(install_root, "gems", "probeone-1.0.0")).should be_false
+      File.exists?(File.join(install_root, "specifications", "probeone-1.0.0.gemspec")).should be_false
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
 end

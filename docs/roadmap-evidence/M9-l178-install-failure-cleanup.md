@@ -185,3 +185,11 @@ $ git diff --check
 - 测试：`spec/m9_install_worker_spec.cr` 9 例（新增「bound=3 第 2 项失败后第 3 项在飞成功 → `results == [0]`、`produced == [0, 2]`」与残留检测负对照）。
 - 门禁：`crystal tool format --check src spec`、`shards build`（仅 2 条既有 `File.executable?` 弃用警告）、`spec/m9_install_worker_spec.cr` 9 例 0 失败、`spec/downloader_spec.cr` 10 例 0 失败、11 文件回归 102 例 0 失败 1 pending（task-402 POSIX-only）、`ruby script/compat-claims-index --check`（304 claims）、`git diff --check` 全绿。
 - 不做：不把被跳过项重新排队、不改发布顺序、不改 `downloader.cr` 与 `installer.cr` 的既有语义。完整 before/after 见 `docs/compat-evidence/2026-12-03.md` 的 `## task-411`。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。
+
+## 17. task-412 追加：stub 缺失时不再误删他 gem 的 `.bat`（2026-12-04）
+
+- 缺陷：`src/celerite/installer.cr:295-301`（修前）的 `bin_stub_owned_by?` 在无后缀 stub 不存在时返回 `true`，`remove_installed` 随即无条件删同名 `.bat`。另一个 gem 拥有该 executable（或 stub 被外部删失）而 `.bat` 仍在时，pristine 会误删 foreign `.bat`；dalisi-qing-39 对 task-410 的 `e36daf0` 判 FAIL 并实测复现（`probetool.bat` sha `6a5130867fc9a2bccf55479c86385baea9498ba0c7a5f3496c6dfe6555bf4696` 被删）。
+- 修法：`bin_stub_owned_by? : Bool` 改为三态 `private enum BinStubOwnership`（`Owned`/`Foreign`/`Missing`，`installer.cr:293-302`）+ `bin_stub_ownership`（`:308-318`）；`remove_installed` 仅在 `Owned` 时删 stub 与 `.bat`（`:276-279`），`Missing`/`Foreign` 都不删 `.bat`，gems/extensions/spec 仍无条件删。
+- 测试：`spec/m9_remove_installed_ownership_spec.cr` 由 4 例增至 6 例（既有断言未改）。case5（`:316`）：stub 缺失 + foreign `.bat` → `.bat` 保留、sha 不变；修前实测 `BEFORE=6a513086...` / `AFTER=ABSENT`（`6 examples, 2 failures`），修后 `BEFORE=AFTER=6a513086...`（`6 examples, 0 failures`）。case6（`:347`）：stub 缺失 + 本 gem `.bat` 残留 → 保留（`.bat` 无 marker，孤立 `.bat` 一律不删，注释说明）。
+- 门禁：`crystal tool format --check src spec` EXIT 0、`shards build` EXIT 0（仅 2 条既有 `File.executable?` 弃用警告，`commands_install.cr:2205/:2268`）、新 spec `6 examples, 0 failures`、4 文件回归 `25 examples, 0 failures`（task-411 新增 2 例）、`ruby script/compat-claims-index --check`（304 claims）、`git diff --check` EXIT 0。
+- 未验证：RubyGems 4.0.24 渲染、旧式 `Gem.bin_path` launcher、符号链接 `bin/`、POSIX/CI 与全量 `crystal spec`。完整 before/after 与门禁原文见 `docs/compat-evidence/2026-12-03.md` 的 `## task-412`。L178 仍未整体勾选，`docs/roadmap.md` 一行未改、未勾。
