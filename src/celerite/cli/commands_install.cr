@@ -2065,6 +2065,35 @@ module Celerite
       end
     end
 
+    # Runtime adapter (`assets/runtime/setup.rb`), resolved like
+    # `console_boot_path`: explicit override, then source-relative, then next
+    # to the executable. The returned path may be absent; callers check it.
+    private def self.runtime_adapter_path : String
+      if path = ENV["CELERITE_RUNTIME_ADAPTER"]?
+        return path unless path.empty?
+      end
+      source_relative = File.expand_path("../../../assets/runtime/setup.rb", __DIR__)
+      return source_relative if File.file?(source_relative)
+
+      exe_dir = begin
+        File.dirname(Process.executable_path || "")
+      rescue
+        ""
+      end
+      unless exe_dir.empty?
+        candidates = [
+          File.join(exe_dir, "assets", "runtime", "setup.rb"),
+          File.join(exe_dir, "..", "assets", "runtime", "setup.rb"),
+          File.join(exe_dir, "..", "..", "assets", "runtime", "setup.rb"),
+        ]
+        candidates.each do |candidate|
+          expanded = File.expand_path(candidate)
+          return expanded if File.file?(expanded)
+        end
+      end
+      source_relative
+    end
+
     private def self.exec_in_bundle(stdout : IO, stderr : IO, rest : Array(String)) : Int32
       # Thor hands `exec` a splat, so the reference accepts its own switches
       # (`--gemfile`, `--keep-file-descriptors`) plus the class switches before
@@ -2149,6 +2178,10 @@ module Celerite
                   end
 
         process_env = ENV.to_h
+        # `CELERITE_RUNTIME=manifest` swaps the injected `bundler/setup` for the
+        # small adapter (`assets/runtime/setup.rb`); every other value keeps the
+        # historical environment byte for byte.
+        manifest_runtime = ENV["CELERITE_RUNTIME"]? == "manifest"
         # Windows environment variable names are case-insensitive at the OS
         # level, but Crystal's ENV.to_h preserves the original casing (e.g.
         # "Path" rather than "PATH").  Normalise every PATH variant to the
@@ -2176,18 +2209,61 @@ module Celerite
             normalized = normalize_env_path(arg)
             normalized == "-rbundler/setup" || normalized.ends_with?("/bundler/setup")
           end
-          unless existing_rubyopt.any? { |arg| normalize_env_path(arg) == normalized_setup }
-            existing_rubyopt.unshift(setup_require)
+          unless manifest_runtime
+            unless existing_rubyopt.any? { |arg| normalize_env_path(arg) == normalized_setup }
+              existing_rubyopt.unshift(setup_require)
+            end
           end
           process_env["RUBYOPT"] = existing_rubyopt.join(" ")
-          rubylib = (process_env["RUBYLIB"]? || "").split(path_delimiter_static).reject(&.empty?)
-          normalized_lib = normalize_env_path(bundler_lib)
-          rubylib.reject! { |entry| normalize_env_path(entry) == normalized_lib }
-          rubylib.unshift(bundler_lib)
-          process_env["RUBYLIB"] = rubylib.join(path_delimiter_static)
-          process_env["BUNDLER_SETUP"] = setup_path
-          exe_candidate = File.join(bundler_lib, "..", "exe", "bundle")
-          process_env["BUNDLE_BIN_PATH"] = File.expand_path(exe_candidate).gsub(/\\/, "/") if File.file?(exe_candidate)
+          unless manifest_runtime
+            rubylib = (process_env["RUBYLIB"]? || "").split(path_delimiter_static).reject(&.empty?)
+            normalized_lib = normalize_env_path(bundler_lib)
+            rubylib.reject! { |entry| normalize_env_path(entry) == normalized_lib }
+            rubylib.unshift(bundler_lib)
+            process_env["RUBYLIB"] = rubylib.join(path_delimiter_static)
+            process_env["BUNDLER_SETUP"] = setup_path
+            exe_candidate = File.join(bundler_lib, "..", "exe", "bundle")
+            process_env["BUNDLE_BIN_PATH"] = File.expand_path(exe_candidate).gsub(/\\/, "/") if File.file?(exe_candidate)
+          end
+        end
+        if manifest_runtime
+          unless d = definition
+            stderr.puts "celerite runtime: CELERITE_RUNTIME=manifest requires a Gemfile/definition"
+            return 1
+          end
+          adapter = runtime_adapter_path
+          unless File.file?(adapter)
+            stderr.puts "celerite runtime: cannot locate runtime adapter (assets/runtime/setup.rb): #{adapter}"
+            return 1
+          end
+          install_root = InstallPaths.gem_root(d.config, bridge.ruby_environment.default_gem_dir, abi)
+          manifest_path = Celerite::RuntimeManifest.path_for(install_root)
+          valid, reason = Celerite::RuntimeManifest.validate_file(
+            manifest_path, install_root, abi, Gem::Platform.local.to_s, nil
+          )
+          unless valid
+            stderr.puts "celerite runtime: rejected runtime manifest #{manifest_path}: #{reason}"
+            return 1
+          end
+          # Same `-r` hygiene as the bundler path: drop any inherited
+          # `bundler/setup` entry before prepending the adapter, so the child
+          # cannot reach Bundler through RUBYOPT. The adapter is a path with
+          # forward slashes because the child's RUBYOPT is compared verbatim.
+          adapter_require = "-r#{adapter.gsub('\\', "/")}"
+          manifest_rubyopt = (process_env["RUBYOPT"]? || "").split(" ").reject(&.empty?)
+          manifest_rubyopt.reject! do |arg|
+            normalized = normalize_env_path(arg)
+            normalized == "-rbundler/setup" || normalized.ends_with?("/bundler/setup")
+          end
+          normalized_adapter = normalize_env_path(adapter_require)
+          unless manifest_rubyopt.any? { |arg| normalize_env_path(arg) == normalized_adapter }
+            manifest_rubyopt.unshift(adapter_require)
+          end
+          process_env["RUBYOPT"] = manifest_rubyopt.join(" ")
+          process_env.delete("BUNDLER_SETUP")
+          process_env.delete("BUNDLE_BIN_PATH")
+          process_env["CELERITE_RUNTIME_ROOT"] = File.expand_path(install_root)
+          process_env["CELERITE_RUNTIME_MANIFEST"] = File.expand_path(manifest_path)
         end
         gemfile_for_env = definition.try(&.gemfile_path) || explicit_gemfile.not_nil!
         lockfile_for_env = definition.try(&.lockfile_path) || "#{gemfile_for_env}.lock"

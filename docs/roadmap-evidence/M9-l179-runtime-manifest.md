@@ -261,3 +261,63 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - 未跑 POSIX/CI 与全量 `crystal spec`；只跑本 task 的 manifest spec 与 6 个回归 spec。
 - 未验证 S2 Ruby 适配层读取裁剪后 manifest 的行为（S2 未落地）。
 - manifest 锁仍只有同进程 Fiber 单测，未做跨进程压测（沿用 §6.6）。
+
+## task-420 `CELERITE_RUNTIME=manifest` 最小切片 S1（opt-in 适配层）
+
+- 执行人：工部尚书 gongbu-t420（首辅分派 task-420）。基线 `HEAD=origin/main=ef00d60`。
+- 范围：唯一新增资产 `assets/runtime/setup.rb`；`src/celerite/cli/commands_install.cr` 的 `exec_in_bundle` 增加 opt-in 分支与 `runtime_adapter_path`；新增 `spec/m9_runtime_adapter_spec.cr`（4 例）与 `fixtures/differential/runtime-manifest-app/**`。未改 `docs/roadmap.md`、`src/celerite/runtime_manifest.cr`、`src/celerite/installer.cr`、`assets/bundler_templates/**`、`assets/bridge/**`。
+
+### 契约
+
+- `celerite exec` 仅在 `ENV["CELERITE_RUNTIME"]? == "manifest"` 时走新路径；否则原代码逐字节不变（`-r.../bundler/setup`、`RUBYLIB` unshift、`BUNDLER_SETUP`、`BUNDLE_BIN_PATH` 全部照旧）。
+- opt-in 分支的选路条件（全部满足才生效，任一失败即退出码 1，不回退 bundler）：
+  1. `ENV["CELERITE_RUNTIME"]? == "manifest"`（精确串）；
+  2. 能从 `BUNDLE_PATH`/配置算出 install root，且 `RuntimeManifest.path_for(root)` 指向的文件存在；
+  3. Crystal 侧 `RuntimeManifest.validate_file(manifest, root, ruby_abi, Gem::Platform.local.to_s, nil)` 返回 `{true, ""}`：覆盖 format/schema_version/install_root/ruby_abi/platform，以及每条的 gem_dir/spec_path/extension_dir 逃逸与存在性；`lockfile_digest` 传 nil（S1 写 manifest 时未写 digest）；
+  4. 能解析出 definition（`--gemfile`/`BUNDLE_GEMFILE`/cwd Gemfile）；
+  5. 适配层文件存在：`CELERITE_RUNTIME_ADAPTER` > 源内相对路径 `assets/runtime/setup.rb` > 可执行文件旁三级。
+- 成功时：`RUBYOPT` 前置 `-r<adapter 绝对路径，正斜杠>`，丢弃用户 RUBYOPT 里既有的 `-rbundler/setup`/`*/bundler/setup`；不写 `BUNDLER_SETUP`、不 unshift `RUBYLIB`；注入 `CELERITE_RUNTIME_ROOT`、`CELERITE_RUNTIME_MANIFEST`；仍写 `BUNDLE_GEMFILE`/`BUNDLE_LOCKFILE`/`BUNDLER_VERSION` 与 PATH 的 bin_dir。
+- 失败时 stderr 一行 `celerite runtime: rejected runtime manifest <path>: <reason>`，退出码 1；reason 原样来自 `RuntimeManifest.validate_file`（missing/corrupt/install_root mismatch/ruby ABI/platform 等）。
+
+### 适配层字段映射（`assets/runtime/setup.rb`）
+
+| manifest 字段 | 适配层行为 |
+| --- | --- |
+| `format` / `schema_version` | 必须为 `celerite-runtime-manifest/1` / `1`，否则诊断 + exit 1 |
+| `install_root` | 与 `CELERITE_RUNTIME_ROOT` 规范化后比较，不一致 exit 1 |
+| `gems[].gem_dir` / `spec_path` | 相对 install_root 解析；逃出 root 或缺失 exit 1 |
+| `gems[].spec_path` | `Gem::Specification.load`；缺失/解析失败/空 spec exit 1 |
+| `gems[].require_paths` | 相对 `gem_dir` 的每个目录 `unshift` 进 `$LOAD_PATH`；目录不存在 exit 1 |
+| `gems[].extension_dir` | 非空时同样 `unshift` 并检查存在性 |
+| `gems[].name` | `Gem.loaded_specs[name] ||= spec`（不覆盖已加载项） |
+| 环境 `CELERITE_RUNTIME_REQUIRE` | 逗号分隔，逐个 `Kernel.require`；`LoadError` 转诊断 + exit 1 |
+| 环境 `CELERITE_RUNTIME_DEBUG=1` | 把已激活路径打到 stderr；默认静默 |
+
+### 与 Bundler 语义的覆盖/未覆盖对照
+
+| Bundler 语义 | S1 状态 |
+| --- | --- |
+| 按 lockfile 激活一组 gem 的 spec | 覆盖（manifest 为 S1 安装产物的快照） |
+| `$LOAD_PATH` 指向 gem 的 require_paths | 覆盖 |
+| 原生扩展目录进入 `$LOAD_PATH` | 实现 `extension_dir` 分支，本轮未实测 |
+| 显式 require 列表（`CELERITE_RUNTIME_REQUIRE`） | 覆盖（不做依赖图展开） |
+| `Bundler.setup` / `Bundler.require` / `Bundler.definition` | 未覆盖（不加载 `bundler`） |
+| `bundle exec` 的 binstub/PATH 语义 | 未覆盖（沿用 celerite 现有 PATH 处理） |
+| 依赖图解析、group/without 过滤、platform 选择 | 未覆盖（manifest 是安装结果，不再解析） |
+| 自动 require Gemfile 中的 gem | 未覆盖（只 require 显式列出的 feature） |
+| path/git source | 未覆盖（S1 manifest 不含 path gem；本地索引 gem 已实测） |
+| 多版本共存/冲突选择 | 未覆盖（manifest 按 full_name upsert，见 task-419） |
+
+### L179 仍不可勾
+
+- 本切片只实现「manifest 读 + 小型适配层 + opt-in 注入」。L179 要求「逐步实现 `Bundler.setup`/`require`/`definition` 所需语义」，本切片明确不提供这三个 API，也不提供 `Bundler` 常量；失败即退出，没有 bundler 语义回退。
+- 默认路径逐字节未变（仍有 `-r.../bundler/setup`），未设置 `CELERITE_RUNTIME` 时新路径完全不可达，对既有用户没有行为切换。
+- 因此 `docs/roadmap.md:179` 保持 `- [ ]`；同时未达 L180/L181/L183。勾选需先覆盖上表「未覆盖」项并有独立验收。
+
+### 未覆盖项/未验证
+
+- 未跑 POSIX/CI 与全量 `crystal spec`；仅本机 Windows + Ruby 4.0.6。
+- 适配层只测纯 Ruby 本地索引 gem（`foo-0.1.0`）；未测原生扩展、多 gem 依赖链、executables/binstub、group 过滤。
+- 未测 `CELERITE_RUNTIME_ADAPTER` 指向不存在文件、适配层自身崩溃、manifest `gems` 为空数组等边界（Crystal 侧 validate 允许空数组，适配层对空数组静默成功）。
+- 未验证与真实 Bundler `bundle exec` 在 `$LOAD_PATH` 顺序、`Gem.loaded_specs` 全量内容上的等价性；只断言 fixture app 的 stdout/exit 与探针的关键事实。
+- `assets/bundler_templates/**` 的 `Executable:14` 仍 `require "bundler/setup"`，本轮未动；S1 只覆盖 celerite 自己的 `exec` 注入路径。

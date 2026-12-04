@@ -1,0 +1,3 @@
+source "file:///__INDEX__"
+
+gem "foo", "0.1.0"
