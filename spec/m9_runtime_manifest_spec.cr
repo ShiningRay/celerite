@@ -768,3 +768,309 @@ describe "task-416 runtime manifest (S1)" do
     end
   end
 end
+
+# An installer wired like the CLI, with the manifest signal channel captured so
+# the examples can read what the installer would print to STDERR.
+private def m9rm_installer(install_root : String, client : Celerite::Bridge::Client,
+                           dir : String, manifest_log : IO = IO::Memory.new) : Celerite::Installer
+  Celerite::Installer.new(
+    install_root, m9rm_abi, client,
+    Celerite::Downloader.new("https://example.test", File.join(dir, "cache")),
+    IO::Memory.new, manifest_log
+  )
+end
+
+private def m9rm_install_gem(installer : Celerite::Installer, dir : String, name : String,
+                             version : String = "1.0.0", checksum : String? = nil,
+                             force : Bool = false) : Bool
+  gem_file = File.join(dir, "#{name}-#{version}.gem")
+  m9rm_write_gem(gem_file, name, version) unless File.file?(gem_file)
+  installer.install(name, version, "ruby", checksum, force: force, gem_file: gem_file)
+end
+
+private def m9rm_load_manifest(install_root : String) : {Celerite::RuntimeManifest?, String?}
+  Celerite::RuntimeManifest.load(Celerite::RuntimeManifest.path_for(install_root))
+end
+
+# Same synthetic package as `m9rm_write_gem`, but with an unknown top-level
+# metadata key. The strict static parser rejects it (StaticGemspec fallback,
+# `plan` nil), while RubyGems still loads the specification - the shape of a
+# gem whose metadata only the dynamic parser understands.
+private def m9rm_write_fallback_gem(path : String, name : String, version : String = "1.0.0") : Nil
+  metadata = <<-YAML
+--- !ruby/object:Gem::Specification
+name: #{name}
+version: !ruby/object:Gem::Version
+  version: #{version}
+platform: ruby
+original_platform: ""
+authors:
+- test
+bindir: bin
+cert_chain: []
+date: 2026-01-01 00:00:00.000000000 Z
+dependencies: []
+description: test gem
+email:
+executables:
+- tool
+extensions: []
+extra_rdoc_files: []
+files:
+- lib/#{name}.rb
+homepage: ""
+licenses: []
+metadata: {}
+rdoc_options: []
+require_paths:
+- lib
+required_ruby_version: !ruby/object:Gem::Requirement
+  requirements:
+  - - ">="
+    - !ruby/object:Gem::Version
+      version: '0'
+required_rubygems_version: !ruby/object:Gem::Requirement
+  requirements:
+  - - ">="
+    - !ruby/object:Gem::Version
+      version: '0'
+requirements: []
+rubygems_version: 3.5.0
+specification_version: 4
+summary: test gem
+test_files: []
+future_field: 1
+YAML
+
+  entries = {
+    "lib/#{name}.rb" => "module #{name.capitalize}\nend\n",
+    # RubyGems' bin stub generation reads the executable from the extracted
+    # payload, so a gem that declares executables must ship them.
+    "bin/tool" => "#!/usr/bin/env ruby\nputs \"tool\"\n",
+  }
+
+  data_tar_io = IO::Memory.new
+  entries.each do |entry_name, content|
+    payload = content.to_slice
+    data_tar_io.write(m9rm_tar_header(entry_name, payload.bytesize.to_i64))
+    data_tar_io.write(payload)
+    padding = (512 - (payload.bytesize % 512)) % 512
+    data_tar_io.write(Bytes.new(padding)) if padding > 0
+  end
+  data_tar_io.write(Bytes.new(1024))
+
+  File.open(path, "wb") do |io|
+    [{"metadata.gz", m9rm_gzip(metadata)}, {"data.tar.gz", m9rm_gzip(data_tar_io.to_slice)}].each do |entry_name, content|
+      io.write(m9rm_tar_header(entry_name, content.bytesize.to_i64))
+      io.write(content)
+      padding = (512 - (content.bytesize % 512)) % 512
+      io.write(Bytes.new(padding)) if padding > 0
+    end
+    io.write(Bytes.new(1024))
+  end
+end
+
+describe "task-417 cumulative runtime manifest" do
+  it "keeps one entry per published gem, sorted by full_name" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+
+      m9rm_with_client(server) do |client|
+        installer = m9rm_installer(install_root, client, dir)
+        # Deliberately not alphabetical: the manifest sorts, it does not keep
+        # the publish order.
+        m9rm_install_gem(installer, dir, "gamma").should be_true
+        m9rm_install_gem(installer, dir, "beta").should be_true
+        m9rm_install_gem(installer, dir, "alpha").should be_true
+      end
+
+      manifest, reason = m9rm_load_manifest(install_root)
+      reason.should be_nil
+      manifest.should_not be_nil
+      manifest.not_nil!.gems.map(&.full_name).should eq(
+        ["alpha-1.0.0", "beta-1.0.0", "gamma-1.0.0"]
+      )
+
+      manifest.not_nil!.gems.each do |gem|
+        File.directory?(File.join(install_root, gem.gem_dir)).should be_true
+        File.file?(File.join(install_root, gem.spec_path)).should be_true
+        gem.metadata_source.should eq("plan")
+      end
+
+      ok, validation_reason = Celerite::RuntimeManifest.validate_file(
+        Celerite::RuntimeManifest.path_for(install_root), install_root, m9rm_abi, m9rm_platform, nil
+      )
+      ok.should be_true
+      validation_reason.should eq("")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "replaces the entry of a reinstalled full_name instead of appending it" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+      second_checksum = "b" * 64
+
+      m9rm_with_client(server) do |client|
+        installer = m9rm_installer(install_root, client, dir)
+        m9rm_install_gem(installer, dir, "toolgem").should be_true
+
+        first, first_reason = m9rm_load_manifest(install_root)
+        first_reason.should be_nil
+        first.not_nil!.gems.size.should eq(1)
+        first.not_nil!.gems.first.checksum.should be_nil
+
+        # A forced reinstall is the only path that rewrites an installed gem.
+        m9rm_install_gem(installer, dir, "toolgem", checksum: second_checksum, force: true).should be_true
+      end
+
+      manifest, reason = m9rm_load_manifest(install_root)
+      reason.should be_nil
+      manifest.not_nil!.gems.size.should eq(1)
+
+      gem = manifest.not_nil!.gems.first
+      gem.full_name.should eq("toolgem-1.0.0")
+      gem.checksum.should eq(second_checksum)
+      gem.build_complete.should be_true
+
+      ok, _ = Celerite::RuntimeManifest.validate_file(
+        Celerite::RuntimeManifest.path_for(install_root), install_root, m9rm_abi, m9rm_platform, nil
+      )
+      ok.should be_true
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "rebuilds from an empty set and reports it when the existing manifest is corrupt" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+      signal = IO::Memory.new
+
+      m9rm_with_client(server) do |client|
+        m9rm_install_gem(m9rm_installer(install_root, client, dir), dir, "toolgem").should be_true
+      end
+
+      path = Celerite::RuntimeManifest.path_for(install_root)
+      File.file?(path).should be_true
+      File.write(path, %({"format": "celerite-runtime-manifest/1", "gems": [))
+
+      m9rm_with_client(server) do |client|
+        m9rm_install_gem(m9rm_installer(install_root, client, dir, signal), dir, "othergem").should be_true
+      end
+
+      manifest, reason = m9rm_load_manifest(install_root)
+      reason.should be_nil
+      # The corrupt bytes were discarded, not merged: the lost toolgem entry
+      # cannot be recovered from a manifest that does not parse.
+      manifest.not_nil!.gems.map(&.full_name).should eq(["othergem-1.0.0"])
+
+      signal.to_s.should contain("manifest_rebuilt")
+      signal.to_s.should contain("invalid runtime manifest JSON")
+
+      ok, _ = Celerite::RuntimeManifest.validate_file(
+        path, install_root, m9rm_abi, m9rm_platform, nil
+      )
+      ok.should be_true
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "writes a minimal fallback entry when the metadata parser falls back" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      # The real bridge implements `load_installed_spec`, which the fallback
+      # entry uses to recover require_paths/bindir/executables.
+      server = File.expand_path("../assets/bridge/server.rb", __DIR__)
+      install_root = File.join(dir, "install")
+      gem_file = File.join(dir, "dynamicgem-1.0.0.gem")
+      m9rm_write_fallback_gem(gem_file, "dynamicgem")
+
+      m9rm_with_client(server) do |client|
+        installer = m9rm_installer(install_root, client, dir)
+        installer.install("dynamicgem", "1.0.0", "ruby", nil, gem_file: gem_file).should be_true
+        installer.last_install_plan.should be_nil
+      end
+
+      manifest, reason = m9rm_load_manifest(install_root)
+      reason.should be_nil
+      manifest.not_nil!.gems.size.should eq(1)
+
+      gem = manifest.not_nil!.gems.first
+      gem.name.should eq("dynamicgem")
+      gem.full_name.should eq("dynamicgem-1.0.0")
+      gem.metadata_source.should eq("fallback")
+      gem.require_paths.should eq(["lib"])
+      gem.bindir.should eq("bin")
+      gem.executables.should eq(["tool"])
+      gem.extensions.should be_empty
+      File.directory?(File.join(install_root, gem.gem_dir)).should be_true
+      File.file?(File.join(install_root, gem.spec_path)).should be_true
+
+      ok, validation_reason = Celerite::RuntimeManifest.validate_file(
+        Celerite::RuntimeManifest.path_for(install_root), install_root, m9rm_abi, m9rm_platform, nil
+      )
+      ok.should be_true
+      validation_reason.should eq("")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "serializes two writers that target the same install root" do
+    dir = m9rm_tempdir
+    begin
+      install_root = File.join(dir, "install")
+      events = [] of String
+      first_acquired = Channel(Nil).new
+      second_attempted = Channel(Nil).new
+      release_first = Channel(Nil).new
+      finished = Channel(Nil).new
+
+      spawn do
+        Celerite::RuntimeManifest.with_file_lock(install_root) do
+          events << "first-acquired"
+          first_acquired.send(nil)
+          release_first.receive
+          events << "first-releasing"
+        end
+        events << "first-released"
+      end
+
+      spawn do
+        first_acquired.receive
+        events << "second-attempted"
+        second_attempted.send(nil)
+        Celerite::RuntimeManifest.with_file_lock(install_root, timeout: 5.seconds) do
+          events << "second-acquired"
+        end
+        finished.send(nil)
+      end
+
+      second_attempted.receive
+      # The second writer has tried the lock and is still waiting.
+      events.should eq(["first-acquired", "second-attempted"])
+
+      release_first.send(nil)
+      finished.receive
+      events.should eq([
+        "first-acquired", "second-attempted",
+        "first-releasing", "first-released", "second-acquired",
+      ])
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

@@ -4,6 +4,7 @@ require "../src/celerite/install_worker"
 require "file_utils"
 require "digest/sha256"
 require "http/server"
+require "json"
 
 # task-409: bounded Fiber worker for the download/verify/extract stage.
 #
@@ -133,6 +134,9 @@ end
 # - it passes `File::MatchOptions::All`: the default globbing skips dot-named
 #   entries, so the digest could not see a leftover `.celerite-install-*`
 #   staging directory or a hidden file inside the installed tree (task-413).
+# The runtime manifest is excluded: its `generated_at` is wall clock time, so
+# two identical runs can never produce the same bytes. The parity example
+# compares manifests separately, with that one field removed (task-417).
 private def m9w_tree_digest(root : String) : Hash(String, String)
   m9w_tree_digest(root, File::MatchOptions::All)
 end
@@ -154,6 +158,7 @@ private def m9w_tree_digest(root : String, options : File::MatchOptions?) : Hash
   paths = options ? Dir.glob(pattern, match: options) : Dir.glob(pattern)
   paths.sort.each do |path|
     next unless File.file?(path)
+    next if File.basename(path) == ".celerite-runtime-manifest.json"
     relative = path[(normalized.size + 1)..].gsub('\\', "/")
     digest[relative] = Digest::SHA256.hexdigest(File.read(path))
   end
@@ -231,6 +236,27 @@ private def m9w_reset_state(dir : String) : Nil
   FileUtils.rm_f(File.join(dir, "project", "Gemfile.lock"))
   FileUtils.rm_rf(File.join(dir, "project", ".bundle"))
   FileUtils.rm_rf(File.join(dir, "home", "appcfg"))
+end
+
+# The manifest written by `celerite install` for the 3-gem fixture. Its name
+# and location are fixed by `RuntimeManifest`; the ABI directory comes from the
+# Ruby that ran the bridge, so it is discovered by glob.
+private def m9w_manifest(dir : String) : String
+  # Forward slashes: `Dir.glob` treats a backslash as an escape on Windows and
+  # matches nothing, and the ABI directory comes from the Ruby that ran the
+  # bridge, so it is discovered by glob instead of being hardcoded.
+  pattern = "#{dir.gsub('\\', "/")}/bundle/ruby/*/.celerite-runtime-manifest.json"
+  paths = Dir.glob(pattern)
+  raise "expected exactly one runtime manifest, got #{paths.inspect}" unless paths.size == 1
+  File.read(paths.first)
+end
+
+# Normalizes a manifest for the cross-run comparison: everything except
+# `generated_at` must match, because that field is wall clock time.
+private def m9w_manifest_without_generated_at(source : String) : String
+  parsed = JSON.parse(source).as_h
+  parsed.delete("generated_at")
+  parsed.to_json
 end
 
 describe "task-409 bounded install worker" do
@@ -400,6 +426,7 @@ describe "task-409 bounded install worker" do
       Dir.mkdir_p(dir)
       begin
         serial_code, serial_out, serial_err, serial_tree = m9w_run_install(dir, nil)
+        serial_manifest = m9w_manifest(dir)
         serial_code.should eq(0)
         serial_tree.keys.any? { |path| path.includes?("gems/alpha-1.0.0/") }.should be_true
         serial_tree.keys.any? { |path| path.ends_with?("/bin/alpha-tool") }.should be_true
@@ -410,10 +437,25 @@ describe "task-409 bounded install worker" do
         m9w_reset_state(dir)
 
         pool_code, pool_out, pool_err, pool_tree = m9w_run_install(dir, "4")
+        pool_manifest = m9w_manifest(dir)
         pool_code.should eq(serial_code)
         pool_err.should eq(serial_err)
         pool_out.should eq(serial_out)
         pool_tree.should eq(serial_tree)
+
+        # task-417: the manifest is the one published file whose bytes vary per
+        # run (`generated_at`). Everything else must match, and the manifest
+        # must list every gem the batch published - the accumulation proof.
+        m9w_manifest_without_generated_at(pool_manifest).should eq(
+          m9w_manifest_without_generated_at(serial_manifest)
+        )
+        serial_json = JSON.parse(serial_manifest).as_h
+        generated_at = serial_json["generated_at"].as_s
+        generated_at.should match(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/)
+        Time.parse_utc(generated_at, "%Y-%m-%dT%H:%M:%SZ").should be_a(Time)
+        serial_json["gems"].as_a.map { |gem| gem.as_h["full_name"].as_s }.should eq(
+          ["alpha-1.0.0", "beta-1.0.0", "gamma-1.0.0"]
+        )
       ensure
         FileUtils.rm_rf(dir)
       end

@@ -29,19 +29,37 @@ module Celerite
   # - `gems`: published gems. Each entry mirrors the installed `gems/`,
   #   `specifications/` and `extensions/` artifacts plus the metadata a runtime
   #   needs to activate it without re-reading `metadata.gz`.
+  #
+  # task-417 makes `gems` cumulative: one entry per published `full_name`,
+  # sorted by `full_name` (`publish` merges the existing file), and adds the
+  # optional `gems[*].metadata_source` marker. A `"fallback"` entry has no
+  # static gemspec plan behind it, so S2 adapters must activate such a gem
+  # through Ruby rather than trusting those fields.
   struct RuntimeManifest
     FORMAT         = "celerite-runtime-manifest/1"
     SCHEMA_VERSION = 1
     FILENAME       = ".celerite-runtime-manifest.json"
+    LOCK_FILENAME  = ".celerite-runtime-manifest.lock"
+
+    # `generated_at` has second resolution; the format is fixed here so every
+    # writer and the tests agree on what "a UTC timestamp" means.
+    GENERATED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+    # Writers of one install root serialize on `LOCK_FILENAME`; a writer never
+    # holds it for longer than one read/validate/merge/write pass, so the
+    # timeout only fires when another process is wedged (or a crashed writer's
+    # OS lock has not been released yet).
+    LOCK_TIMEOUT = 10.seconds
+    LOCK_RETRY   = 10.milliseconds
 
     TOP_LEVEL_KEYS = %w[
       format schema_version generator ruby_abi platform install_root
       lockfile_digest generated_at gems
     ]
     GEM_KEYS = %w[
-      name version platform full_name checksum original_platform require_paths
-      extensions executables bindir gem_dir spec_path extension_dir
-      build_complete dependencies
+      name version platform full_name checksum original_platform metadata_source
+      require_paths extensions executables bindir gem_dir spec_path
+      extension_dir build_complete dependencies
     ]
     DEPENDENCY_KEYS = %w[name type requirements]
 
@@ -49,6 +67,12 @@ module Celerite
     # `load`/`validate_file` convert it into a reason string; callers that
     # already hold JSON may rescue it directly.
     class ParseError < Exception
+    end
+
+    # Raised when the install-root manifest lock cannot be acquired within the
+    # caller's timeout. The manifest is left untouched in that case, so the
+    # publish that would have written it fails instead of losing an update.
+    class LockTimeout < Exception
     end
 
     # One gem of the published tree. `build_complete` is only meaningful when
@@ -89,6 +113,12 @@ module Celerite
       getter full_name : String
       getter checksum : String?
       getter original_platform : String?
+      # How the entry's metadata was obtained: `"plan"` for a full
+      # `StaticGemspec` parse, `"fallback"` for the minimal entry written when
+      # the dynamic-gemspec parse fell back (task-417; `require_paths` may be
+      # empty and `extensions` is always `[]` there), and nil for manifests
+      # written before task-417.
+      getter metadata_source : String?
       getter bindir : String
       getter gem_dir : String
       getter spec_path : String
@@ -127,6 +157,7 @@ module Celerite
         @checksum : String? = nil,
         @original_platform : String? = nil,
         @extension_dir : String? = nil,
+        @metadata_source : String? = nil,
       )
         @require_paths = require_paths.dup
         @extensions = extensions.dup
@@ -144,6 +175,7 @@ module Celerite
           json.field "full_name", @full_name
           json.field "checksum", @checksum
           json.field "original_platform", @original_platform
+          json.field "metadata_source", @metadata_source
           json.field "require_paths", @require_paths
           json.field "extensions", @extensions
           json.field "executables", @executables
@@ -193,6 +225,172 @@ module Celerite
     # Canonical manifest location under an install root.
     def self.path_for(install_root : String) : String
       File.join(install_root, FILENAME)
+    end
+
+    # Upserts `incoming` into `previous` by `full_name`: a gem that is already
+    # listed is replaced (that is what a forced reinstall of the same version
+    # is), every other gem is appended. The array is sorted by `full_name` so
+    # the same set of gems always serializes to the same bytes, which keeps
+    # manifests diffable and lets tests compare them exactly.
+    def self.upsert_gems(previous : Array(RuntimeGem),
+                         incoming : Array(RuntimeGem)) : Array(RuntimeGem)
+      by_full_name = {} of String => RuntimeGem
+      previous.each { |gem| by_full_name[gem.full_name] = gem }
+      incoming.each { |gem| by_full_name[gem.full_name] = gem }
+      by_full_name.values.sort_by!(&.full_name)
+    end
+
+    # `generated_at` value for a write. Single source for the format above.
+    def self.generated_at_now : String
+      Time.utc.to_s(GENERATED_AT_FORMAT)
+    end
+
+    # Merges one published gem into the manifest at `install_root` and writes
+    # the result atomically while holding the install-root lock.
+    #
+    # - Existing manifest validates (same `install_root`, `ruby_abi`,
+    #   `platform`, `format`, and every referenced artifact is present): its
+    #   gems are read and the incoming gem is upserted into them.
+    # - Existing manifest is unreadable, malformed, points at an escaped or
+    #   missing artifact, or describes another runtime: it is discarded and the
+    #   manifest is rebuilt from the incoming gem alone (a bad file is never
+    #   merged into). The returned reason is meant for an observable log line.
+    # - No manifest: starts from the empty set.
+    #
+    # Returns nil when the existing file was merged, or the reason it was
+    # discarded and rebuilt. Raises `LockTimeout` if another writer holds the
+    # lock for longer than `timeout`.
+    def self.publish(install_root : String, ruby_abi : String, platform : String,
+                     generator : String, incoming : RuntimeGem,
+                     lockfile_digest : String? = nil,
+                     timeout : Time::Span = LOCK_TIMEOUT) : String?
+      root = File.expand_path(install_root)
+      path = path_for(root)
+      rebuilt : String? = nil
+
+      with_file_lock(root, timeout: timeout) do
+        previous = [] of RuntimeGem
+        if File.file?(path)
+          existing, load_reason = load(path)
+          if existing
+            valid, reason = validate(existing, root, ruby_abi, platform, lockfile_digest)
+            if valid
+              previous = existing.gems
+            else
+              rebuilt = reason
+            end
+          else
+            rebuilt = load_reason || "cannot read runtime manifest"
+          end
+        end
+
+        RuntimeManifest.new(
+          generator: generator,
+          ruby_abi: ruby_abi,
+          platform: platform,
+          install_root: root,
+          generated_at: generated_at_now,
+          gems: upsert_gems(previous, [incoming]),
+          lockfile_digest: lockfile_digest,
+        ).write_atomic(path)
+      end
+
+      rebuilt
+    end
+
+    # Runs the block while holding the manifest lock for `install_root`.
+    #
+    # Lock granularity and path: one persistent sidecar file per install root,
+    # `<install_root>/.celerite-runtime-manifest.lock`. It is deliberately not
+    # derived from `FILENAME` (writers never lock the manifest itself, because
+    # `write_atomic` renames a new inode over it) and it is never deleted, so
+    # every writer in every process locks the same file. The critical section
+    # is exactly one read -> validate -> merge -> atomic write pass.
+    #
+    # Primary mechanism: `flock_exclusive` on the lock file, retried with a
+    # bounded deadline because Crystal's non-blocking form raises `IO::Error`
+    # on contention (this works on POSIX and Windows, where the stdlib backs it
+    # with `flock`/`LockFileEx`). Platforms without `flock` (Crystal raises
+    # `NotImplementedError`, e.g. WASI) degrade to an O_EXCL-style lock
+    # directory, `<lock>.d`, created atomically with `Dir.mkdir` and retried
+    # until the same deadline. That degradation cannot reclaim a lock directory
+    # left behind by a killed writer; those platforms are single-process file
+    # systems, and the timeout surfaces the stale entry instead of proceeding
+    # unlocked.
+    def self.with_file_lock(install_root : String, timeout : Time::Span = LOCK_TIMEOUT, &) : Nil
+      root = File.expand_path(install_root)
+      Dir.mkdir_p(root)
+      lock_path = File.join(root, LOCK_FILENAME)
+
+      # Opened in append mode: a second writer must be able to open the same
+      # lock file while the first holds the lock, and truncating a file another
+      # handle has locked is rejected by Windows (`ERROR_LOCK_VIOLATION`).
+      File.open(lock_path, "a") do |file|
+        if flock_supported?(file)
+          acquire_flock(file, lock_path, timeout)
+          begin
+            yield
+          ensure
+            file.flock_unlock
+          end
+        else
+          acquire_directory_lock(lock_path, timeout) do
+            yield
+          end
+        end
+      end
+    end
+
+    private def self.lock_timeout(lock_path : String, timeout : Time::Span) : LockTimeout
+      LockTimeout.new("timed out after #{timeout.total_milliseconds.round}ms waiting for #{lock_path}")
+    end
+
+    # Probes the primitive once per call. A probe that hits an existing lock is
+    # still a success: `IO::Error` is how contention is reported.
+    private def self.flock_supported?(file : File) : Bool
+      file.flock_exclusive(blocking: false)
+      file.flock_unlock
+      true
+    rescue NotImplementedError
+      false
+    rescue IO::Error
+      true
+    end
+
+    private def self.acquire_flock(file : File, lock_path : String, timeout : Time::Span) : Nil
+      deadline = Time.instant + timeout
+      loop do
+        begin
+          file.flock_exclusive(blocking: false)
+          return
+        rescue IO::Error
+          raise lock_timeout(lock_path, timeout) if Time.instant >= deadline
+          sleep LOCK_RETRY
+        end
+      end
+    end
+
+    private def self.acquire_directory_lock(lock_path : String, timeout : Time::Span, &) : Nil
+      directory = lock_path + ".d"
+      deadline = Time.instant + timeout
+      loop do
+        begin
+          Dir.mkdir(directory)
+          break
+        rescue File::AlreadyExistsError
+          raise lock_timeout(lock_path, timeout) if Time.instant >= deadline
+          sleep LOCK_RETRY
+        end
+      end
+      begin
+        yield
+      ensure
+        begin
+          Dir.delete(directory)
+        rescue File::Error
+          nil
+        end
+      end
     end
 
     # Writes `<path>.tmp.<pid>` and renames it over `path`. The rename is the
@@ -411,6 +609,7 @@ module Celerite
         full_name: string_at(hash, "full_name", context),
         checksum: nullable_string_at(hash, "checksum", context),
         original_platform: nullable_string_at(hash, "original_platform", context),
+        metadata_source: nullable_string_at(hash, "metadata_source", context),
         require_paths: string_array_at(hash, "require_paths", context),
         extensions: string_array_at(hash, "extensions", context),
         executables: string_array_at(hash, "executables", context),

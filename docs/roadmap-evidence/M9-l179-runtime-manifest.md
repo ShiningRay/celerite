@@ -1,18 +1,19 @@
-# M9 L179 S1：版本化 runtime manifest（task-416）
+# M9 L179 S1：版本化 runtime manifest（task-416；task-417 累积化）
 
-结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`；Ruby 适配层、fixture 差分与运行时消费者属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
+结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`。task-417 起 `gems[]` 是**累积**的——每次发布按 `full_name` upsert、按 `full_name` 稳定排序；同一安装根的写入用 sidecar 文件锁串行；既有文件损坏或与当前环境不符时丢弃并从空集合重建，同时向 stderr 写一行 `manifest_rebuilt: <reason>`；`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。Ruby 适配层、fixture 差分与运行时消费者仍属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
 
 ## 1. 范围与基线
 
-- 基线：`HEAD == origin/main == e9d19e1`（`git fetch origin` 后 `git status --porcelain --untracked-files=no` 为空，tracked 树干净）。
-- 本 task 只做 L179 的 S1 切片：Crystal 生成 + 校验 manifest，不写 Ruby 适配层，不加 bridge op，不改 CLI 签名链。
-- 改动文件：`src/celerite/runtime_manifest.cr`（新）、`src/celerite/installer.cr`、`src/celerite.cr`（+1 require）、`spec/m9_runtime_manifest_spec.cr`（新）、`docs/roadmap-evidence/M9-l179-runtime-manifest.md`（新）、`docs/compat-evidence/2026-12-03.md`（追加 `## task-416`）。
-- 未改：`docs/roadmap.md`、`docs/compat-claims/*`、其它 `src/**`/`spec/**`、`script/**`、CI、发布顺序、GC/权限/原子 rename 语义、bridge op 表。
+- task-416（`af4112f`）基线 `e9d19e1`：新增本文件与 `src/celerite/runtime_manifest.cr`，安装成功后写一条 manifest。
+- task-417 基线：`HEAD == origin/main == af4112f`（`git fetch origin` 后 `git status --porcelain --untracked-files=no` 为空，tracked 树干净）。
+- task-417 改动文件：`src/celerite/runtime_manifest.cr`、`src/celerite/installer.cr`、`spec/m9_runtime_manifest_spec.cr`（追加 5 例，既有 25 例断言未改）、`spec/m9_install_worker_spec.cr`（首辅授权：修 parity 的 manifest 时钟抖动，见 §4.9）、本文件、`docs/compat-evidence/2026-12-03.md`（追加 `## task-417`）。
+- 未改：`docs/roadmap.md`、`docs/compat-claims/*`、其它 `src/**`/`spec/**`、`script/**`、CI、`assets/**`、发布顺序、bridge op 表、`InstallPlan::SCHEMA_VERSION`。
 
 ## 2. 格式与字段
 
-- 路径：`RuntimeManifest.path_for(install_root)` = `<install_root>/.celerite-runtime-manifest.json`（`src/celerite/runtime_manifest.cr:194`）。
-- `FORMAT = "celerite-runtime-manifest/1"`、`SCHEMA_VERSION = 1`（`:33-34`）。二者只版本化本文件，**独立于** `InstallPlan::SCHEMA_VERSION = 3`：install plan 描述一次元数据解析，manifest 描述一个安装根；注释见文件头 `:3-14`，不得把两个版本号互相推导。
+- 路径：`RuntimeManifest.path_for(install_root)` = `<install_root>/.celerite-runtime-manifest.json`（`src/celerite/runtime_manifest.cr:191`）。
+- 锁路径：`<install_root>/.celerite-runtime-manifest.lock`（`LOCK_FILENAME`，`src/celerite/runtime_manifest.cr:42`）。它是持久 sidecar，写完不删除，也不与 manifest 共用 inode（manifest 用 tmp+rename 换 inode，锁在稳定 inode 上）。
+- `FORMAT = "celerite-runtime-manifest/1"`、`SCHEMA_VERSION = 1`（`:38-39`）。二者只版本化本文件，**独立于** `InstallPlan::SCHEMA_VERSION = 3`：install plan 描述一次元数据解析，manifest 描述一个安装根；不得把两个版本号互相推导。
 - 顶层字段：
 
 | 字段 | 类型 | 语义 |
@@ -23,17 +24,18 @@
 | `ruby_abi` | String | 安装目标 ABI，如 `4.0.0` |
 | `platform` | String | `Gem::Platform.local.to_s`，如 `x64-mingw-ucrt` |
 | `install_root` | String | 绝对安装根；路径字段相对它 |
-| `lockfile_digest` | String? | 产生该安装的 lockfile 摘要；S1 恒为 `null`（见 §6） |
-| `generated_at` | String | UTC ISO-8601，`%Y-%m-%dT%H:%M:%SZ` |
-| `gems` | Array | 已发布 gem 条目（S1 每次发布写一条，见 §6） |
+| `lockfile_digest` | String? | 产生该安装的 lockfile 摘要；S1 恒为 `null`（见 §6.2） |
+| `generated_at` | String | UTC ISO-8601，`%Y-%m-%dT%H:%M:%SZ`；每次写入取当前时钟 |
+| `gems` | Array | **累积**的已发布 gem 条目，按 `full_name` 升序（task-417） |
 
-- `gems[]` 字段：`name`、`version`、`platform`、`full_name`、`checksum`（String?）、`original_platform`（String?）、`require_paths`、`extensions`、`executables`、`bindir`、`gem_dir`、`spec_path`、`extension_dir`（String?）、`build_complete`（Bool）、`dependencies`（`[{name, type, requirements}]`）。
-- 路径字段一律相对 `install_root`、分隔符统一 `/`；`validate`/`resolve_inside` 展开后必须仍在根内，绝对路径、空路径、`..` 越界、已存在路径的 symlink/junction realpath 逃逸均返回 `{false, "path escape: <field>"}`（`:353-392`）。
-- `from_json` 严格：未知顶层键、未知 gem 键、未知 dependency 键、缺字段或类型不符均抛 `RuntimeManifest::ParseError`，不静默忽略（`:233`）。`load`/`validate_file` 把解析失败与 IO 失败转成 `{nil, reason}` / `{false, reason}`，调用方不接异常（`:263`/`:273`）。
+- `gems[]` 字段：`name`、`version`、`platform`、`full_name`、`checksum`（String?）、`original_platform`（String?）、`metadata_source`（String?，task-417 新增，见下）、`require_paths`、`extensions`、`executables`、`bindir`、`gem_dir`、`spec_path`、`extension_dir`（String?）、`build_complete`（Bool）、`dependencies`（`[{name, type, requirements}]`）。
+- `metadata_source`：`"plan"` 表示条目来自完整 `InstallPlan`；`"fallback"` 表示 `StaticGemspec` 回退、字段不完整（见 §4.7）；旧文件无该键时解析为 `null`。task-417 之前的读者按严格未知键拒绝新文件（fail-closed，符合仓库策略），task-417 读者接受旧文件——迁移是单向的。
+- 路径字段一律相对 `install_root`、分隔符统一 `/`；`validate`/`resolve_inside` 展开后必须仍在根内，绝对路径、空路径、`..` 越界、已存在路径的 symlink/junction realpath 逃逸均返回 `{false, "path escape: <field>"}`（`:437-455`）。
+- `from_json` 严格：未知顶层键、未知 gem 键、未知 dependency 键、缺字段或类型不符均抛 `RuntimeManifest::ParseError`，不静默忽略（`:428`）。`load`/`validate_file` 把解析失败与 IO 失败转成 `{nil, reason}` / `{false, reason}`，调用方不接异常（`:461`/`:471`）。
 
-## 3. 样例（真实安装产出，路径脱敏）
+## 3. 样例（单条 entry，真实安装产出）
 
-下例由真实 `assets/bridge/server.rb` + `gem build` 出的 `samplegem-1.0.0.gem` 经 `Installer#install` 写入，`RuntimeManifest.validate` 返回 `{true, ""}`；`install_root` 已替换为示例路径，其余为原值。本地 `gem_file:` 安装未带 checksum，故 `checksum` 为 `null`。
+下例由真实 `assets/bridge/server.rb` + `gem build` 出的 `samplegem-1.0.0.gem` 经 `Installer#install` 写入，`RuntimeManifest.validate` 返回 `{true, ""}`；`install_root` 已替换为示例路径，其余为原值。本地 `gem_file:` 安装未带 checksum，故 `checksum` 为 `null`。task-417 起同一次安装若再发布第二个 gem，`gems[]` 会追加该 gem 并整体按 `full_name` 重排，顶层字段只有 `generated_at` 改变；本次门禁的真实 3-gem 安装（§8）即该形态。
 
 ```json
 {
@@ -53,6 +55,7 @@
       "full_name": "samplegem-1.0.0",
       "checksum": null,
       "original_platform": null,
+      "metadata_source": "plan",
       "require_paths": ["lib"],
       "extensions": [],
       "executables": ["samplegem"],
@@ -67,34 +70,44 @@
 }
 ```
 
-## 4. 写/读/校验时机与失效规则
+## 4. 写/读/校验/合并/锁
 
-- **写**：只在 `Installer#publish_install` 成功路径的最后一步、`publish_bin_stubs` 之后写（`src/celerite/installer.cr:551`/`:557`，实现 `:597`）。写前所有 gem dir / extensions / plugins / spec / cache / bin stub 已发布，因此 manifest 反映实际布局。
-- **失败不写**：manifest 写入位于会抛错的发布步骤之后；任何发布失败（含 extension build、plugins、spec/cache rename、bin stub）在到达写入前抛错，`clean_partial` + restore 清理，manifest 不落地。`write_atomic` 自身失败只留 `<path>.tmp.<pid>` 并在 rescue 删除（`src/celerite/runtime_manifest.cr:201`）。
-- **`--no-install`/`bundle cache` 不写**：`stage_gem` 在 `no_install` 下只 `cache_package` 并返回，不产生 `StagedInstall`，自然不进入 `publish_install`；未加旁路开关。
-- **读/校验**：S1 只提供 API，无运行时消费者。`RuntimeManifest.load(path)` / `validate_file(...)` 供 S2 适配层或测试调用；`validate(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil)` 返回 `{Bool, String}`（`:289`）。
-- **失效规则**（任一不满足即 `{false, reason}`，不抛）：
-  1. `format` 不等于 `celerite-runtime-manifest/1`；
-  2. `schema_version` 不等于 `1`；
-  3. 传入的 `install_root` 与文件记录不一致（Windows 大小写不敏感）；
-  4. `ruby_abi` 不一致；
-  5. `platform` 不一致；
-  6. 传入 `lockfile_digest` 非 nil 且与文件不一致；
-  7. `gem_dir` 不存在或不是目录；
-  8. `spec_path` 不存在或不是文件；
-  9. `extensions` 非空时 `extension_dir` 缺失/不是目录，或其中缺 `gem.build_complete`，或 `build_complete` 为 false；
-  10. 任一相对路径逃逸安装根；
-  11. 传入 `checksums` 映射且该 gem 的 `full_name` 对应值与文件 `checksum` 不一致。
-- S1 不自动删除失效 manifest：校验失败只报原因，由调用方决定重装或重写；运行时消费者在 S2 才接入。
+1. **写时机**：仍在 `Installer#publish_install` 成功路径的最后一步、`publish_bin_stubs` 之后（`src/celerite/installer.cr:561`，实现 `:612`）。此前 gem dir / extensions / plugins / spec / cache / bin stub 已发布，manifest 反映实际布局。
+2. **累积（task-417）**：`RuntimeManifest.publish(root, ruby_abi, platform, generator, incoming)`（`src/celerite/runtime_manifest.cr:263`）在锁内读旧文件、`upsert_gems(previous, [incoming])`（`:235`）——同 `full_name` 覆盖、不同追加——再按 `full_name` 升序排序后整体重写。同样输入（除 `generated_at`）产出同样字节序。
+3. **原子写**：仍为 `<path>.tmp.<pid>` + `File.rename`，失败删除 tmp（`:396`）；锁不保护 manifest inode，只保护「读→校验→合并→写」临界区。
+4. **锁**：`RuntimeManifest.with_file_lock(root, timeout = 10.seconds)`（`:320`）。粒度 = 每个 `install_root` 一把锁；路径 `<install_root>/.celerite-runtime-manifest.lock`；以 `"a"` 打开（**不**用 `"w"` 截断：另一个写者可能正持有该文件的锁，Windows 对「锁住的文件被截断」返回 `ERROR_LOCK_VIOLATION`）。首选 `File#flock_exclusive(blocking: false)`，失败按 `LOCK_RETRY = 10.milliseconds` 重试，超过 `LOCK_TIMEOUT = 10.seconds` 抛 `RuntimeManifest::LockTimeout`（`:344`），消息含锁路径与超时毫秒数。
+5. **无 flock 平台退化**：`flock_supported?` 探测到 `NotImplementedError`（Crystal 的 WASI 实现）时改用 O_EXCL 风格目录锁 `<lock>.d`（`Dir.mkdir` 原子创建，`File::AlreadyExistsError` 即有写者，按同一 10ms/10s 边界重试），临界区结束 `Dir.delete`（`:373`）。**已知退化**：进程在持锁期间崩溃会留下 `.d` 目录，后续写者只能超时失败，没有陈旧锁回收；Windows 与 POSIX 走 flock 主路径，该分支未在真实 WASI 上实跑（§7）。
+6. **合并资格**：只有「可解析 + `format` + `schema_version` + `same_path?(install_root)` + `ruby_abi` + `platform`（调用方给出非 nil `lockfile_digest` 时还要求 digest 相等）」才合并；不要求旧条目对应的 gem 产物仍存在。任一不满足 → 丢弃旧文件内容，从空集合写本次条目，并返回原因。
+7. **重建信号**：`publish` 返回非 nil 原因时，`Installer#write_runtime_manifest` 写一行 `manifest_rebuilt: <reason>` 到 `@manifest_log`（默认 `STDERR`，`:635`；构造器第 6 个参数，`:65`，供测试注入 `IO::Memory`）。stdout 协议不变；仓库无 logger，故用 CLI 既有的 `stderr.puts` 风格。
+8. **失败语义**：manifest 写入失败仍在 `publish_install` 的 rescue 内，按既有规则 `clean_partial` + `restore_published_artifacts` 回滚，安装报错；`write_atomic` 自身失败只留 `<path>.tmp.<pid>` 并在 rescue 删除。
+9. **parity 时钟抖动（task-417，首辅要求）**：`spec/m9_install_worker_spec.cr` 的 N=1/N=4 整树摘要**排除** `.celerite-runtime-manifest.json`（`m9w_tree_digest`，`:161`），另用 `m9w_manifest` 单独取文件，比较时删掉 `generated_at` 后逐字节相等，并断言 `generated_at` 可解析为 UTC、`gems[].full_name` 为 `["alpha-1.0.0","beta-1.0.0","gamma-1.0.0"]`。选择「测试侧排除 + 单独比较」而非生产端时间戳覆盖开关，避免为测试引入生产语义。
+10. **回退条目（task-417）**：`staged.plan == nil` 时不再跳过写入。`fallback_runtime_gem`（`src/celerite/installer.cr:676`）写 `name`/`version`/`platform`/`full_name`/`gem_dir`/`spec_path`/`checksum`/`metadata_source: "fallback"`，并从已安装 spec 经 `Bridge::Client#load_installed_spec` 尽力取 `require_paths`/`bindir`/`executables`；bridge 调用失败或字段缺失时 `require_paths = []`、`bindir = "bin"`、`executables = staged.executables`。回退路径没有 `extensions` 信息，条目 `extensions` 为 `[]`、`extension_dir` 为 `null`。
+11. **读/校验**：S1 只提供 API，无运行时消费者。`RuntimeManifest.load(path)` / `validate_file(...)` 供 S2 适配层或测试调用；`validate(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil)` 返回 `{Bool, String}`（`:471`）。
+12. **失效规则**（任一不满足即 `{false, reason}`，不抛）：
+    1. `format` 不等于 `celerite-runtime-manifest/1`；
+    2. `schema_version` 不等于 `1`；
+    3. 传入的 `install_root` 与文件记录不一致（Windows 大小写不敏感）；
+    4. `ruby_abi` 不一致；
+    5. `platform` 不一致；
+    6. 传入 `lockfile_digest` 非 nil 且与文件不一致；
+    7. `gem_dir` 不存在或不是目录；
+    8. `spec_path` 不存在或不是文件；
+    9. `extensions` 非空时 `extension_dir` 缺失/不是目录，或其中缺 `gem.build_complete`，或 `build_complete` 为 false；
+    10. 任一相对路径逃逸安装根；
+    11. 传入 `checksums` 映射且该 gem 的 `full_name` 对应值与文件 `checksum` 不一致。
+13. **重装（force）**：同 `full_name` 的新条目覆盖旧条目（checksum/build_complete 等随之更新），`gems[]` 长度不变；不保留历史版本。
 
 ## 5. S1 已做 / S2 未做
 
 **S1 已做**
 
 - 新 schema + 独立版本号 + 严格解析 + 原子写。
-- 安装成功后生成 manifest（单 gem，见 §6），失败路径与 `--no-install` 不生成。
-- `validate` 覆盖 §4 列出的全部失效规则，含路径逃逸、缺失产物、`gem.build_complete`、可选 checksum 比对。
-- 25 例独立 spec：round-trip、路径包含、无 tmp 残留、同环境 `{true, ""}`、scheme/未知键/缺产物/ABI/platform/digest/逃逸/checksum/损坏 JSON/缺文件等负例，以及成功安装与注入失败两条接线用例。
+- **累积清单**：按 `full_name` upsert、稳定排序；同一安装根的写入用 sidecar flock 串行；损坏/环境不符的文件从空集合重建并报 `manifest_rebuilt`。
+- **回退条目**：`plan == nil` 也写最小记录，`metadata_source: "fallback"` 明示字段不完整。
+- 安装成功后生成/更新 manifest；失败路径与 `--no-install` 不生成。
+- `validate` 覆盖 §4.12 列出的全部失效规则，含路径逃逸、缺失产物、`gem.build_complete`、可选 checksum 比对。
+- `spec/m9_runtime_manifest_spec.cr` 30 例：既有 25 例（round-trip、路径包含、无 tmp 残留、同环境 `{true, ""}`、scheme/未知键/缺产物/ABI/platform/digest/逃逸/checksum/损坏 JSON/缺文件等负例，以及成功安装、注入失败、`--no-install` 三条接线用例）+ task-417 追加 5 例（3 gem 累积与排序、force 重装覆盖、损坏重建与信号、回退条目、锁串行）。
+- `spec/m9_install_worker_spec.cr` 的 N=1/N=4 parity 现在对 `generated_at` 之外的 manifest 做逐字节比较，并在真实 CLI 路径上断言 3 个 gem 的累积 `full_name` 列表。
 
 **S2 未做（不得声称完成）**
 
@@ -102,29 +115,34 @@
 - `Bundler.setup`/`require`/`Definition` 所需语义的逐步实现。
 - 与 Bundler/RubyGems 的 fixture 差分（输出、锁文件、退出码断言）。
 - 运行时读取 manifest 的路径（当前无消费者）。
-- manifest 的完整根清单/多条合并（见 §6）。
+- `"fallback"` 条目的 Ruby 激活兜底：回退 gem 的 `require_paths` 可能为 `[]`、`extensions` 未知，S2 适配层必须对这类 gem 走 Ruby 激活兜底，不能只信 manifest。
+- `lockfile_digest` / `original_platform` / 回退条目的 `dependencies` 填充。
 
 ## 6. 已知边界
 
-1. **每次发布只写一条 gem**：manifest 在 `publish_install` 内按当次 `StagedInstall` 生成，`gems` 只有该 gem；多 gem 安装最后一次发布覆盖前一次，最终文件只含最后发布的 gem。完整根清单需后续合并语义，S1 不假装是全量清单。
+1. **只有 publish 路径更新 manifest**：`pristine`/`remove_installed`/手工删 gem 不更新清单；此类操作后旧条目仍在，下一次发布前的合并资格检查（§4.6）不校验产物存在性，所以**不会**因旧条目消失而触发重建——旧条目会保留到该 `full_name` 被重新发布或文件被判定不可合并为止。消费者在 S2 必须容忍「清单条目存在但产物已被移除」，或先跑 `validate_file`（它会报 `gem_dir missing`）。
 2. **`lockfile_digest` 恒为 `null`**：发布路径当前没有 lockfile digest，CLI 签名链未改；调用方以非 nil digest 校验该文件会得到 `lockfile digest mismatch`，这是预期行为，不用假值填充。
-3. **`plan` 为 nil 时不写**：`StaticGemspec` 回退路径没有 `InstallPlan`，安装可成功但 manifest 不生成；不伪造元数据。
+3. **回退条目字段不完整**：`metadata_source: "fallback"` 的条目没有 `original_platform`/`dependencies`，`extensions` 恒为 `[]`（回退路径不构建扩展），`require_paths` 在 bridge 读取失败时为 `[]`；S2 必须对这些 gem 走 Ruby 激活兜底。
 4. **`checksum` 可能为 null**：只有带 checksum 的下载/安装路径才有值；本地 `gem_file:` 安装为 null，校验方需允许 null（`checksums` 未提供时不比对）。
-5. **写入失败在 bin stub 之后**：若最后一个 bin stub 已发布而 manifest 写失败，安装报错且无 manifest/tmp，但 bin stub 不会回滚；这是既有发布顺序的残余窗口，S1 未新增回滚逻辑。
-6. **并发写无合并/锁**：同一安装根并发安装时最后写入者覆盖，manifest 不合并、不加锁。
-7. **重装覆盖旧 manifest**：不保留上一版快照；与 spec/cache 的 restore 语义不同。
+5. **写入失败在 bin stub 之后**：若最后一个 bin stub 已发布而 manifest 写失败，安装报错并回滚已发布产物、无 manifest/tmp，但这是既有发布顺序的残余窗口，S1 未新增更细粒度回滚。
+6. **锁未做跨进程压测**：单测用两个 Fiber + `Channel` 验证「第二个写者在第一个释放前已尝试、释放后获得锁」，真实多进程竞争未压测；无 flock 平台的 `.d` 退化分支未在 WASI 实跑，且崩溃会留下不可自动回收的锁目录（§4.5）。
+7. **重装覆盖旧条目**：同 `full_name` 只保留最新一次发布的信息，不保留历史快照；与 spec/cache 的 restore 语义不同。
 8. **安装根移动即失效**：`install_root` 与相对路径均按原根校验；移动后需重写 manifest。
-9. **symlink/junction 逃逸只在实现层校验**：`realpath` 逻辑已写（`:353-374`），但本机创建符号链接需管理员权限，spec 未实跑该分支（见 §7）。
+9. **symlink/junction 逃逸只在实现层校验**：`realpath` 逻辑已写（`:437-455`），但本机创建符号链接需管理员权限，spec 未实跑该分支（见 §7）。
+10. **`metadata_source` 是向后不兼容的新键**：task-416 二进制按严格未知键拒绝 task-417 写出的文件；这是有意的 fail-closed，不提供双写/降级。
+11. **重建会丢历史**：既有文件损坏/环境不符时整份丢弃，只保留本次发布条目；这是任务要求的语义，但意味着损坏场景下多 gem 清单需靠后续发布逐条恢复。
 
 ## 7. 未验证
 
 - Ruby 适配层、fixture 差分、运行时消费者：未实现（S2）。
 - 真实 macOS/Linux 运行：未跑；所有实跑在本机 Windows + Ruby 4.0.6 / RubyGems 4.0.16 完成。
+- 跨进程 manifest 锁竞争：未压测（只有同进程 Fiber 单测）。
+- 无 flock 平台（WASI）的目录锁退化：未实跑。
 - symlink/junction 逃逸：实现存在，spec 未覆盖（Windows 创建符号链接需管理员权限，本机失败）；POSIX 未跑。
-- 多 gem 安装后的 manifest 内容：未做端到端断言（按 §6 预期为最后一个 gem）。
-- 并发安装写 manifest：未测。
+- `remove_installed`/`pristine` 后清单陈旧：未做端到端断言（见 §6.1）。
 - manifest 写入失败后的 bin stub 残留窗口：未做故障注入。
-- 全量 `crystal spec`：未跑；只跑本 task 指定 spec 与 4 个回归 spec。
+- CLI `--jobs` 开关是否写入 `config`：本任务未改（沿用 task-409 结论，并发上界来自 `BUNDLE_JOBS`/`.bundle/config`）。
+- 全量 `crystal spec`：未跑；只跑本 task 指定 spec 与 6 个回归 spec。
 - CI：未跑（仓库 CI 处于手动禁用状态）。
 - `docs/roadmap.md:183` 的「一次元数据读取」：未达成，也未测量。
 
@@ -135,8 +153,8 @@ $ crystal tool format --check src spec
 FORMAT_EXIT=0
 
 $ shards build
-Dependencies are satisfied
-Building: celerite
+I: Dependencies are satisfied
+I: Building: celerite
 In src\celerite\cli\commands_install.cr:2205:43
 Warning: Deprecated File.executable?. Use `File::Info.executable?` instead
 In src\celerite\cli\commands_install.cr:2268:20
@@ -145,19 +163,25 @@ A total of 2 warnings were found.
 BUILD_EXIT=0
 
 $ crystal spec spec/m9_runtime_manifest_spec.cr  # run 1
-Finished in 1.18 seconds
-25 examples, 0 failures, 0 errors, 0 pending
+Finished in 4.02 seconds
+30 examples, 0 failures, 0 errors, 0 pending
 SPEC1_EXIT=0
 
 $ crystal spec spec/m9_runtime_manifest_spec.cr  # run 2
-Finished in 1.16 seconds
-25 examples, 0 failures, 0 errors, 0 pending
+Finished in 3.18 seconds
+30 examples, 0 failures, 0 errors, 0 pending
 SPEC2_EXIT=0
 
-$ crystal spec spec/m9_install_failure_cleanup_spec.cr spec/m9_install_worker_spec.cr spec/static_gemspec_spec.cr spec/m9_metadata_yaml_bridge_spec.cr
-Finished in 8.91 seconds
-53 examples, 0 failures, 0 errors, 0 pending
+$ crystal spec spec/m9_install_failure_cleanup_spec.cr spec/m9_install_worker_spec.cr spec/static_gemspec_spec.cr spec/m9_metadata_yaml_bridge_spec.cr spec/m9_install_upgrade_failure_preserves_old_spec.cr spec/m9_remove_installed_ownership_spec.cr
+Finished in 13.47 seconds
+64 examples, 0 failures, 0 errors, 0 pending
 REG_EXIT=0
+
+$ crystal spec spec/m9_install_worker_spec.cr -e "installs the same tree"  # 3 consecutive runs
+run 1: 1 examples, 0 failures, 0 errors, 0 pending  (1.55s)
+run 2: 1 examples, 0 failures, 0 errors, 0 pending  (1.14s)
+run 3: 1 examples, 0 failures, 0 errors, 0 pending  (1.10s)
+PARITY1_EXIT=0 PARITY2_EXIT=0 PARITY3_EXIT=0
 
 $ ruby script/compat-claims-index --check
 compat-claims: 304 claims, index up to date
@@ -165,6 +189,31 @@ CLAIMS_EXIT=0
 
 $ git diff --check
 DIFFCHECK_EXIT=0
+```
+
+真实 3-gem 安装（`vendor/cache` 里 3 个 `gem build` 产出的真 gem，`--local`，`BUNDLE_JOBS=1`；`--jobs 1` 开关当前只做数值校验、不写入 config，bound 实际来自 `BUNDLE_JOBS`，见 §7）：
+
+```text
+$ BUNDLE_JOBS=1 bin/celerite.exe install --local --jobs 1
+Resolving dependencies...
+Installing alpha 1.0.0
+Installing beta 1.0.0
+Installing gamma 1.0.0
+Updating files in vendor/cache
+Bundle complete! 3 Gemfile dependencies, 3 gems now installed.
+Bundled gems are installed into `...\.tmp-417\real3\bundle`
+CLI_EXIT=0
+
+manifest = <bundle>/ruby/4.0.0/.celerite-runtime-manifest.json
+count=3
+full_name=alpha-1.0.0 metadata_source=plan gem_dir=gems/alpha-1.0.0 spec_path=specifications/alpha-1.0.0.gemspec
+full_name=beta-1.0.0  metadata_source=plan gem_dir=gems/beta-1.0.0  spec_path=specifications/beta-1.0.0.gemspec
+full_name=gamma-1.0.0 metadata_source=plan gem_dir=gems/gamma-1.0.0 spec_path=specifications/gamma-1.0.0.gemspec
+install_root=...\bundle\ruby\4.0.0
+format=celerite-runtime-manifest/1
+generated_at=2026-12-04T08:02:42Z
+gem_dir_exists=true spec_path_exists=true   # 三条逐项检查
+LOCK_EXISTS=True  TMP_FILES=0
 ```
 
 `shards build` 的 2 条 `File.executable?` deprecation warning 位于 `src/celerite/cli/commands_install.cr:2205`/`:2268`，为既有告警，与本 task 无关。

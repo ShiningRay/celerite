@@ -58,8 +58,12 @@ module Celerite
 
     # `install_root` is the gem root: `<base>/ruby/<abi>`, or `Gem.dir` itself
     # for `path.system` (see InstallPaths.gem_root).
+    # `manifest_log` carries the observable runtime-manifest signals (currently
+    # `manifest_rebuilt: <reason>`); it defaults to `STDERR` so the stdout
+    # protocol of `--jobs` remains clean, and specs can substitute an
+    # `IO::Memory` to read the line (task-417).
     def initialize(@install_root : String, @ruby_abi : String, @bridge : Bridge::Client,
-                   @downloader : Downloader, progress : IO)
+                   @downloader : Downloader, progress : IO, @manifest_log : IO = STDERR)
       @progress = progress
       @last_install_plan = nil
       Installer.ensure_layout(@install_root)
@@ -588,16 +592,24 @@ module Celerite
     end
 
     # Writes the S1 runtime manifest (`RuntimeManifest`) for the gem this
-    # publish just completed. The manifest is an install-root descriptor, but
-    # this slice writes the gem of the most recent publish only: the installer
-    # is called once per gem and does not accumulate earlier `StagedInstall`s
-    # (see docs/roadmap-evidence/M9-l179-runtime-manifest.md). A fallback
-    # metadata parse leaves `plan` nil; the install still succeeds and simply
-    # writes no manifest.
+    # publish just completed.
+    #
+    # task-417 makes the manifest cumulative: every publish upserts its gem by
+    # `full_name` into the manifest that is already on disk (validating it
+    # first and rebuilding from scratch when it does not describe this install
+    # root) instead of replacing the whole file with a one-gem array. A
+    # multi-gem install therefore lists every published gem, not only the last
+    # one. The read/validate/merge/write pass runs under the install-root lock
+    # (`RuntimeManifest.with_file_lock`), so concurrent installers on the same
+    # root cannot lose an entry.
+    #
+    # A fallback metadata parse leaves `plan` nil. That no longer skips the
+    # manifest: the gem gets a minimal entry with
+    # `metadata_source: "fallback"` whose `require_paths`/`bindir`/
+    # `executables` are best effort from the specification the bridge just
+    # wrote (`[]`/`"bin"` when even that fails); such an entry is deliberately
+    # incomplete and S2 adapters must activate the gem through Ruby.
     private def write_runtime_manifest(staged : StagedInstall) : Nil
-      plan = staged.plan
-      return if plan.nil?
-
       full_name = staged.full_name
       root = File.expand_path(@install_root)
       final_gem_dir = File.join(root, "gems", full_name)
@@ -605,17 +617,40 @@ module Celerite
       extension_dir = Installer.extension_dir_for(root, @ruby_abi, full_name)
       has_extensions = !staged.extensions.empty?
 
+      gem =
+        if plan = staged.plan
+          planned_runtime_gem(staged, plan, final_gem_dir, final_spec, extension_dir, has_extensions)
+        else
+          fallback_runtime_gem(staged, final_gem_dir, final_spec, extension_dir, has_extensions)
+        end
+
+      rebuild_reason = RuntimeManifest.publish(
+        root, @ruby_abi, Gem::Platform.local.to_s,
+        "celerite #{Celerite::VERSION}", gem
+      )
+      if reason = rebuild_reason
+        # No logger in this codebase (see cli/commands.cr); a discarded manifest
+        # is rare enough that one stderr line is the observable signal, and
+        # stderr keeps the stdout protocol (install progress) clean.
+        @manifest_log.puts "manifest_rebuilt: #{reason}"
+      end
+    end
+
+    private def planned_runtime_gem(staged : StagedInstall, plan : InstallPlan,
+                                    final_gem_dir : String, final_spec : String,
+                                    extension_dir : String,
+                                    has_extensions : Bool) : RuntimeManifest::RuntimeGem
       dependencies = plan.dependencies.map do |dependency|
         RuntimeManifest::RuntimeGem::Dependency.new(
           dependency.name, dependency.type, dependency.requirements
         )
       end
 
-      gem = RuntimeManifest::RuntimeGem.new(
+      RuntimeManifest::RuntimeGem.new(
         name: plan.name,
         version: plan.version,
         platform: plan.platform,
-        full_name: full_name,
+        full_name: staged.full_name,
         bindir: plan.bindir,
         gem_dir: relative_publish_path(final_gem_dir),
         spec_path: relative_publish_path(final_spec),
@@ -627,21 +662,65 @@ module Celerite
         checksum: staged.checksum || plan.checksum,
         original_platform: plan.original_platform,
         extension_dir: has_extensions ? relative_publish_path(extension_dir) : nil,
+        metadata_source: "plan",
       )
+    end
 
-      manifest = RuntimeManifest.new(
-        generator: "celerite #{Celerite::VERSION}",
-        ruby_abi: @ruby_abi,
-        platform: Gem::Platform.local.to_s,
-        install_root: root,
-        generated_at: Time.utc.to_s("%Y-%m-%dT%H:%M:%SZ"),
-        gems: [gem],
-        # The publish half has no lockfile digest today; the field is written
-        # as null instead of widening the CLI install signature. A later slice
-        # can pass the definition's digest without changing this call shape.
-        lockfile_digest: nil,
+    # Entry for a gem whose metadata only the fallback parser could read
+    # (`StagedInstall#plan` is nil). `name`/`version`/`platform`/`full_name`
+    # come from the staged install; `require_paths`, `bindir`, and
+    # `executables` are read back from the installed specification through the
+    # bridge and fall back to `[]`/`"bin"` when that read fails. `extensions`
+    # and `dependencies` stay unknown (`[]`), and `metadata_source: "fallback"`
+    # marks the row as incomplete for S2 adapters.
+    private def fallback_runtime_gem(staged : StagedInstall, final_gem_dir : String,
+                                     final_spec : String, extension_dir : String,
+                                     has_extensions : Bool) : RuntimeManifest::RuntimeGem
+      platform = staged.platform || "ruby"
+      bindir = "bin"
+      require_paths = [] of String
+      executables = staged.executables
+
+      if spec = published_spec(final_spec)
+        bindir = spec["bindir"]?.try(&.as_s?) || bindir
+        platform = spec["platform"]?.try(&.as_s?) || platform
+        require_paths = json_string_array(spec["require_paths"]?)
+        executables = json_string_array(spec["executables"]?)
+      end
+
+      RuntimeManifest::RuntimeGem.new(
+        name: staged.name,
+        version: staged.version,
+        platform: platform,
+        full_name: staged.full_name,
+        bindir: bindir,
+        gem_dir: relative_publish_path(final_gem_dir),
+        spec_path: relative_publish_path(final_spec),
+        build_complete: !has_extensions || File.file?(File.join(extension_dir, "gem.build_complete")),
+        require_paths: require_paths,
+        extensions: staged.extensions,
+        executables: executables,
+        checksum: staged.checksum,
+        extension_dir: has_extensions ? relative_publish_path(extension_dir) : nil,
+        metadata_source: "fallback",
       )
-      manifest.write_atomic(RuntimeManifest.path_for(root))
+    end
+
+    # Best-effort read of the specification the bridge wrote during staging
+    # (now published at `path`). A bridge/IO failure must not fail an install
+    # that already published its artifacts: the entry is still written, just
+    # without the fields this read would have filled in.
+    private def published_spec(path : String) : JSON::Any?
+      @bridge.load_installed_spec(path)
+    rescue ex : Celerite::Bridge::BridgeError | IO::Error
+      nil
+    end
+
+    private def json_string_array(value : JSON::Any?) : Array(String)
+      return [] of String if value.nil?
+      array = value.as_a?
+      return [] of String if array.nil?
+      array.compact_map(&.as_s?)
     end
 
     # Path of an already-published artifact relative to the install root, in
