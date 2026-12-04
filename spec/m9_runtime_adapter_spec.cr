@@ -54,8 +54,16 @@ private def runtime_bin : String?
   File.file?(candidate) ? candidate : nil
 end
 
+# task-433: the red control runs the *parent commit's* binary. `CELERITE_BASELINE_BINARY`
+# is the documented override; `CELERITE_RUNTIME_BASELINE_BINARY` stays because it was
+# already in use. Both names resolve through this single candidate.
+private def runtime_baseline_candidate : String
+  ENV["CELERITE_BASELINE_BINARY"]? || ENV["CELERITE_RUNTIME_BASELINE_BINARY"]? ||
+    File.expand_path("../bin/celerite.baseline.exe", __DIR__)
+end
+
 private def runtime_baseline_bin : String?
-  candidate = ENV["CELERITE_RUNTIME_BASELINE_BINARY"]? || File.expand_path("../bin/celerite.baseline.exe", __DIR__)
+  candidate = runtime_baseline_candidate
   File.file?(candidate) ? candidate : nil
 end
 
@@ -91,6 +99,91 @@ private def runtime_reference_bundle : String?
   return nil if bundler_lib.empty?
   candidate = File.expand_path("../exe/bundle", bundler_lib)
   File.file?(candidate) ? candidate : nil
+end
+
+# task-433: this suite depends on three machine-local artefacts that are not tracked:
+#
+#   1. `bin/celerite.exe`                    — the build driven by `celerite install`/`exec`
+#   2. `bin/celerite.baseline.exe`           — a build from before the adapter landed,
+#                                              used by the red control
+#   3. `.upstream-specs/v4.0.24/bundler/lib` — the reference Bundler 4.0.24 for `bundle exec`
+#
+# Before task-433 a missing item degraded to `pending!` inside the example, so a
+# checkout without the parent binary still reported `0 failures` although the red
+# control had never run. Missing prerequisites now *fail*; the only skip hatch is an
+# explicit `CELERITE_SKIP_ADAPTER_PREREQ_CHECK=1`, which downgrades to `pending!`
+# and prints the same diagnostics (which item is missing, how to rebuild it).
+# task-433: the red control needs a build that predates the runtime adapter. The
+# adapter landed in bb93b38 (task-420), so its parent ef00d60 is the newest commit
+# that is still red here; cbbedf6 is already adapter-era and a cbbedf6 build fails
+# this control with "already avoided Bundler" (measured 2026-12-05).
+private ADAPTER_PARENT_REV    = "ef00d60"
+private ADAPTER_SKIP_ENV      = "CELERITE_SKIP_ADAPTER_PREREQ_CHECK"
+private ADAPTER_UPSTREAM_HINT = "script/upstream-specs:9-20 and docs/upstream-spec-spike.md"
+
+private def adapter_prerequisite_diagnostics : Array(String)
+  missing = [] of String
+
+  unless runtime_bin
+    missing << [
+      "[1/3] bin/celerite.exe is missing: the spec drives `celerite install` and",
+      "      `celerite exec` through this build.",
+      "      Build it: shards build",
+      "      (or point CELERITE_RUNTIME_TEST_BINARY at an existing build)",
+    ].join("\n")
+  end
+
+  unless runtime_baseline_bin
+    missing << [
+      "[2/3] #{runtime_baseline_candidate} is missing: the red control needs a build",
+      "      from before the runtime adapter landed (#{ADAPTER_PARENT_REV}). Later commits",
+      "      already avoid Bundler, so they cannot serve as the red control.",
+      "      Rebuild it, then copy it into place:",
+      "        git archive #{ADAPTER_PARENT_REV} | tar -x -C <tmp-dir>",
+      "        (cd <tmp-dir> && shards build) && cp <tmp-dir>/bin/celerite.exe bin/celerite.baseline.exe",
+      "      (or point CELERITE_BASELINE_BINARY at an existing pre-adapter build)",
+    ].join("\n")
+  end
+
+  unless runtime_reference_bundle
+    missing << [
+      "[3/3] .upstream-specs/v4.0.24/bundler/lib (with its exe/bundle) is missing:",
+      "      the differential examples compare against the reference Bundler 4.0.24.",
+      "      Prepare that checkout with the committed harness:",
+      "        bash script/upstream-specs",
+      "      The sparse-checkout steps are documented in #{ADAPTER_UPSTREAM_HINT}",
+      "      (or point CELERITE_REFERENCE_BUNDLER_LIB at an existing bundler/lib)",
+    ].join("\n")
+  end
+
+  missing
+end
+
+private def adapter_prerequisite_report : String
+  diagnostics = adapter_prerequisite_diagnostics
+  return "" if diagnostics.empty?
+  [
+    "m9 runtime adapter prerequisites are missing (task-433). Failing closed on purpose:",
+    "a silently skipped red control used to leave this suite green with no red evidence.",
+    "",
+    diagnostics.join("\n"),
+    "",
+    "Fix the items above. The only skip hatch is an explicit #{ADAPTER_SKIP_ENV}=1,",
+    "which downgrades this failure to pending! after printing this same diagnostic.",
+  ].join("\n")
+end
+
+private def adapter_require_prerequisites! : Nil
+  report = adapter_prerequisite_report
+  return if report.empty?
+  if ENV[ADAPTER_SKIP_ENV]? == "1"
+    # The default Crystal formatter prints only the description of a pending
+    # example, so echo the diagnostic to keep the skip reason visible.
+    STDERR.puts(report)
+    pending!("adapter prerequisites missing (skipped by #{ADAPTER_SKIP_ENV}=1): #{report}")
+  else
+    fail(report)
+  end
 end
 
 private def runtime_run(bin : String, args : Array(String), app : String) : {Int32, String, String}
@@ -164,8 +257,9 @@ end
 # (the sandboxed child process may not be able to write the OS temp directory),
 # substitutes the local gem-index URL, and runs `celerite install`.
 private def runtime_install_app(label : String, gemfile_contents : String? = nil, &) : Nil
-  bin = runtime_bin
-  pending!("bin/celerite.exe is not built (shards build)") unless bin
+  # `adapter_require_prerequisites!` (before_each) already failed or pended when
+  # any of the three prerequisites is missing.
+  bin = runtime_bin.not_nil!
 
   root = File.join(RUNTIME_SPEC_ROOT, "#{label}-#{Process.pid}-#{Random.rand(1_000_000)}")
   Dir.mkdir_p(root)
@@ -204,6 +298,10 @@ private def runtime_probe_lines(stdout : String) : Hash(String, String)
 end
 
 describe "M9 runtime adapter (task-420)" do
+  # task-433: fail closed on all three machine-local prerequisites for every
+  # example, instead of letting the affected example silently degrade to pending.
+  before_each { adapter_require_prerequisites! }
+
   it "activates manifest gems without loading bundler/setup, and the control run does load Bundler" do
     runtime_install_app("positive") do |bin, app|
       ENV["CELERITE_RUNTIME"] = "manifest"
@@ -281,8 +379,7 @@ describe "M9 runtime adapter (task-420)" do
 
   it "matches `bundle exec ruby app.rb` byte for byte when the manifest path is active" do
     runtime_install_app("differential") do |bin, app|
-      bundle_exe = runtime_reference_bundle
-      pending!("reference bundle 4.0.24 executable is not available") if bundle_exe.nil?
+      bundle_exe = runtime_reference_bundle.not_nil!
 
       reference_code, reference_stdout, reference_stderr =
         runtime_run("ruby", [bundle_exe.not_nil!, "exec", "ruby", "app.rb"], app)
@@ -327,8 +424,7 @@ describe "M9 runtime adapter (task-420)" do
         "the manifest lost bar, so the scope assertion below would be vacuous"
 
       # (c) the Bundler reference cannot require the unlocked gem.
-      bundle_exe = runtime_reference_bundle
-      pending!("reference bundle 4.0.24 executable is not available") if bundle_exe.nil?
+      bundle_exe = runtime_reference_bundle.not_nil!
       reference_code, reference_stdout, reference_stderr =
         runtime_run("ruby", [bundle_exe.not_nil!, "exec", "ruby", "scope_probe.rb", install_root], app)
       reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
@@ -357,8 +453,7 @@ describe "M9 runtime adapter (task-420)" do
   end
 
   it "turns red when the adapter injection is absent (parent-commit binary control)" do
-    baseline = runtime_baseline_bin
-    pending!("bin/celerite.baseline.exe is not available for the red control") if baseline.nil?
+    baseline = runtime_baseline_bin.not_nil!
 
     runtime_install_app("red-control") do |_bin, app|
       ENV["CELERITE_RUNTIME"] = "manifest"
