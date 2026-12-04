@@ -1707,18 +1707,57 @@ module Celerite
     def self.runtime_scope_full_names(definition : Definition,
                                       manifest : Celerite::RuntimeManifest) : Array(String)
       lockfile = definition.lockfile!
-      installed = {} of String => String
-      manifest.gems.each do |gem|
-        installed["#{gem.name}-#{gem.version}"] ||= gem.full_name
-      end
+      local_platform = Gem::Platform.local
+      manifest_gems = manifest.gems
 
       scope = [] of String
-      best_match_locked_specs(lockfile.specs, Gem::Platform.local).each do |spec|
+      best_match_locked_specs(lockfile.specs, local_platform).each do |spec|
         next if spec.name == "bundler"
         next unless lockfile.source_for(spec).try(&.type) == "GEM"
-        scope << (installed["#{spec.name}-#{spec.version}"]? || spec.full_name)
+        scope << (runtime_scope_manifest_full_name(spec, manifest_gems, local_platform) || spec.full_name)
       end
       scope.sort.uniq
+    end
+
+    # task-435: the cumulative manifest can hold several platform variants of
+    # the same name/version (`foo-1.0.0` and `foo-1.0.0-x86_64-linux-gnu`).
+    # Keying only by name+version collapsed them onto whichever row sorted
+    # first, usually the ruby one, so the adapter scoped a variant the lock did
+    # not select. Resolve the lock spec's platform instead:
+    #
+    #   1. the manifest row whose platform string equals the locked platform;
+    #   2. the virtual `ruby` row;
+    #   3. the closest native row, with the same specificity rule as
+    #      `best_match_locked_specs`.
+    #
+    # A manifest whose entries carry no platform information degrades to the
+    # old name+version behaviour. Returning nil makes the caller fall back to
+    # `spec.full_name`, preserving the fail-closed "lock gem not installed"
+    # path instead of activating a guessed variant.
+    private def self.runtime_scope_manifest_full_name(
+      spec : Lockfile::Spec,
+      gems : Array(Celerite::RuntimeManifest::RuntimeGem),
+      local_platform : Gem::Platform,
+    ) : String?
+      candidates = gems.select { |gem| gem.name == spec.name && gem.version == spec.version }
+      return nil if candidates.empty?
+      return candidates.first.full_name if candidates.all? { |gem| gem.platform.empty? }
+
+      target = spec.platform_ruby? ? "ruby" : spec.platform.not_nil!
+      if exact = candidates.find { |gem| gem.platform == target }
+        return exact.full_name
+      end
+      if ruby = candidates.find { |gem| gem.platform == "ruby" }
+        return ruby.full_name
+      end
+
+      native = candidates.select do |gem|
+        platform = Gem::Platform.new(gem.platform)
+        !platform.ruby? && platform.match?(local_platform)
+      end
+      native.min_by? do |gem|
+        Gem::Platform.platform_specificity_match(Gem::Platform.new(gem.platform), local_platform)
+      end.try(&.full_name)
     end
 
     # Returns true when the locked spec is installed/available for read-only commands.

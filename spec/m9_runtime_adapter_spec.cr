@@ -103,10 +103,10 @@ end
 
 # task-433: this suite depends on three machine-local artefacts that are not tracked:
 #
-#   1. `bin/celerite.exe`                    — the build driven by `celerite install`/`exec`
-#   2. `bin/celerite.baseline.exe`           — a build from before the adapter landed,
+#   1. `bin/celerite.exe`                    鈥?the build driven by `celerite install`/`exec`
+#   2. `bin/celerite.baseline.exe`           鈥?a build from before the adapter landed,
 #                                              used by the red control
-#   3. `.upstream-specs/v4.0.24/bundler/lib` — the reference Bundler 4.0.24 for `bundle exec`
+#   3. `.upstream-specs/v4.0.24/bundler/lib` 鈥?the reference Bundler 4.0.24 for `bundle exec`
 #
 # Before task-433 a missing item degraded to `pending!` inside the example, so a
 # checkout without the parent binary still reported `0 failures` although the red
@@ -463,6 +463,98 @@ describe "M9 runtime adapter (task-420)" do
       lines = runtime_probe_lines(stdout)
       lines["bundler"].should eq("defined"), "the parent-commit binary already avoided Bundler (stale control binary?): #{evidence}"
       lines["bundler_features"].should eq("yes"), "the parent-commit binary loaded no /bundler feature: #{evidence}"
+    end
+  end
+end
+
+# task-435: `runtime_scope_full_names` used to key manifest entries by
+# name+version, so a cumulative manifest holding both `foo-0.1.0` (ruby) and
+# `foo-0.1.0-<platform>` collapsed onto whichever row came first, usually the
+# ruby one. These examples call the function directly, so they need neither an
+# install tree nor the machine-local Bundler checkout above.
+private def with_runtime_scope_definition(lock_body : String, &) : Nil
+  root = File.join(RUNTIME_SPEC_ROOT, "platform-scope-#{Process.pid}-#{Random.rand(1_000_000)}")
+  Dir.mkdir_p(root)
+  previous = ENV["BUNDLE_GEMFILE"]?
+  begin
+    gemfile = File.join(root, "Gemfile")
+    File.write(gemfile, "source \"https://rubygems.org\"\n")
+    File.write("#{gemfile}.lock", lock_body)
+    ENV["BUNDLE_GEMFILE"] = gemfile
+    yield Celerite::Definition.new
+  ensure
+    if previous
+      ENV["BUNDLE_GEMFILE"] = previous
+    else
+      ENV.delete("BUNDLE_GEMFILE")
+    end
+    FileUtils.rm_rf(root)
+  end
+end
+
+private def runtime_scope_lock(platform : String?) : String
+  lines = [
+    "GEM",
+    "  remote: https://rubygems.org/",
+    "  specs:",
+    "    foo (0.1.0)",
+  ]
+  lines << "    foo (0.1.0-#{platform})" if platform
+  lines << ""
+  lines << "PLATFORMS"
+  lines << "  ruby"
+  lines << "  #{platform}" if platform
+  lines << ""
+  lines << "DEPENDENCIES"
+  lines << "  foo"
+  lines << ""
+  lines << "BUNDLED WITH"
+  lines << "   4.0.24"
+  lines.join("\n") + "\n"
+end
+
+private def runtime_scope_gem(platform : String, full_name : String) : Celerite::RuntimeManifest::RuntimeGem
+  Celerite::RuntimeManifest::RuntimeGem.new(
+    name: "foo",
+    version: "0.1.0",
+    platform: platform,
+    full_name: full_name,
+    bindir: "bin",
+    gem_dir: "gems/#{full_name}",
+    spec_path: "specifications/#{full_name}.gemspec",
+    build_complete: true,
+  )
+end
+
+private def runtime_scope_manifest(gems : Array(Celerite::RuntimeManifest::RuntimeGem)) : Celerite::RuntimeManifest
+  Celerite::RuntimeManifest.new(
+    generator: "celerite spec",
+    ruby_abi: "4.0.0",
+    platform: Celerite::Gem::Platform.local.to_s,
+    install_root: File.join(RUNTIME_SPEC_ROOT, "unused"),
+    generated_at: "2026-12-05T00:00:00Z",
+    gems: gems,
+  )
+end
+
+describe "M9 runtime scope platform matching (task-435)" do
+  it "keeps the lock's platform variant when the manifest also lists the ruby row" do
+    local = Celerite::Gem::Platform.local.to_s
+    with_runtime_scope_definition(runtime_scope_lock(local)) do |definition|
+      # The ruby row is listed first: the pre-task-435 name+version lookup
+      # kept this one and scoped the wrong variant.
+      manifest = runtime_scope_manifest([
+        runtime_scope_gem("ruby", "foo-0.1.0"),
+        runtime_scope_gem(local, "foo-0.1.0-#{local}"),
+      ])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0-#{local}"])
+    end
+  end
+
+  it "uses the ruby row when the lock and the manifest only have ruby" do
+    with_runtime_scope_definition(runtime_scope_lock(nil)) do |definition|
+      manifest = runtime_scope_manifest([runtime_scope_gem("ruby", "foo-0.1.0")])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0"])
     end
   end
 end
