@@ -1693,6 +1693,34 @@ module Celerite
       end.sort_by(&.full_name)
     end
 
+    # Runtime-adapter activation scope (task-432): the `full_name`s of the gems
+    # the current lockfile covers, expressed the way the installed manifest
+    # names them. `celerite exec` passes this set to `assets/runtime/setup.rb`
+    # so the adapter activates only the locked gems instead of every gem the
+    # cumulative manifest still lists.
+    #
+    # `bundler` is skipped (the adapter never activates it) and non-GEM sources
+    # stay out of scope: the adapter does not implement PATH/GIT activation.
+    # A locked GEM the manifest does not list keeps its lock `full_name`, so the
+    # Ruby side fails closed ("lock gem not installed") rather than silently
+    # activating a partial set.
+    def self.runtime_scope_full_names(definition : Definition,
+                                      manifest : Celerite::RuntimeManifest) : Array(String)
+      lockfile = definition.lockfile!
+      installed = {} of String => String
+      manifest.gems.each do |gem|
+        installed["#{gem.name}-#{gem.version}"] ||= gem.full_name
+      end
+
+      scope = [] of String
+      best_match_locked_specs(lockfile.specs, Gem::Platform.local).each do |spec|
+        next if spec.name == "bundler"
+        next unless lockfile.source_for(spec).try(&.type) == "GEM"
+        scope << (installed["#{spec.name}-#{spec.version}"]? || spec.full_name)
+      end
+      scope.sort.uniq
+    end
+
     # Returns true when the locked spec is installed/available for read-only commands.
     def self.installed_spec_dir?(definition : Definition, spec : Lockfile::Spec, lockfile : Lockfile::Data? = nil) : Bool
       !installed_gem_dir(definition, spec, lockfile).nil?

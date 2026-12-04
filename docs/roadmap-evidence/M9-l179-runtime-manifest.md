@@ -446,3 +446,13 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - 订正（原 → 新）：§2「`from_json` 严格……（`:428`）」→「……（`:487-513`）」；「已知未修」该条改为已订正记录；`## task-426` 的「未验证」改为已定位。
 - 依据：`src/celerite/runtime_manifest.cr:428`（空行）、`:487`（`def self.from_json`）、`:513`（`end`）、`:494`（`reject_unknown_keys`）。
 - 未验证：Linux/CI 未复跑；纯文档改动，未重跑 spec/build；门禁见本文件与 `docs/compat-evidence/2026-12-03.md` 的 `## task-428`。
+
+
+
+## task-432：runtime 适配层按当前 lock 收敛激活范围（基线 cbbedf6）
+
+- 执行人：工部尚书 gongbu-t432（首辅分派 task-432，M9 L179 S2 第一步）。基线 `HEAD == cbbedf6`（`3897491` 后继）。
+- 设计落地：`commands_surface.cr:1707` 新纯函数 `runtime_scope_full_names`；`commands_install.cr:2252-2253` 无条件注入 `CELERITE_RUNTIME_SCOPE`（空 lock 发空串）；`assets/runtime/setup.rb:44/111/120/126` 解析 `Set`、`missing` fail-closed（`lock gem not installed: <first>`）、遍历时按 `full_name` 过滤。spec load/`require_paths`/`extension_dir`/`loaded_specs ||=` 未动。
+- 验收：`spec/m9_runtime_adapter_spec.cr:304` 四步（foo+bar 锁双 gem → 删 bar 后 lock 无/manifest 有 → bundle exec `bar=absent` → manifest 模式 stdout 逐字节/loaded 集合/安装根 `$LOAD_PATH` 集合与参考一致，不断言序列）。父提交同 example 红：`bar=present` 且 loadpath 含 `gems/bar-0.1.0/lib`，`1 examples, 1 failures`。
+- 门禁：format 0 / build 0 / adapter spec `5 examples, 0 failures, 1 pending` / 回归 `60 examples, 0 failures` / claims 304 up to date / 两个 diff-check 0。
+- 未勾 `docs/roadmap.md:179`，未声称 L179 闭合或 M9 完成；风险见 `docs/compat-evidence/2026-12-03.md` 的 `## task-432`。

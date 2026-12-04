@@ -21,6 +21,34 @@ private RUNTIME_PROBE = <<-RUBY
   puts "celerite_root=\#{ENV["CELERITE_RUNTIME_ROOT"] ? "set" : "nil"}"
   RUBY
 
+# Scope probe (task-432): `bundle exec` and the manifest adapter must agree on
+# the lock-covered gem set and on the installed `$LOAD_PATH` entries, while the
+# gem dropped from the Gemfile stays unavailable to both. `ARGV[0]` is the
+# install root so both runs filter the same prefix.
+private RUNTIME_SCOPE_PROBE = <<-RUBY
+  root = File.expand_path(ARGV[0].to_s).tr("\\\\", "/")
+  begin
+    require "bar"
+    bar = "present"
+  rescue LoadError
+    bar = "absent"
+  end
+  lock = []
+  File.foreach(File.expand_path("Gemfile.lock", __dir__)) do |line|
+    next unless line.start_with?("    ") && line.strip.include?("(")
+    lock << line.strip.split(" ", 2).first.to_s
+  end
+  lock.uniq!
+  lock.sort!
+  loaded = lock.select { |name| Gem.loaded_specs.key?(name) }
+  paths = $LOAD_PATH.select do |path|
+    path.tr("\\\\", "/").start_with?("\#{root}/") && path.tr("\\\\", "/").include?("/gems/")
+  end
+  puts "bar=\#{bar}"
+  puts "loaded=\#{loaded.join(",")}"
+  puts "loadpath=\#{paths.map { |path| path.tr("\\\\", "/") }.uniq.sort.join(",")}"
+  RUBY
+
 private def runtime_bin : String?
   candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
   File.file?(candidate) ? candidate : nil
@@ -83,7 +111,7 @@ private def runtime_with_environment(app : String, &) : Nil
     RUBYOPT RUBYLIB BUNDLER_SETUP BUNDLE_BIN_PATH BUNDLE_BIN
     CELERITE_BRIDGE_SERVER CELERITE_REFERENCE_BUNDLER_LIB CELERITE_REFERENCE_BUNDLER_VERSION
     CELERITE_PROFILE_BUNDLER_VERSION CELERITE_RUNTIME CELERITE_RUNTIME_ROOT
-    CELERITE_RUNTIME_MANIFEST CELERITE_RUNTIME_REQUIRE CELERITE_RUNTIME_DEBUG
+    CELERITE_RUNTIME_MANIFEST CELERITE_RUNTIME_REQUIRE CELERITE_RUNTIME_SCOPE CELERITE_RUNTIME_DEBUG
     CELERITE_RUNTIME_ADAPTER
   )
   previous = keys.to_h { |key| {key, ENV[key]?} }
@@ -135,7 +163,7 @@ end
 # Stages the fixture once per example under a repository-relative directory
 # (the sandboxed child process may not be able to write the OS temp directory),
 # substitutes the local gem-index URL, and runs `celerite install`.
-private def runtime_install_app(label : String, &) : Nil
+private def runtime_install_app(label : String, gemfile_contents : String? = nil, &) : Nil
   bin = runtime_bin
   pending!("bin/celerite.exe is not built (shards build)") unless bin
 
@@ -144,7 +172,7 @@ private def runtime_install_app(label : String, &) : Nil
   begin
     FileUtils.cp_r(File.join(RUNTIME_FIXTURE, "gem-repo"), File.join(root, "gem-repo"))
     File.write(File.join(root, "app.rb"), File.read(File.join(RUNTIME_FIXTURE, "app.rb")))
-    gemfile = File.read(File.join(RUNTIME_FIXTURE, "Gemfile"))
+    gemfile = gemfile_contents || File.read(File.join(RUNTIME_FIXTURE, "Gemfile"))
     File.write(File.join(root, "Gemfile"), gemfile.gsub("file:///__INDEX__", file_source_url(File.join(root, "gem-repo"))))
     File.write(File.join(root, "probe.rb"), RUNTIME_PROBE)
 
@@ -160,6 +188,12 @@ private def runtime_install_app(label : String, &) : Nil
   ensure
     FileUtils.rm_rf(root)
   end
+end
+
+# `full_name`s recorded by the manifest below `app`.
+private def runtime_manifest_full_names(app : String) : Array(String)
+  data = JSON.parse(File.read(runtime_manifest_path(app)))
+  data["gems"].as_a.map { |gem| gem["full_name"].as_s }
 end
 
 private def runtime_probe_lines(stdout : String) : Hash(String, String)
@@ -261,6 +295,64 @@ describe "M9 runtime adapter (task-420)" do
       manifest_evidence = "status=#{manifest_code} stdout=#{manifest_stdout.inspect} stderr=#{manifest_stderr.inspect}"
       manifest_code.should eq(reference_code), "exit code differs from bundle exec: #{manifest_evidence} vs #{reference_evidence}"
       manifest_stdout.should eq(reference_stdout), "stdout differs from bundle exec: #{manifest_evidence} vs #{reference_evidence}"
+    end
+  end
+
+  # task-432: the adapter must activate exactly the gems the *current* lock
+  # covers. Step (b) drops `bar` from the Gemfile but keeps it in the
+  # cumulative manifest, so only an implementation that honours the lock scope
+  # can keep `require "bar"` failing.
+  it "activates only the current lock's gems and ignores manifest leftovers from earlier installs" do
+    foo_and_bar = "source \"file:///__INDEX__\"\n\ngem \"foo\", \"0.1.0\"\ngem \"bar\", \"0.1.0\"\n"
+    runtime_install_app("scope", foo_and_bar) do |bin, app|
+      lock_path = File.join(app, "Gemfile.lock")
+      manifest_path = runtime_manifest_path(app)
+      install_root = File.dirname(manifest_path)
+      File.write(File.join(app, "scope_probe.rb"), RUNTIME_SCOPE_PROBE)
+
+      # (a) the first install locks and publishes both fixtures.
+      first_lock = File.read(lock_path)
+      first_lock.should contain("bar (0.1.0)"), "first install did not lock bar: #{first_lock}"
+      runtime_manifest_full_names(app).should contain("bar-0.1.0"),
+        "first install did not publish bar to the manifest"
+
+      # (b) dropping bar from the Gemfile must shrink the lock, not the manifest.
+      only_foo = "source \"#{file_source_url(File.join(app, "gem-repo"))}\"\n\ngem \"foo\", \"0.1.0\"\n"
+      File.write(File.join(app, "Gemfile"), only_foo)
+      reinstall_code, reinstall_stdout, reinstall_stderr = runtime_run(bin, ["install"], app)
+      reinstall_evidence = "status=#{reinstall_code} stdout=#{reinstall_stdout.inspect} stderr=#{reinstall_stderr.inspect}"
+      reinstall_code.should eq(0), "second install failed: #{reinstall_evidence}"
+      File.read(lock_path).should_not contain("bar"), "the lock still lists bar: #{File.read(lock_path)}"
+      runtime_manifest_full_names(app).should contain("bar-0.1.0"),
+        "the manifest lost bar, so the scope assertion below would be vacuous"
+
+      # (c) the Bundler reference cannot require the unlocked gem.
+      bundle_exe = runtime_reference_bundle
+      pending!("reference bundle 4.0.24 executable is not available") if bundle_exe.nil?
+      reference_code, reference_stdout, reference_stderr =
+        runtime_run("ruby", [bundle_exe.not_nil!, "exec", "ruby", "scope_probe.rb", install_root], app)
+      reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+      reference_code.should eq(0), "reference bundle exec failed: #{reference_evidence}"
+      reference_lines = runtime_probe_lines(reference_stdout)
+      reference_lines["bar"].should eq("absent"), "the reference activated bar: #{reference_evidence}"
+      reference_lines["loaded"].should eq("foo"), "unexpected lock gems loaded by the reference: #{reference_evidence}"
+      reference_lines["loadpath"].should contain("/gems/foo-0.1.0/lib"),
+        "the reference loaded no installed foo require path: #{reference_evidence}"
+
+      # (d) the manifest adapter must match that exactly (stdout byte for byte).
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "scope_probe.rb", install_root], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(reference_code), "exit code differs from bundle exec: #{evidence} vs #{reference_evidence}"
+      stdout.should eq(reference_stdout), "stdout differs from bundle exec: #{evidence} vs #{reference_evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["bar"].should eq("absent"), "the adapter activated a gem outside the lock: #{evidence}"
+      lines["loaded"].should eq(reference_lines["loaded"]),
+        "loaded lock-gem set differs from the reference: #{evidence} vs #{reference_evidence}"
+      lines["loadpath"].should eq(reference_lines["loadpath"]),
+        "installed $LOAD_PATH set differs from the reference: #{evidence} vs #{reference_evidence}"
+      lines["loadpath"].should contain("/gems/foo-0.1.0/lib"),
+        "the adapter loaded no installed foo require path: #{evidence}"
     end
   end
 

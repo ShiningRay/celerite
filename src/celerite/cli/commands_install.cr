@@ -2245,6 +2245,13 @@ module Celerite
             stderr.puts "celerite runtime: rejected runtime manifest #{manifest_path}: #{reason}"
             return 1
           end
+          # Always hand the adapter the lock's activation scope (task-432): an
+          # empty lock sends the empty string, which activates no gems. Only an
+          # externally invoked adapter that receives no scope keeps the old
+          # "activate every manifest entry" behaviour.
+          manifest, _scope_reason = Celerite::RuntimeManifest.load(manifest_path)
+          process_env["CELERITE_RUNTIME_SCOPE"] =
+            manifest ? runtime_scope_full_names(d, manifest).join(",") : ""
           # Same `-r` hygiene as the bundler path: drop any inherited
           # `bundler/setup` entry before prepending the adapter, so the child
           # cannot reach Bundler through RUBYOPT. The adapter is a path with

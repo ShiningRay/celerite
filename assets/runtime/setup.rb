@@ -21,6 +21,13 @@
 # - `CELERITE_RUNTIME_MANIFEST`  absolute path of the runtime manifest.
 # - `CELERITE_RUNTIME_REQUIRE`   optional comma-separated feature list, each
 #                                loaded with `Kernel.require`.
+# - `CELERITE_RUNTIME_SCOPE`     optional comma-separated `full_name` list: the
+#                                gems the current lockfile covers. When set
+#                                (even empty), only those entries are activated
+#                                and a scope name missing from the manifest is
+#                                a hard failure. Unset keeps the historical
+#                                "activate every manifest entry" behaviour for
+#                                callers outside `celerite exec`.
 # - `CELERITE_RUNTIME_DEBUG=1`   optional; prints every activated path to
 #                                stderr, silent by default.
 #
@@ -29,10 +36,12 @@
 # artifact fails the whole activation.
 
 require "json"
+require "set"
 
 module CeleriteRuntime
   FORMAT         = "celerite-runtime-manifest/1"
   SCHEMA_VERSION = 1
+  SCOPE_ENV      = "CELERITE_RUNTIME_SCOPE"
 
   module_function
 
@@ -97,10 +106,29 @@ module CeleriteRuntime
     gems
   end
 
-  def activate(root, gems)
+  # `nil` means "no scope supplied" (historical full activation); a `Set`,
+  # including the empty one, means "activate exactly these `full_name`s".
+  def activation_scope
+    value = ENV[SCOPE_ENV]
+    return nil if value.nil?
+
+    Set.new(value.split(",").reject(&:empty?))
+  end
+
+  # Fails closed when the caller's lock names a gem the manifest does not list:
+  # activating the rest would silently hide a missing install.
+  def check_scope!(scope, gems)
+    installed = gems.filter_map { |gem| gem["full_name"] if gem.is_a?(Hash) }
+    missing = (scope - installed).to_a.sort
+    fail!("lock gem not installed: #{missing.first}") unless missing.empty?
+  end
+
+  def activate(root, gems, scope)
     gems.each_with_index do |gem, index|
       context = "gems[#{index}]"
       fail!("#{context} must be an object") unless gem.is_a?(Hash)
+      next if scope && !scope.include?(gem["full_name"])
+
       name = gem["name"]
       fail!("#{context}.name must be a string") unless name.is_a?(String)
 
@@ -156,5 +184,7 @@ manifest = CeleriteRuntime.env_value("CELERITE_RUNTIME_MANIFEST")
 CeleriteRuntime.fail!("rubygems is not available") unless defined?(Gem::Specification)
 
 gems = CeleriteRuntime.load_manifest(manifest, root)
-CeleriteRuntime.activate(root, gems)
+scope = CeleriteRuntime.activation_scope
+CeleriteRuntime.check_scope!(scope, gems) if scope
+CeleriteRuntime.activate(root, gems, scope)
 CeleriteRuntime.require_features
