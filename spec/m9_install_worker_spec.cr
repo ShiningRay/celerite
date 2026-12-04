@@ -127,15 +127,32 @@ private def m9w_write_gem(path : String, name : String, version : String = "1.0.
 end
 
 # Relative path -> SHA-256 of the bytes, for a byte-for-byte tree comparison.
-# The glob pattern uses forward slashes: `Dir.glob` treats a backslash as an
-# escape on Windows and silently matches nothing.
+# Two details matter for the parity assertions:
+# - the glob pattern uses forward slashes: `Dir.glob` treats a backslash as an
+#   escape on Windows and silently matches nothing;
+# - it passes `File::MatchOptions::All`: the default globbing skips dot-named
+#   entries, so the digest could not see a leftover `.celerite-install-*`
+#   staging directory or a hidden file inside the installed tree (task-413).
 private def m9w_tree_digest(root : String) : Hash(String, String)
+  m9w_tree_digest(root, File::MatchOptions::All)
+end
+
+# Pre-task-413 form of `m9w_tree_digest`: same traversal, but with the default
+# glob options. Kept only as the negative control for the hidden-entry example
+# below — it is not a production comparison.
+private def m9w_tree_digest_legacy(root : String) : Hash(String, String)
+  m9w_tree_digest(root, nil)
+end
+
+private def m9w_tree_digest(root : String, options : File::MatchOptions?) : Hash(String, String)
   digest = {} of String => String
   return digest unless Dir.exists?(root)
   normalized = root.gsub('\\', "/")
   # Crystal's `Dir.glob` on Windows only expands `**` when the pattern uses
   # forward slashes, so the pattern is interpolated rather than `File.join`ed.
-  Dir.glob("#{normalized}/**/*").sort.each do |path|
+  pattern = "#{normalized}/**/*"
+  paths = options ? Dir.glob(pattern, match: options) : Dir.glob(pattern)
+  paths.sort.each do |path|
     next unless File.file?(path)
     relative = path[(normalized.size + 1)..].gsub('\\', "/")
     digest[relative] = Digest::SHA256.hexdigest(File.read(path))
@@ -336,6 +353,46 @@ describe "task-409 bounded install worker" do
     end
   end
 
+  describe "staging work dir" do
+    it "leaves no .celerite-install-* when the work-dir mkdir fails part-way" do
+      # Windows-only: ':' is invalid in a file name, so the last `mkdir_p`
+      # component fails *after* `work/` and `work/gems/` were created. That is
+      # the residual window task-413 closed: the three mkdir calls used to sit
+      # before the `begin`, so the exception skipped the rescue and left the
+      # dot-named staging directory behind.
+      pending! "invalid Windows file name is not portable" unless {{ flag?(:windows) }}
+      pending! "ruby not available" unless ruby_available?
+      dir = File.tempname("m9w-mkdir", "spec")
+      Dir.mkdir_p(dir)
+      install_root = File.join(dir, "install")
+      gem_file = File.join(dir, "alpha-1.0.0.gem")
+      m9w_write_gem(gem_file, "alpha")
+      begin
+        error = nil
+        client = Celerite::Bridge::Client.new(
+          server_path: File.expand_path("../assets/bridge/server.rb", __DIR__))
+        begin
+          installer = Celerite::Installer.new(install_root, "4.0.0", client,
+            Celerite::Downloader.new("https://example.test", File.join(dir, "downloads")), IO::Memory.new)
+          begin
+            installer.stage_install(gem_file, "alpha", "1.0.0", "ruby", "alpha:1.0.0")
+          rescue ex
+            error = ex
+          end
+        ensure
+          client.close
+        end
+        error.should_not be_nil
+        # The guard removed the whole tree, including `gems/` created before
+        # the invalid component failed.
+        pattern = "#{install_root.gsub('\\', "/")}/**/.celerite-install-*"
+        Dir.glob(pattern, match: File::MatchOptions::All).should be_empty
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
   describe "CLI parity" do
     it "installs the same tree, stdout and exit code with jobs 1 and jobs 4" do
       pending! "ruby not available" unless ruby_available?
@@ -388,7 +445,7 @@ describe "task-409 bounded install worker" do
         residue_glob = "#{dir.gsub('\\', "/")}/**/.celerite-install-*"
         # `Dir.glob` skips dot directories by default (Crystal 1.22.1), which
         # made this assertion vacuous: the staging directories are dot-named.
-        # `match_hidden: true` actually sees them.
+        # `match: File::MatchOptions::All` actually sees them.
         Dir.glob(residue_glob, match: File::MatchOptions::All).should be_empty
       ensure
         previous_limit ? (ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = previous_limit) : ENV.delete("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
@@ -410,6 +467,37 @@ describe "task-409 bounded install worker" do
         found = Dir.glob(pattern, match: File::MatchOptions::All)
         found.size.should eq(1)
         File.basename(found.first).should eq(".celerite-install-123-456")
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  describe "tree digest" do
+    it "sees dotfiles and dot directories, so parity digests are not blind" do
+      dir = File.tempname("m9w-digest", "spec")
+      gem_dir = File.join(dir, "gems", "alpha-1.0.0")
+      FileUtils.mkdir_p(File.join(gem_dir, "lib"))
+      FileUtils.mkdir_p(File.join(gem_dir, ".celerite-install-123-456"))
+      begin
+        File.write(File.join(gem_dir, "lib", "alpha.rb"), "module Alpha\nend\n")
+        File.write(File.join(gem_dir, ".hidden"), "hidden\n")
+        File.write(File.join(gem_dir, ".celerite-install-123-456", "residue.rb"), "residue\n")
+
+        # task-409's digest used the default glob options, so a parity run that
+        # left the dot-named staging tree (or any hidden payload file) behind
+        # still compared equal. The legacy helper pins that blind spot down.
+        m9w_tree_digest_legacy(dir).keys.sort.should eq([
+          "gems/alpha-1.0.0/lib/alpha.rb",
+        ])
+
+        # task-413: `m9w_tree_digest` reports the hidden entries too, so
+        # "trees equal" and "tree empty" claims cover them.
+        m9w_tree_digest(dir).keys.sort.should eq([
+          "gems/alpha-1.0.0/.celerite-install-123-456/residue.rb",
+          "gems/alpha-1.0.0/.hidden",
+          "gems/alpha-1.0.0/lib/alpha.rb",
+        ])
       ensure
         FileUtils.rm_rf(dir)
       end

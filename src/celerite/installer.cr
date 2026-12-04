@@ -379,13 +379,21 @@ module Celerite
       cache_dir = File.join(work, "cache")
       spec_dir = File.join(work, "specifications")
       bin_dir = File.join(work, "bin")
-      Dir.mkdir_p(gem_dir)
-      Dir.mkdir_p(cache_dir)
-      Dir.mkdir_p(spec_dir)
 
       executable_names = [] of String
 
       begin
+        # Create the staging tree inside the failure guard. `work` is a
+        # dot-named directory directly under `@install_root`, so a failure
+        # between the three `mkdir_p` calls (disk full/quota, EIO, an ACL that
+        # lets `work/` exist but rejects a sibling) used to escape the rescue
+        # below and leave `.celerite-install-*` behind — e.g. `cache/` created
+        # and then `specifications/` failing. Every exception path from here on
+        # reaches `FileUtils.rm_rf(work)`.
+        Dir.mkdir_p(gem_dir)
+        Dir.mkdir_p(cache_dir)
+        Dir.mkdir_p(spec_dir)
+
         final_gem_dir = File.join(@install_root, "gems", full_name)
 
         # cache copy + payload extraction
