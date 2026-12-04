@@ -30,7 +30,7 @@
 
 - `gems[]` 字段：`name`、`version`、`platform`、`full_name`、`checksum`（String?）、`original_platform`（String?）、`metadata_source`（String?，task-417 新增，见下）、`require_paths`、`extensions`、`executables`、`bindir`、`gem_dir`、`spec_path`、`extension_dir`（String?）、`build_complete`（Bool）、`dependencies`（`[{name, type, requirements}]`）。
 - `metadata_source`：`"plan"` 表示条目来自完整 `InstallPlan`；`"fallback"` 表示 `StaticGemspec` 回退、字段不完整（见 §4.7）；旧文件无该键时解析为 `null`。task-417 之前的读者按严格未知键拒绝新文件（fail-closed，符合仓库策略），task-417 读者接受旧文件——迁移是单向的。
-- 路径字段一律相对 `install_root`、分隔符统一 `/`；`validate`/`resolve_inside` 展开后必须仍在根内，绝对路径、空路径、`..` 越界、已存在路径的 symlink/junction realpath 逃逸均返回 `{false, "path escape: <field>"}`（`:660-682`）。
+- 路径字段一律相对 `install_root`、分隔符统一 `/`；`validate`/`resolve_inside` 展开后必须仍在根内，绝对路径、空路径、`..` 越界、已存在路径的 symlink/junction realpath 逃逸均返回 `{false, "path escape: <field>"}`（`:660-678`）。
 - `from_json` 严格：未知顶层键、未知 gem 键、未知 dependency 键、缺字段或类型不符均抛 `RuntimeManifest::ParseError`，不静默忽略（`:428`）。`load`/`validate_file` 把解析失败与 IO 失败转成 `{nil, reason}` / `{false, reason}`，调用方不接异常（`:517`/`:527`）。
 
 ## 3. 样例（单条 entry，真实安装产出）
@@ -81,7 +81,7 @@
 7. **重建/裁剪信号**：`publish` 返回 `PublishResult`；`Installer#write_runtime_manifest`（`src/celerite/installer.cr:618`）对 `pruned` 每条写一行 `manifest_pruned: <full_name>: <reason>`（`:642`），仅 `rebuilt_reason` 非 nil 时写一行 `manifest_rebuilt: <reason>`（`:645`），两者互斥。均写 `@manifest_log`（默认 `STDERR`；构造器第 6 个参数，`:67`，供测试注入 `IO::Memory`）。stdout 协议不变；仓库无 logger，故用 CLI 既有的 `stderr.puts` 风格。
 8. **失败语义**：manifest 写入失败仍在 `publish_install` 的 rescue 内，按既有规则 `clean_partial` + `restore_published_artifacts` 回滚，安装报错；`write_atomic` 自身失败只留 `<path>.tmp.<pid>` 并在 rescue 删除。
 9. **parity 时钟抖动（task-417，首辅要求）**：`spec/m9_install_worker_spec.cr` 的 N=1/N=4 整树摘要**排除** `.celerite-runtime-manifest.json`（`m9w_tree_digest`，`:161`），另用 `m9w_manifest` 单独取文件，比较时删掉 `generated_at` 后逐字节相等，并断言 `generated_at` 可解析为 UTC、`gems[].full_name` 为 `["alpha-1.0.0","beta-1.0.0","gamma-1.0.0"]`。选择「测试侧排除 + 单独比较」而非生产端时间戳覆盖开关，避免为测试引入生产语义。
-10. **回退条目（task-417）**：`staged.plan == nil` 时不再跳过写入。`fallback_runtime_gem`（`src/celerite/installer.cr:676`）写 `name`/`version`/`platform`/`full_name`/`gem_dir`/`spec_path`/`checksum`/`metadata_source: "fallback"`，并从已安装 spec 经 `Bridge::Client#load_installed_spec` 尽力取 `require_paths`/`bindir`/`executables`；bridge 调用失败或字段缺失时 `require_paths = []`、`bindir = "bin"`、`executables = staged.executables`。回退路径没有 `extensions` 信息，条目 `extensions` 为 `[]`、`extension_dir` 为 `null`。
+10. **回退条目（task-417）**：`staged.plan == nil` 时不再跳过写入。`fallback_runtime_gem`（`src/celerite/installer.cr:690`）写 `name`/`version`/`platform`/`full_name`/`gem_dir`/`spec_path`/`checksum`/`metadata_source: "fallback"`，并从已安装 spec 经 `Bridge::Client#load_installed_spec` 尽力取 `require_paths`/`bindir`/`executables`；bridge 调用失败或字段缺失时 `require_paths = []`、`bindir = "bin"`、`executables = staged.executables`。回退路径没有 `extensions` 信息，条目 `extensions` 为 `[]`、`extension_dir` 为 `null`。
 11. **读/校验**：S1 只提供 API，无运行时消费者。`RuntimeManifest.load(path)`（`:517`）/ `validate_file(...)`（`:527`）供 S2 适配层或测试调用；`validate(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil)` 返回 `{Bool, String}`（`:547`），保持「全有或全无」的严格门：结构失败或任一旧条目被裁即 `{false, reason}`。发布路径不用 `validate`，而用 `validate_entries`（`:577`），后者把下列规则分两层：规则 1–6（及 JSON 解析失败）触发整档重建，规则 7–11 只裁剪该条。
 12. **失效规则**（`validate`/`validate_file` 中任一不满足即 `{false, reason}`，不抛；`publish` 的条目层见 §4.6）：
     1. `format` 不等于 `celerite-runtime-manifest/1`；
@@ -128,7 +128,7 @@
 6. **锁未做跨进程压测**：单测用两个 Fiber + `Channel` 验证「第二个写者在第一个释放前已尝试、释放后获得锁」，真实多进程竞争未压测；无 flock 平台的 `.d` 退化分支未在 WASI 实跑，且崩溃会留下不可自动回收的锁目录（§4.5）。
 7. **重装覆盖旧条目**：同 `full_name` 只保留最新一次发布的信息，不保留历史快照；与 spec/cache 的 restore 语义不同。
 8. **安装根移动即失效**：`install_root` 与相对路径均按原根校验；移动后需重写 manifest。
-9. **symlink/junction 逃逸只在实现层校验**：`realpath` 逻辑已写（`:660-682`），但本机创建符号链接需管理员权限，spec 未实跑该分支（见 §7）。
+9. **symlink/junction 逃逸只在实现层校验**：`realpath` 逻辑已写（`:660-678`），但本机创建符号链接需管理员权限，spec 未实跑该分支（见 §7）。
 10. **`metadata_source` 是向后不兼容的新键**：task-416 二进制按严格未知键拒绝 task-417 写出的文件；这是有意的 fail-closed，不提供双写/降级。
 11. **整档重建会丢历史**：既有文件**结构性**损坏/环境不符时整份丢弃，只保留本次发布条目（条目级裁剪只丢坏条，不影响其余条目）；这是任务要求的语义，但意味着结构性损坏场景下多 gem 清单需靠后续发布逐条恢复。
 
@@ -326,7 +326,7 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 
 - 执行人：工部尚书 gongbu-t421（首辅分派 task-421）。基线 `HEAD == origin/main == bb93b38815e102cef3add1448b01606973b0324c`（`git rev-parse HEAD` 与 `git rev-parse origin/main` 实测一致）。只改文档：本文件与 `docs/compat-evidence/2026-12-03.md`；未改 `docs/roadmap.md`（L179/L180/L181 仍 `- [ ]`）、`src/**`、`spec/**`、`assets/**`、`.github/**`、`docs/compat-claims/*`。未声称 L179 闭合或 M9 完成。
 - 触发：task-419（`ef00d60`）只追加 `## task-419`（+44/−0），正文仍写 task-419 之前的「整档重建」语义；大理寺卿核验 task-419 时发现 §4.6/§6.1 与实测矛盾。本次按 HEAD `src/celerite/runtime_manifest.cr` 订正正文。
-- 当前行为（HEAD 依据）：结构层（JSON 解析失败、顶层非对象、顶层/条目未知键或类型错、条目缺键或非对象、`format`/`schema_version`/`install_root`/`ruby_abi`/`platform`/`lockfile_digest` 不匹配）整档丢弃重建并打 `manifest_rebuilt: <reason>`（`runtime_manifest.cr:609-632`，解析失败见 `from_json`/`reject_unknown_keys`/`parse_gem` `:480-513`、`:704-756`）；条目层（**已解析条目**的 `gem_dir`/`spec_path` 缺失、路径逃逸、`extension_dir`/`build_complete` 不一致、校验和不符）只丢该条并打 `manifest_pruned: <full_name>: <reason>`（`runtime_manifest.cr:577-605`、`:634-655`；`installer.cr:642`）；两者互斥（`installer.cr:645` 仅在 rebuilt 非 nil 时输出）。
+- 当前行为（HEAD 依据）：结构层（JSON 解析失败、顶层非对象、顶层/条目未知键或类型错、条目缺键或非对象、`format`/`schema_version`/`install_root`/`ruby_abi`/`platform`/`lockfile_digest` 不匹配）整档丢弃重建并打 `manifest_rebuilt: <reason>`（`runtime_manifest.cr:609-632`，解析失败见 `from_json`/`reject_unknown_keys`/`parse_gem` `:487-513`、`:704-756`）；条目层（**已解析条目**的 `gem_dir`/`spec_path` 缺失、路径逃逸、`extension_dir`/`build_complete` 不一致、校验和不符）只丢该条并打 `manifest_pruned: <full_name>: <reason>`（`runtime_manifest.cr:577-605`、`:634-655`；`installer.cr:642`）；两者互斥（`installer.cr:645` 仅在 rebuilt 非 nil 时输出）。
 
 ### 逐处订正（原句 → 新句 → 依据）
 
@@ -369,7 +369,7 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 1. **结论段（`:3`）**
    - 原句：「单条 gem 产物缺失、字段级解析失败或校验和不符只裁剪该条」
    - 新句：「单条**已解析成功**的 gem 条目其产物或产物元数据缺失/不符（`gem_dir`/`spec_path` 缺失、`extension_dir`/`build_complete` 不一致、校验和不符）只裁剪该条；单条 `gems[]` 缺键、类型错、未知键或非对象在严格 `from_json` 阶段即失败，归整档重建」
-   - 依据：`runtime_manifest.cr:480-513`（`from_json`）、`:704-756`（`parse_gem`/`fetch_key`/`reject_unknown_keys` 抛 `ParseError`）、`:577-605`（`validate_entries` 只遍历已解析条目）、`:634-655`（`validate_gem`）。
+   - 依据：`runtime_manifest.cr:487-513`（`from_json`）、`:704-756`（`parse_gem`/`fetch_key`/`reject_unknown_keys` 抛 `ParseError`）、`:577-605`（`validate_entries` 只遍历已解析条目）、`:634-655`（`validate_gem`）。
 
 2. **§4.6（`:80`）**
    - 原句：「调用方给出非 nil `lockfile_digest` 时还要求 digest 相等」；条目层含「字段级解析失败」。
@@ -395,7 +395,7 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 
 - §2 `path_for`：`:191` → `:273`（`def self.path_for` 在 `:273`）。
 - §2 `FORMAT`/`SCHEMA_VERSION`：`:38-39` → `:39-40`（`:39`/`:40`）。
-- §2 `resolve_inside` 区间：`:437-455` → `:660-682`（`resolve_inside` `:660`，`within?` `:684`）。
+- §2 `resolve_inside` 区间：`:437-455` → `:660-682`（`resolve_inside` `:660`，`within?` `:684`；task-426 再收窄为 `:660-678`，`:682` 为 `within?` 的注释行）。
 - §2 `load`/`validate_file`：`:461`/`:471` → `:517`/`:527`。
 - §4.3 `write_atomic`：`:396` → `:455`。
 - §4.4 `with_file_lock`：`:320` → `:376`；`LockTimeout` 构造：`:344` → `:400`。
@@ -404,8 +404,8 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 
 ### 已知未修
 
-- §2「`from_json` 严格……（`:428`）」：未定位 `def self.from_json` 起始行（只确认主体在 `:480-513`），保留旧值，避免替换为未验证行号。
-- §4.10 `fallback_runtime_gem` 的 `installer.cr:676`：本轮未复核。
+- §2「`from_json` 严格……（`:428`）」：`:428` 本轮仍未复核，保留旧值；task-426 已定位 `def self.from_json` 在 `:487`、`end` 在 `:513`（原记主体 `:480-513` 的 `:480` 是 `to_json` 内 `gems` 字段块的 `end`）。
+- §4.10 `fallback_runtime_gem` 原记 `installer.cr:676`：task-423 时未复核；task-426 在 HEAD `3d264d9` 复核为 `:690`（`ab705de` 时为 `:686`，task-425 使 `installer.cr` 行号 +4）。
 - 未重跑 spec/build：纯文档改动；门禁仅 `git diff --check`、`git diff --cached --check`、`crystal tool format --check src spec`。
 - 未勾 `docs/roadmap.md:179/180/181`，未声称 L179 闭合或 M9 完成。
 
@@ -424,4 +424,16 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 2. **`## task-423`「行号订正」的依据区间**
    - 原句（历史）：「依据区间收窄：`validate_entries` `:577-607` → `:577-605`；`validate_gem` `:634-658` → `:634-655`；§6.1 依据 `:634-641` → `:634-655`。」
    - 新句：「依据区间：`validate_entries` `:577-605`；`validate_gem` `:634-655`；§6.1 依据 `:634-655`。收窄前的原区间（历史）见 `## task-424`。」
-   - 记录：`validate_entries` 原记 `:577-607`、实际止 `:605`，现为 `:577-605`；`validate_gem` 原记 `:634-658`、实际止 `:655`，现为 `:634-655`。偏松原值仅作历史引述，本文件其余正文引用均为实际区间。
+   - 记录：`validate_entries` 原记 `:577-607`、实际止 `:605`，现为 `:577-605`；`validate_gem` 原记 `:634-658`、实际止 `:655`，现为 `:634-655`。偏松原值仅作历史引述。本轮抽查 12 处已核对（逐处见 `## task-426`）；其余未逐一复核。
+
+## task-426 订正：三处旧行号与本轮核对计数（基线 3d264d9）
+
+- 执行人：工部尚书 gongbu-t426（首辅分派 task-426）。基线 `HEAD == origin/main == 3d264d9bcfcbd64bea0b145f84eaaae1e87dafe5`（`git rev-parse HEAD` 实测一致）。只改文档与 spec；未改 `src/**`、`assets/**`、`docs/roadmap.md`（L177/179/180/181 仍 `- [ ]`）、`docs/compat-claims/**`、`.github/**`。
+- 触发：大理寺卿核验 task-425 指出本文件三处行号仍是 task-424 之前的值，且 `## task-424` 的「其余正文引用均为实际区间」过宽。
+- 逐处订正（原 → 新 → 依据，HEAD `3d264d9` 实测）：
+  1. `from_json`：`:480-513` → `:487-513`。`def self.from_json` 在 `:487`、`end` 在 `:513`；`:480` 是 `to_json` 内 `gems` 字段块的 `end`（`def to_json` `:466-482`）。改 §6.1（`:329`）与 `## task-423` 依据（`:372`）。
+  2. `resolve_inside`：`:660-682` → `:660-678`。`def self.resolve_inside` 在 `:660`、`end` 在 `:678`；`:682` 是 `within?` 的注释行（`def self.within?` `:684`，注释 `:680-683`）。改 §2（`:33`）与 §6.9（`:131`）；`## task-423` 行号订正（`:398`）保留原值并注明再收窄。
+  3. `installer.cr` `fallback_runtime_gem`：`676` → `690`。HEAD 的 `def` 在 `:690`，`:680` 是上一处调用 `write_runtime_gem(...)` 的 `)`；`ab705de` 时为 `:686`/`:676`，task-425 在 `installer.cr` 增加 `metadata_yaml:` 实参后 +4。改 §4.10（`:84`）；`## task-423` 已知未修（`:408`）改为记录复核结果。
+- 核对计数：本轮实际核对 12 处引用——`to_json` `:466-482`、`from_json` `:487`/`:513`、`resolve_inside` `:660`/`:678`、`within?` `:684`（注释 `:680-683`）、`fallback_runtime_gem` `:690`（`ab705de` `:686`）、`validate_entries` 止 `:605`、`validate_gem` 止 `:655`、`structural_reason` 止 `:632`、`load` `:517`、`validate_file` `:527`、`write_atomic` `:455`。其余正文引用（`path_for`、`with_file_lock`、`LockTimeout`、`acquire_directory_lock`、`installer.cr:642`/`:645`、`parse_gem` `:704-756`、`:428` 等）未逐一复核。
+- 依据（实跑）：`Select-String -Path src/celerite/runtime_manifest.cr -Pattern "def self\.from_json|def self\.resolve_inside|def self\.within\?"` → `:487`/`:660`/`:684`；`Get-Content src/celerite/installer.cr` 取 `:690` `private def fallback_runtime_gem`；`git show ab705de:src/celerite/installer.cr` 逐行取 `:686`。
+- 未验证：Linux/CI 未复跑；`:428` 引用仍未定位。

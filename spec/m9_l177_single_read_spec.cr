@@ -263,7 +263,8 @@ end
 
 # Same anti-false-green trick as `t422_generate`: the parent commit's Client has
 # no `metadata_yaml` argument, so pick the call shape that compiles there and
-# let the yaml case fail on its assertion (verify == 0), not on compilation.
+# let the yaml case fail on its assertion (verify == 0 && open == 0), not on
+# compilation.
 private def t425_generate_plugins(client : Celerite::Bridge::Client, gem_file : String,
                                   install_root : String, gem_dir : String,
                                   metadata_yaml : String?) : JSON::Any
@@ -272,6 +273,41 @@ private def t425_generate_plugins(client : Celerite::Bridge::Client, gem_file : 
   {% else %}
     client.generate_plugins(gem_file, install_root, gem_dir)
   {% end %}
+end
+
+# Second plugin fixture (task-426). The checked-in `plugin-gem-1.0.0.gem` has a
+# plugin payload but no executable, so this one is built at run time with
+# `Gem::Package.build` -- the same way `t422_build_multi_exec_gem` builds the
+# multi-executable fixture -- to cover a different package shape:
+#   * name `plugin-exec-gem`, version `2.0.0` -> `gems/plugin-exec-gem-2.0.0`
+#   * payload `lib/rubygems_plugin.rb` (what `BasicSpecification#plugins` globs)
+#   * one executable `bin/plugin-exec` declared through `s.executables`
+private T425_SECOND_FULL_NAME = "plugin-exec-gem-2.0.0"
+
+private def t425_build_second_plugin_gem(dir : String) : String
+  script = <<-RUBY
+    require "rubygems/package"
+    require "fileutils"
+    dir = ARGV[0]
+    FileUtils.mkdir_p(File.join(dir, "bin"))
+    FileUtils.mkdir_p(File.join(dir, "lib"))
+    File.write(File.join(dir, "bin", "plugin-exec"), "#!/usr/bin/env ruby\\nputs 'plugin-exec'\\n")
+    File.write(File.join(dir, "lib", "rubygems_plugin.rb"), "Gem::Specification.new\\n")
+    spec = Gem::Specification.new do |s|
+      s.name = "plugin-exec-gem"
+      s.version = "2.0.0"
+      s.summary = "plugin payload with one executable"
+      s.authors = ["celerite"]
+      s.files = ["bin/plugin-exec", "lib/rubygems_plugin.rb"]
+      s.executables = ["plugin-exec"]
+      s.bindir = "bin"
+      s.require_paths = ["lib"]
+    end
+    Dir.chdir(dir) { Gem::Package.build(spec) }
+  RUBY
+  status = Process.run("ruby", ["-e", script, dir], output: Process::Redirect::Inherit, error: Process::Redirect::Inherit)
+  status.success?.should be_true, "could not build the executable plugin fixture gem"
+  File.join(dir, "plugin-exec-gem-2.0.0.gem")
 end
 
 describe "task-425 generate_plugins single read (M9 L177 S2)" do
@@ -301,6 +337,9 @@ describe "task-425 generate_plugins single read (M9 L177 S2)" do
 
       reads = t422_reads(log, gem_file)
       reads["verify"].should eq(0), "metadata_yaml path verified the package: #{reads.inspect}"
+      # task-426: the verifier's real e2e measured `open` as 0 at this op site
+      # as well, so lock both counters instead of only `verify`.
+      reads["open"].should eq(0), "metadata_yaml path opened the package: #{reads.inspect}"
     ensure
       FileUtils.rm_rf(dir)
     end
@@ -359,6 +398,53 @@ describe "task-425 generate_plugins single read (M9 L177 S2)" do
       from_yaml["plugin-gem_plugin.rb"].tr("\r\n", "\n").should eq(
         "require_relative '../gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb'\n"
       )
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  # task-426: second fixture, different package shape (one executable plus the
+  # plugin payload). Snapshot both artifact sites the e2e run observes:
+  # `plugins/<name>_plugin.rb` (written by `Gem::Installer#generate_plugins`)
+  # and `gems/<full_name>/lib/rubygems_plugin.rb` (the payload it points at).
+  it "keeps the executable plugin artifact byte-identical on both paths" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s2-exec", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = t425_build_second_plugin_gem(dir)
+      yaml = Celerite::GemPackage.read_metadata(gem_file).metadata_yaml
+      yaml.should_not be_nil
+
+      root_yaml = File.join(dir, "from_yaml")
+      gem_dir_yaml = t425_prepare_plugin_gem_dir(root_yaml, T425_SECOND_FULL_NAME)
+      yaml_log = File.join(dir, "exec-yaml.log")
+      t422_with_probe(yaml_log) do |client|
+        result = t425_generate_plugins(client, gem_file, root_yaml, gem_dir_yaml, yaml)
+        result["error"]?.should be_nil
+        result["plugins"].as_a.map(&.as_s).size.should eq(1)
+      end
+      reads = t422_reads(yaml_log, gem_file)
+      reads["verify"].should eq(0), "executable plugin gem verified the package: #{reads.inspect}"
+      reads["open"].should eq(0), "executable plugin gem opened the package: #{reads.inspect}"
+
+      root_pkg = File.join(dir, "from_package")
+      gem_dir_pkg = t425_prepare_plugin_gem_dir(root_pkg, T425_SECOND_FULL_NAME)
+      t422_with_probe(File.join(dir, "exec-package.log")) do |client|
+        client.generate_plugins(gem_file, root_pkg, gem_dir_pkg)["error"]?.should be_nil
+      end
+
+      from_yaml = t422_snapshot(File.join(root_yaml, "plugins"))
+      from_package = t422_snapshot(File.join(root_pkg, "plugins"))
+      from_yaml.should eq(from_package)
+      from_yaml.keys.should eq(["plugin-exec-gem_plugin.rb"])
+      from_yaml["plugin-exec-gem_plugin.rb"].tr("\r\n", "\n").should eq(
+        "require_relative '../gems/#{T425_SECOND_FULL_NAME}/lib/rubygems_plugin.rb'\n"
+      )
+
+      payload = File.join("gems", T425_SECOND_FULL_NAME, "lib", "rubygems_plugin.rb")
+      File.read(File.join(root_yaml, payload)).should eq(File.read(File.join(root_pkg, payload)))
+      File.read(File.join(root_yaml, payload)).should eq("Gem::Specification.new\n")
     ensure
       FileUtils.rm_rf(dir)
     end
