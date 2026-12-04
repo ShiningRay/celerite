@@ -1396,8 +1396,21 @@ def op_build_extension(payload)
   end
   gem_dir = payload["gem_dir"]
   destination = payload["destination"] # extensions/<platform>/<abi>/<full_name>
+  # The install plan already parsed this metadata (task-398 hands it over), so
+  # reuse it instead of verifying the whole package again — same contract as
+  # `op_generate_bin_stubs` / `op_generate_plugins`. A hostile or absent YAML
+  # falls back to the package / gemspec read.
+  spec = nil
+  if (metadata_yaml = payload["metadata_yaml"])
+    begin
+      loaded = Gem::Specification.from_yaml(metadata_yaml)
+      spec = loaded if loaded.is_a?(Gem::Specification)
+    rescue Exception # rubocop:disable Lint/RescueException — metadata may be hostile/invalid; fall back to package read
+      spec = nil
+    end
+  end
   # The payload may not contain a .gemspec; load the spec from the cached .gem
-  spec = if payload["gem_path"] && File.exist?(payload["gem_path"])
+  spec ||= if payload["gem_path"] && File.exist?(payload["gem_path"])
     Gem::Package.new(payload["gem_path"]).spec
   else
     Gem::Specification.load(File.join(gem_dir, "#{payload["name"]}.gemspec"))

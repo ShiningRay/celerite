@@ -1,5 +1,6 @@
 require "./spec_helper"
 require "../src/celerite/bridge/client"
+require "digest/sha256"
 require "file_utils"
 require "json"
 
@@ -445,6 +446,169 @@ describe "task-425 generate_plugins single read (M9 L177 S2)" do
       payload = File.join("gems", T425_SECOND_FULL_NAME, "lib", "rubygems_plugin.rb")
       File.read(File.join(root_yaml, payload)).should eq(File.read(File.join(root_pkg, payload)))
       File.read(File.join(root_yaml, payload)).should eq("Gem::Specification.new\n")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end
+
+# task-427 (`M9 L177` slice S3): `build_extension` was the last install-side op
+# that still opened the `.gem` (`server.rb` `Gem::Package.new(...).spec`). Seed
+# it from the same install-plan metadata `generate_bin_stubs` (task-422) and
+# `generate_plugins` (task-425) already reuse. The fixture is the checked-in
+# `ext-jobs-demo-1.0.0.gem` from `fixtures/differential/install-ext-jobs`: its
+# payload (`ext/ext_jobs_demo/extconf.rb` plus the C source) really compiles, so
+# the two seed paths can be compared on the produced artifact, not only on the
+# read counters.
+private T427_EXT_GEM = File.expand_path(
+  "../fixtures/differential/install-ext-jobs/extra/vendor/cache/ext-jobs-demo-1.0.0.gem",
+  __DIR__
+)
+private T427_EXT_FULL_NAME = "ext-jobs-demo-1.0.0"
+
+# The install pipeline publishes the extracted payload before it calls the
+# bridge (`installer.cr` renames the staged gem dir into `gems/<full_name>`), so
+# the op only needs the tree on disk. Staging happens outside `t422_with_probe`
+# on purpose: the probe injects into the bridge process, not this one.
+private def t427_stage_gem(gem_file : String, install_root : String, full_name : String) : String
+  gem_dir = File.join(install_root, "gems", full_name)
+  FileUtils.mkdir_p(gem_dir)
+  script = "require 'rubygems/package'; require 'fileutils'; Gem::Package.new(ARGV[0]).extract_files(ARGV[1])"
+  status = Process.run("ruby", ["-e", script, gem_file, gem_dir],
+    output: Process::Redirect::Inherit, error: Process::Redirect::Inherit)
+  status.success?.should be_true, "could not stage #{gem_file}"
+  gem_dir
+end
+
+# Same anti-false-green trick as `t422_generate`/`t425_generate_plugins`: the
+# parent commit's `Client#build_extension` has 8 parameters, this slice adds the
+# optional ninth. Pick the call shape that compiles on the client actually
+# present so the yaml case reds on its assertion, not on compilation.
+private def t427_build_extension(client : Celerite::Bridge::Client, gem_dir : String,
+                                 destination : String, name : String, gem_file : String,
+                                 metadata_yaml : String?) : JSON::Any
+  {% if Celerite::Bridge::Client.methods.any? { |m| m.name == "build_extension" && m.args.size >= 9 } %}
+    client.build_extension(gem_dir, destination, name, gem_file, metadata_yaml: metadata_yaml)
+  {% else %}
+    client.build_extension(gem_dir, destination, name, gem_file)
+  {% end %}
+end
+
+# Relative path -> SHA-256 of every shared object under `destination`. The
+# caller-provided destination mirrors `extensions/<platform>/<abi>/<full_name>`
+# without pinning this host's platform string.
+private def t427_shared_object_digests(destination : String) : Hash(String, String)
+  digests = {} of String => String
+  # Crystal's `Dir.glob` does not recurse across the backslash separators that
+  # `File.join` produces on Windows, so normalize to "/" before globbing.
+  base = destination.tr("\\", "/").rstrip("/")
+  # `File.join` re-introduces "\" on Windows (and does not rewrite existing "/"
+  # segments), so concatenate the pattern explicitly: a mixed pattern matches
+  # nothing.
+  Dir.glob("#{base}/**/*.so").each do |path|
+    digests[path.tr("\\", "/").sub(base, "")] = Digest::SHA256.hexdigest(File.read(path))
+  end
+  digests
+end
+
+describe "task-427 build_extension single read (M9 L177 S3)" do
+  it "reuses metadata_yaml and performs zero package reads" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s3", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      log = File.join(dir, "reads.log")
+      gem_file = T427_EXT_GEM
+      File.exists?(gem_file).should be_true
+      yaml = Celerite::GemPackage.read_metadata(gem_file).metadata_yaml
+      yaml.should_not be_nil
+
+      install_root = File.join(dir, "install")
+      gem_dir = t427_stage_gem(gem_file, install_root, T427_EXT_FULL_NAME)
+      destination = File.join(install_root, "extensions", "probe-platform", "probe-abi", T427_EXT_FULL_NAME)
+
+      result = nil
+      t422_with_probe(log) do |client|
+        result = t427_build_extension(client, gem_dir, destination, "ext-jobs-demo", gem_file, yaml)
+      end
+      result.not_nil!["error"]?.should be_nil
+      result.not_nil!["built"].as_a.map(&.as_s).should eq(["ext/ext_jobs_demo/extconf.rb"])
+      File.exists?(File.join(destination, "gem.build_complete")).should be_true
+      File.exists?(File.join(destination, "gem_make.out")).should be_true
+      t427_shared_object_digests(destination).keys.size.should eq(1)
+
+      # The bridge process answers exactly one `build_extension` request, so the
+      # whole log is this op site's tally (the probe records the issuing
+      # `server.rb:<line>`, never the method name, so it cannot be filtered by
+      # op): the site count goes 1/1 -> 0/0 when the yaml is handed over.
+      reads = t422_reads(log, gem_file)
+      reads["verify"].should eq(0), "metadata_yaml path verified the package: #{reads.inspect}"
+      reads["open"].should eq(0), "metadata_yaml path opened the package: #{reads.inspect}"
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "without metadata_yaml the control still verifies exactly once" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s3-control", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      log = File.join(dir, "reads.log")
+      gem_file = T427_EXT_GEM
+      install_root = File.join(dir, "install")
+      gem_dir = t427_stage_gem(gem_file, install_root, T427_EXT_FULL_NAME)
+      destination = File.join(install_root, "extensions", "probe-platform", "probe-abi", T427_EXT_FULL_NAME)
+
+      result = nil
+      t422_with_probe(log) do |client|
+        result = client.build_extension(gem_dir, destination, "ext-jobs-demo", gem_file)
+      end
+      result.not_nil!["error"]?.should be_nil
+      File.exists?(File.join(destination, "gem.build_complete")).should be_true
+
+      reads = t422_reads(log, gem_file)
+      reads["verify"].should eq(1), "control path must read the package once: #{reads.inspect}"
+      reads["open"].should be >= 1, "control path never opened the package (probe not active): #{reads.inspect}"
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "produces a byte-identical extension on both seed paths" do
+    pending! "ruby not available" unless t422_ruby_available?
+    dir = File.tempname("m9-l177-s3-bytes", "spec")
+    Dir.mkdir_p(dir)
+    begin
+      gem_file = T427_EXT_GEM
+      yaml = Celerite::GemPackage.read_metadata(gem_file).metadata_yaml
+      yaml.should_not be_nil
+
+      root_yaml = File.join(dir, "from_yaml")
+      gem_dir_yaml = t427_stage_gem(gem_file, root_yaml, T427_EXT_FULL_NAME)
+      dest_yaml = File.join(root_yaml, "extensions", "probe-platform", "probe-abi", T427_EXT_FULL_NAME)
+      t422_with_probe(File.join(dir, "from_yaml.log")) do |client|
+        t427_build_extension(client, gem_dir_yaml, dest_yaml, "ext-jobs-demo", gem_file, yaml)["error"]?.should be_nil
+      end
+
+      root_pkg = File.join(dir, "from_package")
+      gem_dir_pkg = t427_stage_gem(gem_file, root_pkg, T427_EXT_FULL_NAME)
+      dest_pkg = File.join(root_pkg, "extensions", "probe-platform", "probe-abi", T427_EXT_FULL_NAME)
+      t422_with_probe(File.join(dir, "from_package.log")) do |client|
+        client.build_extension(gem_dir_pkg, dest_pkg, "ext-jobs-demo", gem_file)["error"]?.should be_nil
+      end
+
+      # `gem_make.out` embeds compiler output and timestamps, so byte equality is
+      # asserted on the compiled object only; the markers are compared for
+      # existence, exactly as the installer consumes them (`gem.build_complete`
+      # gates `extension_build_needed?`).
+      from_yaml = t427_shared_object_digests(dest_yaml)
+      from_package = t427_shared_object_digests(dest_pkg)
+      from_yaml.should eq(from_package)
+      from_yaml.keys.size.should eq(1)
+      from_yaml.keys.first.should end_with("ext_jobs_demo/ext_jobs_demo.so")
+      File.exists?(File.join(dest_yaml, "gem.build_complete")).should be_true
+      File.exists?(File.join(dest_pkg, "gem.build_complete")).should be_true
     ensure
       FileUtils.rm_rf(dir)
     end

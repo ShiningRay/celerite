@@ -515,7 +515,15 @@ module Celerite
             FileUtils.rm_rf(extension_dir)
             build_args = config_build_args(name)
             build_result = @bridge.build_extension(
-              File.join(target_gems, full_name), extension_dir, name, gem_file, target_rbconfig, build_args, build_jobs, build_jobs_mode
+              File.join(target_gems, full_name),
+              extension_dir,
+              name,
+              gem_file,
+              target_rbconfig,
+              build_args,
+              build_jobs,
+              build_jobs_mode,
+              metadata_yaml: staged.plan.try(&.metadata_yaml),
             )
             if build_result["error"]?
               raise InstallError.new(extension_failure_message(name, version, full_name, build_result))

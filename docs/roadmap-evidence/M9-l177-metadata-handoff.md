@@ -170,3 +170,10 @@ Syntax OK
 - 实测：`spec/m9_l177_single_read_spec.cr` 扩到 7 例全绿（本任务 3 例）：① 传 yaml 时 `{"open"=>1,"verify"=>0}`；② 对照不传时 `{"open"=>1,"verify"=>1}`；③ 两条路径 `plugins/` 快照逐文件字节相等，唯一文件 `plugin-gem_plugin.rb` 内容为 `require_relative '../gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb'`。op 级站点计数 `op_generate_plugins` **1 → 0**（元数据可用时；Fallback 仍 1）。
 - 红绿对照：父提交 `ab705de`（与基准 `53d5355` 的三个源文件逐字节相同）同 spec → `7 examples, 1 failures`，红点为用例① `{"open"=>1,"verify"=>1}`；②③ 在父提交仍绿。
 - 边界：本次只消掉一个重复读点。仍未消除：`build_extension`（`server.rb:1383`）、`op_read_gem_spec`（`:1153`，另有用途）、`remove_installed`（`installer.cr` 走 `read_gem_spec`）。`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(e) 扩展构建仍读包）；未声称 L177 闭合 / M9 完成。
+
+## task-427：build_extension 复用 metadata_yaml、消除安装侧最后一个读包点（基准 1a7393b）
+
+- 改法：同 `docs/compat-evidence/2026-12-03.md` `## task-427`；`assets/bridge/server.rb` `op_build_extension`（`:1387`）在原 `gem_path` 读包分支前插入 metadata 优先分支（`Gem::Specification.from_yaml`，异常/类型不符 → nil），`spec ||= Gem::Package.new(gem_path).spec` 回退保留；`src/celerite/bridge/client.cr` `build_extension`（`:1375`）增末位可选 `metadata_yaml : String? = nil`；`src/celerite/installer.cr:517-519` 传 `staged.plan.try(&.metadata_yaml)`（Fallback 为 nil，保持读包）。构建后段（`full_gem_path`、`extension_dir`、钩子、`build_extensions`、`gem.build_complete`）未改。
+- 实测：`spec/m9_l177_single_read_spec.cr` 8 → 11 例全绿；`op_build_extension` 站点 `verify 1 → 0`、`open 1 → 0`（元数据可用时）；真实 `bin/celerite.exe install --local` 整包 tally `{"verify"=>2,"open"=>2}`（全部落在 `server.rb:1153 op_read_gem_spec`），扩展真实编译通过，`.so` SHA-256 `e31774ab331c092808c2cc1ba640dba6525b403c1fca7e9dbc830d428a067467`，`gem.build_complete`/`gem_make.out` 存在。
+- 红绿对照：父提交 `1a7393b` 的三源文件放回后同 spec → `11 examples, 1 failures`，红点 `metadata_yaml path verified the package: {"open" => 1, "verify" => 1}`；本任务树内 `11 examples, 0 failures`。
+- 边界：`op_read_gem_spec`（`:1153`，另有用途）与 `remove_installed` 仍读包；`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(c)(e) 之外仍无统一文件操作载体）；未声称 L177 闭合 / M9 完成；未在 POSIX/CI 复跑真实编译，`.so` 字节比较的有效范围限本机同 ABI。
