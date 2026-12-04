@@ -58,10 +58,11 @@ module Celerite
 
     # `install_root` is the gem root: `<base>/ruby/<abi>`, or `Gem.dir` itself
     # for `path.system` (see InstallPaths.gem_root).
-    # `manifest_log` carries the observable runtime-manifest signals (currently
-    # `manifest_rebuilt: <reason>`); it defaults to `STDERR` so the stdout
-    # protocol of `--jobs` remains clean, and specs can substitute an
-    # `IO::Memory` to read the line (task-417).
+    # `manifest_log` carries the observable runtime-manifest signals
+    # (`manifest_pruned: <full_name>: <reason>` for each entry dropped on its
+    # own and `manifest_rebuilt: <reason>` for a whole-file rebuild); it defaults
+    # to `STDERR` so the stdout protocol of `--jobs` remains clean, and specs can
+    # substitute an `IO::Memory` to read the lines (task-417, task-419).
     def initialize(@install_root : String, @ruby_abi : String, @bridge : Bridge::Client,
                    @downloader : Downloader, progress : IO, @manifest_log : IO = STDERR)
       @progress = progress
@@ -595,13 +596,18 @@ module Celerite
     # publish just completed.
     #
     # task-417 makes the manifest cumulative: every publish upserts its gem by
-    # `full_name` into the manifest that is already on disk (validating it
-    # first and rebuilding from scratch when it does not describe this install
-    # root) instead of replacing the whole file with a one-gem array. A
-    # multi-gem install therefore lists every published gem, not only the last
-    # one. The read/validate/merge/write pass runs under the install-root lock
-    # (`RuntimeManifest.with_file_lock`), so concurrent installers on the same
-    # root cannot lose an entry.
+    # `full_name` into the manifest that is already on disk instead of replacing
+    # the whole file with a one-gem array. A multi-gem install therefore lists
+    # every published gem, not only the last one. The read/validate/merge/write
+    # pass runs under the install-root lock (`RuntimeManifest.with_file_lock`),
+    # so concurrent installers on the same root cannot lose an entry.
+    #
+    # task-419 splits the "old file is unusable" answer in two: an entry whose
+    # artifacts disappeared (or whose paths escape the root, or whose checksum
+    # disagrees) is pruned on its own and reported as
+    # `manifest_pruned: <full_name>: <reason>`, while a structurally damaged
+    # file (bad JSON, unknown key, format/schema/runtime/digest mismatch) is
+    # still discarded and rebuilt as a whole and reported as `manifest_rebuilt`.
     #
     # A fallback metadata parse leaves `plan` nil. That no longer skips the
     # manifest: the gem gets a minimal entry with
@@ -624,14 +630,18 @@ module Celerite
           fallback_runtime_gem(staged, final_gem_dir, final_spec, extension_dir, has_extensions)
         end
 
-      rebuild_reason = RuntimeManifest.publish(
+      result = RuntimeManifest.publish(
         root, @ruby_abi, Gem::Platform.local.to_s,
         "celerite #{Celerite::VERSION}", gem
       )
-      if reason = rebuild_reason
-        # No logger in this codebase (see cli/commands.cr); a discarded manifest
-        # is rare enough that one stderr line is the observable signal, and
-        # stderr keeps the stdout protocol (install progress) clean.
+      # No logger in this codebase (see cli/commands.cr); these stderr lines are
+      # the observable signal, and stderr keeps the stdout protocol (install
+      # progress) clean. Pruned entries are logged one per line and are not a
+      # rebuild: every surviving entry of the old file is merged as usual.
+      result.pruned.each do |entry|
+        @manifest_log.puts "manifest_pruned: #{entry.full_name}: #{entry.reason}"
+      end
+      if reason = result.rebuilt_reason
         @manifest_log.puts "manifest_rebuilt: #{reason}"
       end
     end

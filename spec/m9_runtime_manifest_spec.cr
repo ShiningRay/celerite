@@ -1074,3 +1074,161 @@ describe "task-417 cumulative runtime manifest" do
     end
   end
 end
+
+# task-419: install `first`, replace the manifest bytes with `corrupt`'s output,
+# then install `next_name`. Returns the reloaded manifest, the load reason, and
+# everything the second installer wrote to its manifest log.
+private def m9rm_install_after_corrupt(dir : String, server : String, install_root : String,
+                                       first : String, next_name : String,
+                                       corrupt : String -> String) : {Celerite::RuntimeManifest?, String?, String}
+  signal = IO::Memory.new
+  m9rm_with_client(server) do |client|
+    m9rm_install_gem(m9rm_installer(install_root, client, dir, signal), dir, first).should be_true
+  end
+
+  path = Celerite::RuntimeManifest.path_for(install_root)
+  File.write(path, corrupt.call(File.read(path)))
+  signal.clear
+
+  m9rm_with_client(server) do |client|
+    m9rm_install_gem(m9rm_installer(install_root, client, dir, signal), dir, next_name).should be_true
+  end
+
+  manifest, load_reason = m9rm_load_manifest(install_root)
+  {manifest, load_reason, signal.to_s}
+end
+
+# These examples deliberately use only the public surface that exists before
+# task-419 (`Installer`, `RuntimeManifest.load`, `validate_file`), so the same
+# spec compiles against the parent commit and fails there on behaviour, not on a
+# renamed type.
+describe "task-419 per-entry runtime manifest pruning" do
+  it "prunes only the entry whose gem_dir is gone and keeps the rest" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+      signal = IO::Memory.new
+
+      m9rm_with_client(server) do |client|
+        installer = m9rm_installer(install_root, client, dir, signal)
+        m9rm_install_gem(installer, dir, "alpha").should be_true
+        m9rm_install_gem(installer, dir, "beta").should be_true
+        m9rm_install_gem(installer, dir, "gamma").should be_true
+      end
+
+      before, before_reason = m9rm_load_manifest(install_root)
+      before_reason.should be_nil
+      before.not_nil!.gems.map(&.full_name).should eq(
+        ["alpha-1.0.0", "beta-1.0.0", "gamma-1.0.0"]
+      )
+      signal.clear
+
+      # 3 gems published, then beta's gem directory disappears while its entry
+      # (and spec file) stay behind. Only beta is invalid; alpha and gamma must
+      # survive the publish of delta.
+      FileUtils.rm_rf(File.join(install_root, "gems", "beta-1.0.0"))
+
+      m9rm_with_client(server) do |client|
+        installer = m9rm_installer(install_root, client, dir, signal)
+        m9rm_install_gem(installer, dir, "delta").should be_true
+      end
+
+      manifest, load_reason = m9rm_load_manifest(install_root)
+      load_reason.should be_nil
+      manifest.not_nil!.gems.map(&.full_name).should eq(
+        ["alpha-1.0.0", "delta-1.0.0", "gamma-1.0.0"]
+      )
+
+      log = signal.to_s
+      log.should contain("manifest_pruned: beta-1.0.0: gem_dir missing: gems/beta-1.0.0")
+      log.should_not contain("manifest_rebuilt")
+
+      # The pruned file is self-consistent: every remaining entry resolves.
+      ok, validation_reason = Celerite::RuntimeManifest.validate_file(
+        Celerite::RuntimeManifest.path_for(install_root), install_root, m9rm_abi, m9rm_platform, nil
+      )
+      ok.should be_true
+      validation_reason.should eq("")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "rebuilds the whole file when the JSON itself is truncated" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+
+      manifest, load_reason, log = m9rm_install_after_corrupt(
+        dir, server, install_root, "toolgem", "othergem",
+        ->(text : String) { text[0, text.size // 2] }
+      )
+
+      load_reason.should be_nil
+      # Nothing in an unparseable file can be trusted, so the lost entry is not
+      # recoverable and the new manifest starts from the incoming gem alone.
+      manifest.not_nil!.gems.map(&.full_name).should eq(["othergem-1.0.0"])
+      log.should contain("manifest_rebuilt")
+      log.should contain("invalid runtime manifest JSON")
+      log.should_not contain("manifest_pruned")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "rebuilds the whole file for an unknown top-level key" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+
+      manifest, load_reason, log = m9rm_install_after_corrupt(
+        dir, server, install_root, "toolgem", "othergem",
+        ->(text : String) do
+          hash = JSON.parse(text).as_h
+          hash["future_field"] = JSON::Any.new(true)
+          hash.to_json
+        end
+      )
+
+      load_reason.should be_nil
+      manifest.not_nil!.gems.map(&.full_name).should eq(["othergem-1.0.0"])
+      log.should contain("manifest_rebuilt")
+      log.should contain("unknown key")
+      log.should_not contain("manifest_pruned")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "rebuilds the whole file when the schema version is unknown" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      server = m9rm_write_bridge(dir)
+      install_root = File.join(dir, "install")
+
+      manifest, load_reason, log = m9rm_install_after_corrupt(
+        dir, server, install_root, "toolgem", "othergem",
+        ->(text : String) do
+          hash = JSON.parse(text).as_h
+          hash["schema_version"] = JSON::Any.new(2_i64)
+          hash.to_json
+        end
+      )
+
+      load_reason.should be_nil
+      manifest.not_nil!.gems.map(&.full_name).should eq(["othergem-1.0.0"])
+      log.should contain("manifest_rebuilt")
+      log.should contain("schema version mismatch")
+      log.should_not contain("manifest_pruned")
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

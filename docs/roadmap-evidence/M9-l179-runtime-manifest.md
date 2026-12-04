@@ -217,3 +217,47 @@ LOCK_EXISTS=True  TMP_FILES=0
 ```
 
 `shards build` 的 2 条 `File.executable?` deprecation warning 位于 `src/celerite/cli/commands_install.cr:2205`/`:2268`，为既有告警，与本 task 无关。
+
+## task-419 逐条裁剪取代整档重建
+
+- 执行人：工部尚书 gongbu-t419（首辅分派 task-419）。基线 `HEAD=origin/main=594e291`（`git fetch origin` 后 tracked 树干净；未跟踪噪音仅历史 `.tmp-*`、`docs/roadmap-gantt.*`、`script/roadmap-gantt.rb`）。
+
+### 问题
+
+`RuntimeManifest.validate` 把「某个旧条目的 gem 产物缺失」判成整档无效，`publish` 于是走「丢弃重建」，连仍然有效的条目一起丢。复现（父提交 594e291，新 spec 红灯原文）：
+
+```text
+$ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
+1) task-419 per-entry runtime manifest pruning prunes only the entry whose gem_dir is gone and keeps the rest
+   Failure/Error: manifest.not_nil!.gems.map(&.full_name).should eq(
+     Expected: ["alpha-1.0.0", "delta-1.0.0", "gamma-1.0.0"]
+          got: ["delta-1.0.0"]
+   # spec\m9_runtime_manifest_spec.cr:1140
+4 examples, 1 failures, 0 errors, 0 pending
+```
+
+对应旧 stderr 为 `manifest_rebuilt: gem_dir missing: gems/beta-1.0.0`（task-416 轮实测原文），alpha/gamma 被一并丢弃。
+
+### 改法
+
+- `RuntimeManifest` 新增 `PrunedEntry`（`full_name` + `reason`）、`Validation`（`rebuild_reason : String?` / `gems` / `pruned`）、`PublishResult`（`rebuilt_reason : String?` / `pruned`）。
+- 新增 `validate_entries(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil) : Validation`：先 `structural_reason` 判整档（`format`、`schema_version`、`install_root`、`ruby_abi`、`platform`、`lockfile_digest`），通过后对每条 `gems[]` 独立跑 `validate_gem` 与可选 checksum 比对；坏的进 `pruned`，其余进 `gems`。
+- `publish` 改用 `validate_entries`，返回 `PublishResult`；`Installer#write_runtime_manifest` 逐条打 `manifest_pruned: <full_name>: <reason>`，只有 `rebuilt_reason` 非 nil 才打 `manifest_rebuilt: <reason>`，两者互斥。
+- `validate(current, ...) : {Bool, String}` 保留原「全有或全无」语义（结构失败或首条被裁即 `{false, reason}`），因为它是「整份文件可原样使用」的严格门；`validate_file` 仍不抛。
+- 语义不变：按 `full_name` upsert 累积、按 `full_name` 稳定排序、sidecar flock（`LOCK_RETRY=10ms` × `LOCK_TIMEOUT=10s`）、fallback 最小记录、`generated_at` UTC、临时文件 + rename 原子写。
+- `spec/m9_runtime_manifest_spec.cr` 追加 `describe "task-419 per-entry runtime manifest pruning"` 4 例（逐条裁剪、截断 JSON、未知顶层键、`schema_version=2`），本 spec 由 30 例增至 34 例。
+
+### 逐条 vs 整档的边界
+
+整档重建（仍打 `manifest_rebuilt`）：JSON 解析失败 / 顶层非对象 / 缺键或类型错 / 未知键 / `format` 不匹配 / `schema_version` 不匹配 / `install_root`、`ruby_abi`、`platform` 不匹配 / `lockfile_digest` 与调用方不一致。
+
+逐条裁剪（打 `manifest_pruned`）：`gem_dir` 或 `spec_path` 缺失、空、绝对路径、`..` 逃逸、符号链接逃逸；`extensions` 非空但 `extension_dir` 为 nil/缺失/逃逸，或 `gem.build_complete` 缺失；调用方给出 `checksums` 且该条 `checksum` 不符。
+
+`lockfile_digest` 仍是**整档**触发条件（本轮明确保留）：digest 描述「产出一整棵树的那次安装」，单条无法据此判断，故不改逐条。裁剪后写出的文件仍通过 `validate_file`。
+
+### 未覆盖项
+
+- 未把 `lockfile_digest` 改成逐条；未做「`gems` 数组含 `null` 元素」「同 `full_name` 重复条目」专项裁剪（前者解析阶段整档重建，后者由 upsert 的 map 覆盖）。
+- 未跑 POSIX/CI 与全量 `crystal spec`；只跑本 task 的 manifest spec 与 6 个回归 spec。
+- 未验证 S2 Ruby 适配层读取裁剪后 manifest 的行为（S2 未落地）。
+- manifest 锁仍只有同进程 Fiber 单测，未做跨进程压测（沿用 §6.6）。

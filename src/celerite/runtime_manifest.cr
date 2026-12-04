@@ -193,6 +193,53 @@ module Celerite
       end
     end
 
+    # One `gems[]` entry that per-entry validation rejected. `reason` is the
+    # exact text the caller logs (`manifest_pruned: <full_name>: <reason>`);
+    # only this entry is dropped, every other entry of the file survives.
+    struct PrunedEntry
+      getter full_name : String
+      getter reason : String
+
+      def initialize(@full_name : String, @reason : String)
+      end
+    end
+
+    # Outcome of `validate_entries`: either the file is structurally unusable
+    # (`rebuild_reason` set, `gems`/`pruned` empty), or it is structurally sound
+    # and `gems` holds the entries that survived per-entry validation while
+    # `pruned` names the dropped ones and why.
+    struct Validation
+      getter rebuild_reason : String?
+      getter gems : Array(RuntimeGem)
+      getter pruned : Array(PrunedEntry)
+
+      def initialize(@rebuild_reason : String?, gems : Array(RuntimeGem),
+                     pruned : Array(PrunedEntry))
+        @gems = gems.dup
+        @pruned = pruned.dup
+      end
+
+      def rebuild? : Bool
+        !@rebuild_reason.nil?
+      end
+    end
+
+    # Outcome of `publish`: the whole-file rebuild reason (nil when the previous
+    # file was merged) plus the entries that per-entry validation dropped.
+    struct PublishResult
+      getter rebuilt_reason : String?
+      getter pruned : Array(PrunedEntry)
+
+      def initialize(@rebuilt_reason : String?,
+                     pruned : Array(PrunedEntry) = [] of PrunedEntry)
+        @pruned = pruned.dup
+      end
+
+      def rebuilt? : Bool
+        !@rebuilt_reason.nil?
+      end
+    end
+
     @gems : Array(RuntimeGem)
 
     getter format : String
@@ -248,36 +295,45 @@ module Celerite
     # Merges one published gem into the manifest at `install_root` and writes
     # the result atomically while holding the install-root lock.
     #
-    # - Existing manifest validates (same `install_root`, `ruby_abi`,
-    #   `platform`, `format`, and every referenced artifact is present): its
-    #   gems are read and the incoming gem is upserted into them.
-    # - Existing manifest is unreadable, malformed, points at an escaped or
-    #   missing artifact, or describes another runtime: it is discarded and the
-    #   manifest is rebuilt from the incoming gem alone (a bad file is never
-    #   merged into). The returned reason is meant for an observable log line.
+    # - Existing manifest is structurally sound and describes this install root:
+    #   its entries are validated one by one (task-419). An entry whose
+    #   artifacts are gone, whose paths escape the root, or whose recorded
+    #   checksum disagrees with the caller is dropped on its own
+    #   (`PublishResult#pruned`, one reason per dropped `full_name`); every
+    #   surviving entry is merged and the incoming gem is upserted into them.
+    # - Existing manifest is structurally damaged — unreadable, bad JSON,
+    #   unknown key, `format`/`schema_version` mismatch, another install root /
+    #   ABI / platform, or a `lockfile_digest` that disagrees — is discarded and
+    #   rebuilt from the incoming gem alone (`PublishResult#rebuilt_reason`). A
+    #   damaged file is never merged into.
     # - No manifest: starts from the empty set.
     #
-    # Returns nil when the existing file was merged, or the reason it was
-    # discarded and rebuilt. Raises `LockTimeout` if another writer holds the
-    # lock for longer than `timeout`.
+    # `lockfile_digest` equality is deliberately still a whole-file rebuild
+    # trigger rather than a per-entry one: the digest describes the install that
+    # produced the whole tree, so a mismatch says nothing about one entry.
+    #
+    # Raises `LockTimeout` if another writer holds the lock for longer than
+    # `timeout`.
     def self.publish(install_root : String, ruby_abi : String, platform : String,
                      generator : String, incoming : RuntimeGem,
                      lockfile_digest : String? = nil,
-                     timeout : Time::Span = LOCK_TIMEOUT) : String?
+                     timeout : Time::Span = LOCK_TIMEOUT) : PublishResult
       root = File.expand_path(install_root)
       path = path_for(root)
       rebuilt : String? = nil
+      pruned = [] of PrunedEntry
 
       with_file_lock(root, timeout: timeout) do
         previous = [] of RuntimeGem
         if File.file?(path)
           existing, load_reason = load(path)
           if existing
-            valid, reason = validate(existing, root, ruby_abi, platform, lockfile_digest)
-            if valid
-              previous = existing.gems
-            else
+            validation = validate_entries(existing, root, ruby_abi, platform, lockfile_digest)
+            if reason = validation.rebuild_reason
               rebuilt = reason
+            else
+              previous = validation.gems
+              pruned = validation.pruned
             end
           else
             rebuilt = load_reason || "cannot read runtime manifest"
@@ -295,7 +351,7 @@ module Celerite
         ).write_atomic(path)
       end
 
-      rebuilt
+      PublishResult.new(rebuilt, pruned)
     end
 
     # Runs the block while holding the manifest lock for `install_root`.
@@ -478,48 +534,101 @@ module Celerite
       validate(manifest, install_root, ruby_abi, platform, lockfile_digest, checksums)
     end
 
-    # Checks that `current` describes the expected runtime and that every
-    # referenced artifact is actually present. Returns `{true, ""}` on success
-    # and `{false, reason}` on the first failure; it never raises for bad
-    # manifests. `checksums` optionally supplies the checksum the caller
-    # expects for each `full_name` (the install download layer already verified
-    # the package, so the manifest is not trusted as the checksum source).
+    # Strict gate: `current` describes the expected runtime, every referenced
+    # artifact is present, and no entry needs pruning (task-419 moved the
+    # per-entry verdict into `validate_entries`; this method keeps the original
+    # all-or-nothing answer so a caller that wants "usable as-is" is unchanged).
+    # Returns `{true, ""}` on success and `{false, reason}` on the first
+    # structural failure or the first entry that would be pruned; it never
+    # raises for bad manifests. `checksums` optionally supplies the checksum the
+    # caller expects for each `full_name` (the install download layer already
+    # verified the package, so the manifest is not trusted as the checksum
+    # source).
     def self.validate(current : RuntimeManifest, install_root : String,
                       ruby_abi : String, platform : String, lockfile_digest : String?,
                       checksums : Hash(String, String)? = nil) : {Bool, String}
-      unless current.format == FORMAT
-        return {false, "format mismatch: #{current.format}"}
+      validation = validate_entries(current, install_root, ruby_abi, platform,
+        lockfile_digest, checksums)
+      if reason = validation.rebuild_reason
+        return {false, reason}
       end
-      unless current.schema_version == SCHEMA_VERSION
-        return {false, "schema version mismatch: #{current.schema_version}"}
+      if pruned = validation.pruned.first?
+        return {false, pruned.reason}
       end
-      unless same_path?(current.install_root, install_root)
-        return {false, "install_root mismatch: #{current.install_root} != #{install_root}"}
-      end
-      unless current.ruby_abi == ruby_abi
-        return {false, "ruby ABI mismatch: #{current.ruby_abi} != #{ruby_abi}"}
-      end
-      unless current.platform == platform
-        return {false, "platform mismatch: #{current.platform} != #{platform}"}
-      end
-      unless current.lockfile_digest == lockfile_digest
-        return {false, "lockfile digest mismatch"}
+      {true, ""}
+    end
+
+    # Structural check followed by one independent verdict per `gems[]` entry.
+    #
+    # Structural damage is anything that makes the file itself untrustworthy:
+    # `format`, `schema_version`, `install_root`, `ruby_abi`, `platform`, or
+    # `lockfile_digest` disagreeing with the caller. Such a file returns
+    # `Validation#rebuild_reason` and no entries, because nothing in it can be
+    # trusted — callers discard and rebuild the whole file.
+    #
+    # Everything else is per-entry: a missing or escaping `gem_dir` /
+    # `spec_path` / `extension_dir`, a missing extension build marker, or a
+    # checksum that disagrees with the caller only invalidates that gem. Those
+    # entries are returned in `Validation#pruned` with their reason; the other
+    # entries keep their original order and survive. A syntactic defect inside
+    # one `gems[]` object (missing key, wrong type, unknown key) is not a
+    # per-entry verdict: it fails the strict parser in `from_json`, so the file
+    # never reaches this method and is rebuilt as a whole.
+    def self.validate_entries(current : RuntimeManifest, install_root : String,
+                              ruby_abi : String, platform : String, lockfile_digest : String?,
+                              checksums : Hash(String, String)? = nil) : Validation
+      if structural = structural_reason(current, install_root, ruby_abi, platform, lockfile_digest)
+        return Validation.new(structural, [] of RuntimeGem, [] of PrunedEntry)
       end
 
       root = File.expand_path(install_root)
+      kept = [] of RuntimeGem
+      pruned = [] of PrunedEntry
+
       current.gems.each do |gem|
+        gem_reason : String? = nil
         if checksums && (expected = checksums[gem.full_name]?)
           unless gem.checksum == expected
-            return {false, "checksum mismatch: #{gem.full_name}"}
+            gem_reason = "checksum mismatch: #{gem.full_name}"
           end
         end
+        gem_reason ||= validate_gem(gem, root)
 
-        if reason = validate_gem(gem, root)
-          return {false, reason}
+        if reason = gem_reason
+          pruned << PrunedEntry.new(gem.full_name, reason)
+        else
+          kept << gem
         end
       end
 
-      {true, ""}
+      Validation.new(nil, kept, pruned)
+    end
+
+    # The whole-file checks of `validate`, in their original order so the strict
+    # gate keeps reporting the same first failure.
+    private def self.structural_reason(current : RuntimeManifest, install_root : String,
+                                       ruby_abi : String, platform : String,
+                                       lockfile_digest : String?) : String?
+      unless current.format == FORMAT
+        return "format mismatch: #{current.format}"
+      end
+      unless current.schema_version == SCHEMA_VERSION
+        return "schema version mismatch: #{current.schema_version}"
+      end
+      unless same_path?(current.install_root, install_root)
+        return "install_root mismatch: #{current.install_root} != #{install_root}"
+      end
+      unless current.ruby_abi == ruby_abi
+        return "ruby ABI mismatch: #{current.ruby_abi} != #{ruby_abi}"
+      end
+      unless current.platform == platform
+        return "platform mismatch: #{current.platform} != #{platform}"
+      end
+      unless current.lockfile_digest == lockfile_digest
+        return "lockfile digest mismatch"
+      end
+
+      nil
     end
 
     private def self.validate_gem(gem : RuntimeGem, root : String) : String?
