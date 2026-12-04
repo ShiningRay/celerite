@@ -1,6 +1,6 @@
 # M9 L179 S1：版本化 runtime manifest（task-416；task-417 累积化）
 
-结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`。task-417 起 `gems[]` 是**累积**的——每次发布按 `full_name` upsert、按 `full_name` 稳定排序；同一安装根的写入用 sidecar 文件锁串行；既有文件**结构性**损坏或与当前环境不符时丢弃并从空集合重建，并向 stderr 写一行 `manifest_rebuilt: <reason>`；单条**已解析成功**的 gem 条目其产物或产物元数据缺失/不符（`gem_dir`/`spec_path` 缺失、`extension_dir`/`build_complete` 不一致、校验和不符）只裁剪该条，并向 stderr 写一行 `manifest_pruned: <full_name>: <reason>`（task-419）；单条 `gems[]` 缺键、类型错、未知键或非对象在严格 `from_json` 阶段即失败，归整档重建`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。Ruby 适配层、fixture 差分与运行时消费者仍属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
+结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`。task-417 起 `gems[]` 是**累积**的——每次发布按 `full_name` upsert、按 `full_name` 稳定排序；同一安装根的写入用 sidecar 文件锁串行；既有文件**结构性**损坏或与当前环境不符时丢弃并从空集合重建，并向 stderr 写一行 `manifest_rebuilt: <reason>`；单条**已解析成功**的 gem 条目其产物或产物元数据缺失/不符（`gem_dir`/`spec_path` 缺失、`extension_dir`/`build_complete` 不一致、校验和不符）只裁剪该条，并向 stderr 写一行 `manifest_pruned: <full_name>: <reason>`（task-419）；单条 `gems[]` 缺键、类型错、未知键或非对象在严格 `from_json` 阶段即失败，归整档重建；`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。Ruby 适配层、fixture 差分与运行时消费者仍属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
 
 ## 1. 范围与基线
 
@@ -400,7 +400,7 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - §4.3 `write_atomic`：`:396` → `:455`。
 - §4.4 `with_file_lock`：`:320` → `:376`；`LockTimeout` 构造：`:344` → `:400`。
 - §4.5 目录锁：`:373` → `:429`（`acquire_directory_lock`）。
-- 依据区间收窄：`validate_entries` `:577-607` → `:577-605`；`validate_gem` `:634-658` → `:634-655`；§6.1 依据 `:634-641` → `:634-655`。
+- 依据区间：`validate_entries` `:577-605`；`validate_gem` `:634-655`；§6.1 依据 `:634-655`。收窄前的原区间（历史）见 `## task-424`。
 
 ### 已知未修
 
@@ -408,3 +408,20 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - §4.10 `fallback_runtime_gem` 的 `installer.cr:676`：本轮未复核。
 - 未重跑 spec/build：纯文档改动；门禁仅 `git diff --check`、`git diff --cached --check`、`crystal tool format --check src spec`。
 - 未勾 `docs/roadmap.md:179/180/181`，未声称 L179 闭合或 M9 完成。
+
+## task-424 订正：恢复结论段分隔符、收窄依据区间
+
+- 执行人：工部尚书 gongbu-t424（首辅分派 task-424）。基线 `HEAD == origin/main == ab705dee1e662eb76b09c6d357eef71db3fd77d0`（`git rev-parse HEAD` 实测一致）。只改文档：本文件与 `docs/compat-evidence/2026-12-03.md`；未改 `docs/roadmap.md`（L177/L179/L180/L181 仍 `- [ ]`）、`src/**`、`spec/**`、`assets/**`、`docs/compat-claims/**`、`.github/**`；未声称 L177/L179 闭合或 M9 完成。
+- 触发：大理寺卿核验 task-423 / task-422 时发现本文件结论段分隔符丢失导致两句粘连，以及 `## task-423` 两处依据区间行号偏松（`validate_entries` 实际止 `:605`、`validate_gem` 实际止 `:655`）。
+
+### 逐处订正（原 → 新）
+
+1. **结论段（`:3`）**
+   - 原（粘连）：「……在严格 `from_json` 阶段即失败，归整档重建`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。」
+   - 新：「……在严格 `from_json` 阶段即失败，归整档重建；`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。」
+   - 说明：仅补一个分号，恢复句读，语义未改。
+
+2. **`## task-423`「行号订正」的依据区间**
+   - 原句（历史）：「依据区间收窄：`validate_entries` `:577-607` → `:577-605`；`validate_gem` `:634-658` → `:634-655`；§6.1 依据 `:634-641` → `:634-655`。」
+   - 新句：「依据区间：`validate_entries` `:577-605`；`validate_gem` `:634-655`；§6.1 依据 `:634-655`。收窄前的原区间（历史）见 `## task-424`。」
+   - 记录：`validate_entries` 原记 `:577-607`、实际止 `:605`，现为 `:577-605`；`validate_gem` 原记 `:634-658`、实际止 `:655`，现为 `:634-655`。偏松原值仅作历史引述，本文件其余正文引用均为实际区间。
