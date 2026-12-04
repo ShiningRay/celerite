@@ -1,6 +1,6 @@
 # M9 L179 S1：版本化 runtime manifest（task-416；task-417 累积化）
 
-结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`。task-417 起 `gems[]` 是**累积**的——每次发布按 `full_name` upsert、按 `full_name` 稳定排序；同一安装根的写入用 sidecar 文件锁串行；既有文件损坏或与当前环境不符时丢弃并从空集合重建，同时向 stderr 写一行 `manifest_rebuilt: <reason>`；`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。Ruby 适配层、fixture 差分与运行时消费者仍属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
+结论：Crystal 侧已能生成、严格读取并校验 `<install_root>/.celerite-runtime-manifest.json`。task-417 起 `gems[]` 是**累积**的——每次发布按 `full_name` upsert、按 `full_name` 稳定排序；同一安装根的写入用 sidecar 文件锁串行；既有文件**结构性**损坏或与当前环境不符时丢弃并从空集合重建，并向 stderr 写一行 `manifest_rebuilt: <reason>`；单条 gem 产物缺失、字段非法或校验和不符只裁剪该条，并向 stderr 写一行 `manifest_pruned: <full_name>: <reason>`（task-419）；`StaticGemspec` 回退（`plan == nil`）的安装也写一条 `metadata_source: "fallback"` 的最小记录。Ruby 适配层、fixture 差分与运行时消费者仍属 S2，未做；`docs/roadmap.md:179` 未勾选，`docs/roadmap.md:183`「常规 .gem 安装只需要一次元数据读取」未达成。
 
 ## 1. 范围与基线
 
@@ -72,18 +72,18 @@
 
 ## 4. 写/读/校验/合并/锁
 
-1. **写时机**：仍在 `Installer#publish_install` 成功路径的最后一步、`publish_bin_stubs` 之后（`src/celerite/installer.cr:561`，实现 `:612`）。此前 gem dir / extensions / plugins / spec / cache / bin stub 已发布，manifest 反映实际布局。
-2. **累积（task-417）**：`RuntimeManifest.publish(root, ruby_abi, platform, generator, incoming)`（`src/celerite/runtime_manifest.cr:263`）在锁内读旧文件、`upsert_gems(previous, [incoming])`（`:235`）——同 `full_name` 覆盖、不同追加——再按 `full_name` 升序排序后整体重写。同样输入（除 `generated_at`）产出同样字节序。
+1. **写时机**：仍在 `Installer#publish_install` 成功路径的最后一步、`publish_bin_stubs` 之后（`src/celerite/installer.cr:562`，实现 `:618`）。此前 gem dir / extensions / plugins / spec / cache / bin stub 已发布，manifest 反映实际布局。
+2. **累积（task-417）与逐条校验（task-419）**：`RuntimeManifest.publish(root, ruby_abi, platform, generator, incoming, lockfile_digest = nil, timeout = LOCK_TIMEOUT) : PublishResult`（`src/celerite/runtime_manifest.cr:317`）在锁内读旧文件，先由 `validate_entries`（`:577`）分流整档重建与逐条裁剪，再把保留条目与 `upsert_gems(previous, [incoming])`（`:282`）合并——同 `full_name` 覆盖、不同追加——按 `full_name` 升序排序后整体重写。同样输入（除 `generated_at`）产出同样字节序。
 3. **原子写**：仍为 `<path>.tmp.<pid>` + `File.rename`，失败删除 tmp（`:396`）；锁不保护 manifest inode，只保护「读→校验→合并→写」临界区。
 4. **锁**：`RuntimeManifest.with_file_lock(root, timeout = 10.seconds)`（`:320`）。粒度 = 每个 `install_root` 一把锁；路径 `<install_root>/.celerite-runtime-manifest.lock`；以 `"a"` 打开（**不**用 `"w"` 截断：另一个写者可能正持有该文件的锁，Windows 对「锁住的文件被截断」返回 `ERROR_LOCK_VIOLATION`）。首选 `File#flock_exclusive(blocking: false)`，失败按 `LOCK_RETRY = 10.milliseconds` 重试，超过 `LOCK_TIMEOUT = 10.seconds` 抛 `RuntimeManifest::LockTimeout`（`:344`），消息含锁路径与超时毫秒数。
 5. **无 flock 平台退化**：`flock_supported?` 探测到 `NotImplementedError`（Crystal 的 WASI 实现）时改用 O_EXCL 风格目录锁 `<lock>.d`（`Dir.mkdir` 原子创建，`File::AlreadyExistsError` 即有写者，按同一 10ms/10s 边界重试），临界区结束 `Dir.delete`（`:373`）。**已知退化**：进程在持锁期间崩溃会留下 `.d` 目录，后续写者只能超时失败，没有陈旧锁回收；Windows 与 POSIX 走 flock 主路径，该分支未在真实 WASI 上实跑（§7）。
-6. **合并资格**：只有「可解析 + `format` + `schema_version` + `same_path?(install_root)` + `ruby_abi` + `platform`（调用方给出非 nil `lockfile_digest` 时还要求 digest 相等）」才合并；不要求旧条目对应的 gem 产物仍存在。任一不满足 → 丢弃旧文件内容，从空集合写本次条目，并返回原因。
-7. **重建信号**：`publish` 返回非 nil 原因时，`Installer#write_runtime_manifest` 写一行 `manifest_rebuilt: <reason>` 到 `@manifest_log`（默认 `STDERR`，`:635`；构造器第 6 个参数，`:65`，供测试注入 `IO::Memory`）。stdout 协议不变；仓库无 logger，故用 CLI 既有的 `stderr.puts` 风格。
+6. **合并资格（task-419 起分两层）**：整档层要求「可解析 + `format` + `schema_version` + `same_path?(install_root)` + `ruby_abi` + `platform`（调用方给出非 nil `lockfile_digest` 时还要求 digest 相等）」；任一不满足 → 丢弃旧文件内容，从空集合写本次条目，`PublishResult#rebuilt_reason` 非 nil。结构通过后进入条目层：每条既有 `gems[]` 独立跑 `validate_gem`（`src/celerite/runtime_manifest.cr:634`）与可选 checksum 比对；`gem_dir`/`spec_path` 缺失、字段非法、路径逃逸、扩展产物不全、校验和不符的条进 `PublishResult#pruned`，其余保留。**不再要求所有旧条目产物存在**；单条缺失只裁剪该条，不触发整档重建。两层互斥：有 `rebuilt_reason` 时不逐条裁剪，有裁剪时不打 `manifest_rebuilt`。
+7. **重建/裁剪信号**：`publish` 返回 `PublishResult`；`Installer#write_runtime_manifest`（`src/celerite/installer.cr:618`）对 `pruned` 每条写一行 `manifest_pruned: <full_name>: <reason>`（`:642`），仅 `rebuilt_reason` 非 nil 时写一行 `manifest_rebuilt: <reason>`（`:645`），两者互斥。均写 `@manifest_log`（默认 `STDERR`；构造器第 6 个参数，`:67`，供测试注入 `IO::Memory`）。stdout 协议不变；仓库无 logger，故用 CLI 既有的 `stderr.puts` 风格。
 8. **失败语义**：manifest 写入失败仍在 `publish_install` 的 rescue 内，按既有规则 `clean_partial` + `restore_published_artifacts` 回滚，安装报错；`write_atomic` 自身失败只留 `<path>.tmp.<pid>` 并在 rescue 删除。
 9. **parity 时钟抖动（task-417，首辅要求）**：`spec/m9_install_worker_spec.cr` 的 N=1/N=4 整树摘要**排除** `.celerite-runtime-manifest.json`（`m9w_tree_digest`，`:161`），另用 `m9w_manifest` 单独取文件，比较时删掉 `generated_at` 后逐字节相等，并断言 `generated_at` 可解析为 UTC、`gems[].full_name` 为 `["alpha-1.0.0","beta-1.0.0","gamma-1.0.0"]`。选择「测试侧排除 + 单独比较」而非生产端时间戳覆盖开关，避免为测试引入生产语义。
 10. **回退条目（task-417）**：`staged.plan == nil` 时不再跳过写入。`fallback_runtime_gem`（`src/celerite/installer.cr:676`）写 `name`/`version`/`platform`/`full_name`/`gem_dir`/`spec_path`/`checksum`/`metadata_source: "fallback"`，并从已安装 spec 经 `Bridge::Client#load_installed_spec` 尽力取 `require_paths`/`bindir`/`executables`；bridge 调用失败或字段缺失时 `require_paths = []`、`bindir = "bin"`、`executables = staged.executables`。回退路径没有 `extensions` 信息，条目 `extensions` 为 `[]`、`extension_dir` 为 `null`。
-11. **读/校验**：S1 只提供 API，无运行时消费者。`RuntimeManifest.load(path)` / `validate_file(...)` 供 S2 适配层或测试调用；`validate(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil)` 返回 `{Bool, String}`（`:471`）。
-12. **失效规则**（任一不满足即 `{false, reason}`，不抛）：
+11. **读/校验**：S1 只提供 API，无运行时消费者。`RuntimeManifest.load(path)`（`:517`）/ `validate_file(...)`（`:527`）供 S2 适配层或测试调用；`validate(current, install_root, ruby_abi, platform, lockfile_digest, checksums = nil)` 返回 `{Bool, String}`（`:547`），保持「全有或全无」的严格门：结构失败或任一旧条目被裁即 `{false, reason}`。发布路径不用 `validate`，而用 `validate_entries`（`:577`），后者把下列规则分两层：规则 1–6（及 JSON 解析失败）触发整档重建，规则 7–11 只裁剪该条。
+12. **失效规则**（`validate`/`validate_file` 中任一不满足即 `{false, reason}`，不抛；`publish` 的条目层见 §4.6）：
     1. `format` 不等于 `celerite-runtime-manifest/1`；
     2. `schema_version` 不等于 `1`；
     3. 传入的 `install_root` 与文件记录不一致（Windows 大小写不敏感）；
@@ -102,7 +102,7 @@
 **S1 已做**
 
 - 新 schema + 独立版本号 + 严格解析 + 原子写。
-- **累积清单**：按 `full_name` upsert、稳定排序；同一安装根的写入用 sidecar flock 串行；损坏/环境不符的文件从空集合重建并报 `manifest_rebuilt`。
+- **累积清单**：按 `full_name` upsert、稳定排序；同一安装根的写入用 sidecar flock 串行；结构性损坏/环境不符的文件从空集合重建并报 `manifest_rebuilt`，条目级产物缺失/非法只裁剪该条并报 `manifest_pruned`（task-419）。
 - **回退条目**：`plan == nil` 也写最小记录，`metadata_source: "fallback"` 明示字段不完整。
 - 安装成功后生成/更新 manifest；失败路径与 `--no-install` 不生成。
 - `validate` 覆盖 §4.12 列出的全部失效规则，含路径逃逸、缺失产物、`gem.build_complete`、可选 checksum 比对。
@@ -120,7 +120,7 @@
 
 ## 6. 已知边界
 
-1. **只有 publish 路径更新 manifest**：`pristine`/`remove_installed`/手工删 gem 不更新清单；此类操作后旧条目仍在，下一次发布前的合并资格检查（§4.6）不校验产物存在性，所以**不会**因旧条目消失而触发重建——旧条目会保留到该 `full_name` 被重新发布或文件被判定不可合并为止。消费者在 S2 必须容忍「清单条目存在但产物已被移除」，或先跑 `validate_file`（它会报 `gem_dir missing`）。
+1. **只有 publish 路径更新 manifest**：`pristine`/`remove_installed`/手工删 gem 不立即更新清单；此类操作后旧条目仍在，直到下一次发布。task-419 起，下一次发布前的条目层校验（§4.6）会逐条检查产物：产物已消失的条目被裁剪并从清单移除，stderr 记 `manifest_pruned: <full_name>: <gem_dir missing|...>`，其余条目保留，**不会**整档重建；被裁剪条目只有在该 `full_name` 再次发布时才重新出现。消费者在 S2 仍须容忍「清单条目存在但产物在两次发布之间被移除」的窗口，或先跑 `validate_file`（对缺失产物的文件它仍返回 `{false, "gem_dir missing: ..."}`）。
 2. **`lockfile_digest` 恒为 `null`**：发布路径当前没有 lockfile digest，CLI 签名链未改；调用方以非 nil digest 校验该文件会得到 `lockfile digest mismatch`，这是预期行为，不用假值填充。
 3. **回退条目字段不完整**：`metadata_source: "fallback"` 的条目没有 `original_platform`/`dependencies`，`extensions` 恒为 `[]`（回退路径不构建扩展），`require_paths` 在 bridge 读取失败时为 `[]`；S2 必须对这些 gem 走 Ruby 激活兜底。
 4. **`checksum` 可能为 null**：只有带 checksum 的下载/安装路径才有值；本地 `gem_file:` 安装为 null，校验方需允许 null（`checksums` 未提供时不比对）。
@@ -130,7 +130,7 @@
 8. **安装根移动即失效**：`install_root` 与相对路径均按原根校验；移动后需重写 manifest。
 9. **symlink/junction 逃逸只在实现层校验**：`realpath` 逻辑已写（`:437-455`），但本机创建符号链接需管理员权限，spec 未实跑该分支（见 §7）。
 10. **`metadata_source` 是向后不兼容的新键**：task-416 二进制按严格未知键拒绝 task-417 写出的文件；这是有意的 fail-closed，不提供双写/降级。
-11. **重建会丢历史**：既有文件损坏/环境不符时整份丢弃，只保留本次发布条目；这是任务要求的语义，但意味着损坏场景下多 gem 清单需靠后续发布逐条恢复。
+11. **整档重建会丢历史**：既有文件**结构性**损坏/环境不符时整份丢弃，只保留本次发布条目（条目级裁剪只丢坏条，不影响其余条目）；这是任务要求的语义，但意味着结构性损坏场景下多 gem 清单需靠后续发布逐条恢复。
 
 ## 7. 未验证
 
@@ -321,3 +321,40 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - 未测 `CELERITE_RUNTIME_ADAPTER` 指向不存在文件、适配层自身崩溃、manifest `gems` 为空数组等边界（Crystal 侧 validate 允许空数组，适配层对空数组静默成功）。
 - 未验证与真实 Bundler `bundle exec` 在 `$LOAD_PATH` 顺序、`Gem.loaded_specs` 全量内容上的等价性；只断言 fixture app 的 stdout/exit 与探针的关键事实。
 - `assets/bundler_templates/**` 的 `Executable:14` 仍 `require "bundler/setup"`，本轮未动；S1 只覆盖 celerite 自己的 `exec` 注入路径。
+
+## task-421 正文订正：对齐 task-419 逐条裁剪语义
+
+- 执行人：工部尚书 gongbu-t421（首辅分派 task-421）。基线 `HEAD == origin/main == bb93b38815e102cef3add1448b01606973b0324c`（`git rev-parse HEAD` 与 `git rev-parse origin/main` 实测一致）。只改文档：本文件与 `docs/compat-evidence/2026-12-03.md`；未改 `docs/roadmap.md`（L179/L180/L181 仍 `- [ ]`）、`src/**`、`spec/**`、`assets/**`、`.github/**`、`docs/compat-claims/*`。未声称 L179 闭合或 M9 完成。
+- 触发：task-419（`ef00d60`）只追加 `## task-419`（+44/−0），正文仍写 task-419 之前的「整档重建」语义；大理寺卿核验 task-419 时发现 §4.6/§6.1 与实测矛盾。本次按 HEAD `src/celerite/runtime_manifest.cr` 订正正文。
+- 当前行为（HEAD 依据）：结构层（JSON 解析失败、顶层/条目未知键或类型错、`format`/`schema_version`/`install_root`/`ruby_abi`/`platform`/`lockfile_digest` 不匹配）整档丢弃重建并打 `manifest_rebuilt: <reason>`（`runtime_manifest.cr:609-632`）；条目层（`gem_dir`/`spec_path` 缺失、字段非法、逃逸、扩展产物不全、校验和不符）只丢该条并打 `manifest_pruned: <full_name>: <reason>`（`runtime_manifest.cr:577-607`、`:634-658`；`installer.cr:642`）；两者互斥（`installer.cr:645` 仅在 rebuilt 非 nil 时输出）。
+
+### 逐处订正（原句 → 新句 → 依据）
+
+1. 结论段（task-419 前原句）：「既有文件损坏或与当前环境不符时丢弃并从空集合重建，同时向 stderr 写一行 `manifest_rebuilt: <reason>`」
+   → 新句：「既有文件**结构性**损坏或与当前环境不符时丢弃并从空集合重建，并向 stderr 写一行 `manifest_rebuilt: <reason>`；单条 gem 产物缺失、字段非法或校验和不符只裁剪该条，并向 stderr 写一行 `manifest_pruned: <full_name>: <reason>`（task-419）」
+   依据：`src/celerite/runtime_manifest.cr:577-607`、`src/celerite/installer.cr:642-645`。
+2. §4.1 引用的安装器行号（原句）：「`src/celerite/installer.cr:561`，实现 `:612`」→「`src/celerite/installer.cr:562`，实现 `:618`」。依据：HEAD `installer.cr:562`（调用）、`:618`（定义）。
+3. §4.2（task-419 前原句）：「`RuntimeManifest.publish(root, ruby_abi, platform, generator, incoming)`（`src/celerite/runtime_manifest.cr:263`）在锁内读旧文件、`upsert_gems(previous, [incoming])`（`:235`）——同 `full_name` 覆盖、不同追加——再按 `full_name` 升序排序后整体重写。」
+   → 新句：「`RuntimeManifest.publish(root, ruby_abi, platform, generator, incoming, lockfile_digest = nil, timeout = LOCK_TIMEOUT) : PublishResult`（`src/celerite/runtime_manifest.cr:317`）在锁内读旧文件，先由 `validate_entries`（`:577`）分流整档重建与逐条裁剪，再把保留条目与 `upsert_gems(previous, [incoming])`（`:282`）合并——同 `full_name` 覆盖、不同追加——按 `full_name` 升序排序后整体重写。」
+   依据：HEAD `runtime_manifest.cr:317-354`、`:282`、`:577`。
+4. §4.6（task-419 前原句）：「只有「可解析 + `format` + `schema_version` + `same_path?(install_root)` + `ruby_abi` + `platform`（调用方给出非 nil `lockfile_digest` 时还要求 digest 相等）」才合并；不要求旧条目对应的 gem 产物仍存在。任一不满足 → 丢弃旧文件内容，从空集合写本次条目，并返回原因。」
+   → 新句：拆成整档层与条目层。整档层判「可解析 + `format` + `schema_version` + `same_path?(install_root)` + `ruby_abi` + `platform`（调用方给出非 nil `lockfile_digest` 时还要求 digest 相等）」，不满足才丢弃重建；条目层对每条既有 `gems[]` 跑 `validate_gem` 与可选 checksum，坏条进 `pruned`、其余保留；**不再要求所有旧条目产物存在**，单条缺失只裁剪该条，不触发整档重建；两层互斥。
+   依据：`runtime_manifest.cr:577-607`、`:609-632`、`:634-658`、`:229-234`。
+5. §4.7（task-419 前原句）：「`publish` 返回非 nil 原因时，`Installer#write_runtime_manifest` 写一行 `manifest_rebuilt: <reason>` 到 `@manifest_log`（默认 `STDERR`，`:635`；构造器第 6 个参数，`:65`，供测试注入 `IO::Memory`）。」
+   → 新句：「`publish` 返回 `PublishResult`；`Installer#write_runtime_manifest`（`src/celerite/installer.cr:618`）对 `pruned` 每条写一行 `manifest_pruned: <full_name>: <reason>`（`:642`），仅 `rebuilt_reason` 非 nil 时写一行 `manifest_rebuilt: <reason>`（`:645`），两者互斥；均写 `@manifest_log`（默认 `STDERR`；构造器第 6 个参数，`:67`）。」
+   依据：`installer.cr:618-646`、`:67`。
+6. §4.11/§4.12（原句）：「`validate(...)` 返回 `{Bool, String}`（`:471`）」→ 行号改 `:547`，并补「发布路径用 `validate_entries`（`:577`）；规则 1–6（及 JSON 解析失败）整档重建，规则 7–11 只裁剪该条」。依据：HEAD `runtime_manifest.cr:527`、`:547`、`:577`。
+7. §6.1（task-419 前原句）：「下一次发布前的合并资格检查（§4.6）不校验产物存在性，所以**不会**因旧条目消失而触发重建——旧条目会保留到该 `full_name` 被重新发布或文件被判定不可合并为止。」
+   → 新句：「下一次发布前的条目层校验（§4.6）会逐条检查产物：产物已消失的条目被裁剪并从清单移除，stderr 记 `manifest_pruned: <full_name>: <gem_dir missing|...>`，其余条目保留，**不会**整档重建；被裁剪条目只有在该 `full_name` 再次发布时才重新出现。」
+   依据：`runtime_manifest.cr:577-607`、`:634-641`；`installer.cr:642`。
+8. §6.11（原句）：「既有文件损坏/环境不符时整份丢弃」→「既有文件**结构性**损坏/环境不符时整份丢弃（条目级裁剪只丢坏条，不影响其余条目）」。依据：`runtime_manifest.cr:609-632` 与 `:634-658`。
+
+### 实测对照（引用 task-419，`ef00d60`）
+
+3 gem `alpha/beta/gamma` + 删 `gems/beta-1.0.0` + 装 `delta`：`gems[] == ["alpha-1.0.0", "delta-1.0.0", "gamma-1.0.0"]`，stderr `manifest_pruned: beta-1.0.0: gem_dir missing: gems/beta-1.0.0`，不含 `manifest_rebuilt`；截断 JSON → `manifest_rebuilt: invalid runtime manifest JSON`，只留本次发布条目。原文见 `docs/compat-evidence/2026-12-03.md` 的 `## task-419` 与 `## task-421`。
+
+### 自查与未覆盖
+
+- `grep -n "不要求旧条目\|不校验产物"` 仅命中本小节的「task-419 前原句」引述，正文零命中。
+- `docs/compat-claims/M8-batch-bridge.md` 未改：全文无 runtime manifest 相关失实断言；其 `:103` 的「未校验产物」指 plan-cache 缓存边界，与 manifest 无关。
+- 未重排 §2、§4.3–4.5、§6.9 等未触及段落在 task-419 后偏移的历史行号；本轮只校正被订正句所引 HEAD 行号。
