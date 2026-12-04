@@ -187,6 +187,36 @@ module Celerite
       install_file(package_file, name, version, platform, full_name, verified_checksum)
     end
 
+    # Staging entry for the bounded worker pool (task-409): resolves the
+    # package when the caller has not materialized it yet, handles
+    # `--no-install` and already-installed gems exactly like `install`, and
+    # returns the staged gem for the ordered publish. nil means "nothing to
+    # publish" (already installed, or only cached for `--no-install`).
+    def stage_gem(name : String, version : String, platform : String?, checksum : String?,
+                  force : Bool = false, gem_file : String? = nil) : StagedInstall?
+      @last_install_plan = nil
+      return nil if installed?(name, version, platform) && !force
+
+      full_name = (platform.nil? || platform == "ruby") ? "#{name}-#{version}" : "#{name}-#{version}-#{platform}"
+      package_file : String
+      verified_checksum : String?
+      if gem_file
+        package_file = gem_file
+        verified_checksum = checksum
+      else
+        begin
+          package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
+        rescue ex : Downloader::ForbiddenDownloadError
+          raise InstallError.new(Installer.download_failure_message(name, version, ex))
+        end
+      end
+      if @no_install
+        cache_package(package_file, full_name)
+        return nil
+      end
+      stage_install(package_file, name, version, platform, full_name, verified_checksum)
+    end
+
     # `<install_root>/cache/<full_name>.gem` when the package is already cached
     # (the reference's `cached_gem` lookup). Force reinstall paths use it
     # instead of downloading the package again.
@@ -242,9 +272,58 @@ module Celerite
       end
     end
 
+    # One gem unpacked into its private work directory, ready for the publish
+    # half of the install transaction (task-409). `stage_install` produces it;
+    # the bounded worker pool in `commands_install` runs those staging halves
+    # concurrently and then calls `publish` in submission order.
+    class StagedInstall
+      getter name : String
+      getter version : String
+      getter platform : String?
+      getter full_name : String
+      getter package_file : String
+      getter checksum : String?
+      getter work : String
+      getter gem_dir : String
+      getter cache_dir : String
+      getter spec_dir : String
+      getter bin_dir : String
+      getter spec_destination : String
+      getter extensions : Array(String)
+
+      def initialize(@installer : Installer, @name : String, @version : String,
+                     @platform : String?, @full_name : String, @package_file : String,
+                     @checksum : String?, @work : String, @gem_dir : String,
+                     @cache_dir : String, @spec_dir : String, @bin_dir : String,
+                     @spec_destination : String, @extensions : Array(String))
+      end
+
+      # Runs the ordered publish sequence (`Installer#publish_install`).
+      def publish : Bool
+        @installer.publish_install(self)
+      end
+
+      # Drops the staging directory of a gem that will never be published
+      # (the worker pool aborts on the first failure).
+      def discard : Nil
+        FileUtils.rm_rf(@work)
+      end
+    end
+
     private def install_file(gem_file : String, name : String, version : String,
                              platform : String?, full_name : String,
                              checksum : String? = nil) : Bool
+      publish_install(stage_install(gem_file, name, version, platform, full_name, checksum))
+    end
+
+    # Staging half of the install transaction: everything that can happen
+    # before the ordered publish (cache copy, payload extraction, installed
+    # specification, bin stubs). All writes stay inside the private work
+    # directory, so several of these can run concurrently; a failure drops the
+    # work directory and keeps the version-scoped cleanup contract.
+    def stage_install(gem_file : String, name : String, version : String,
+                      platform : String?, full_name : String,
+                      checksum : String? = nil) : StagedInstall
       static_plan = StaticGemspec.from_gem(gem_file, checksum: checksum)
       @last_install_plan = static_plan.plan
       metadata_yaml = static_plan.plan.try(&.metadata_yaml) if static_plan.status.static?
@@ -260,14 +339,9 @@ module Celerite
       Dir.mkdir_p(spec_dir)
 
       executable_names = [] of String
-      plugin_snapshot : Hash(String, String?)? = nil
 
       begin
-        target_cache = File.join(@install_root, "cache")
-        target_gems = File.join(@install_root, "gems")
-        target_specs = File.join(@install_root, "specifications")
-        target_bin = File.join(@install_root, "bin")
-        final_gem_dir = File.join(target_gems, full_name)
+        final_gem_dir = File.join(@install_root, "gems", full_name)
 
         # cache copy + payload extraction
         FileUtils.cp(gem_file, File.join(cache_dir, "#{full_name}.gem"))
@@ -296,6 +370,42 @@ module Celerite
           end
         end
 
+        StagedInstall.new(self, name, version, platform, full_name, gem_file, checksum,
+          work, gem_dir, cache_dir, spec_dir, bin_dir, spec_destination, written.extensions)
+      rescue ex
+        # Nothing was published yet: drop the staging directory and keep the
+        # version-scoped cleanup contract.
+        FileUtils.rm_rf(work)
+        clean_partial(name, full_name, plugin_snapshot: nil, keep_gem_dir: ex.is_a?(InstallError))
+        raise ex
+      end
+    end
+
+    # Publish half of the install transaction: the ordered
+    # gem-dir -> extensions -> plugins -> specification -> cache -> bin moves.
+    # It always runs on one Fiber in submission order, so `jobs > 1` changes
+    # only how the staging halves overlap, never the installed tree or the
+    # order in which its parts become visible.
+    def publish_install(staged : StagedInstall) : Bool
+      name = staged.name
+      version = staged.version
+      full_name = staged.full_name
+      gem_file = staged.package_file
+      work = staged.work
+      gem_dir = staged.gem_dir
+      cache_dir = staged.cache_dir
+      spec_dir = staged.spec_dir
+      bin_dir = staged.bin_dir
+      spec_destination = staged.spec_destination
+      plugin_snapshot : Hash(String, String?)? = nil
+
+      begin
+        target_cache = File.join(@install_root, "cache")
+        target_gems = File.join(@install_root, "gems")
+        target_specs = File.join(@install_root, "specifications")
+        target_bin = File.join(@install_root, "bin")
+        final_gem_dir = File.join(target_gems, full_name)
+
         # Publish the version-scoped artifacts in reference order
         # (rubygems/installer.rb:289-293): build extensions -> generate_plugins ->
         # write_spec -> write_cache_file. Bin stubs are moved into place only
@@ -312,7 +422,7 @@ module Celerite
         File.rename(gem_dir, final_gem_dir)
 
         # native extensions (Ruby toolchain via the bridge, architecture 搂2.1)
-        unless written.extensions.empty?
+        unless staged.extensions.empty?
           extension_dir = Installer.extension_dir_for(@install_root, @ruby_abi, full_name)
           # Idempotent: a completed build (gem.build_complete marker) is
           # reusable; a stale/incomplete dir is cleared first so the bridge

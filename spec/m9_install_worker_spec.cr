@@ -1,0 +1,377 @@
+require "./spec_helper"
+require "../src/celerite/downloader"
+require "../src/celerite/install_worker"
+require "file_utils"
+require "digest/sha256"
+require "http/server"
+
+# task-409: bounded Fiber worker for the download/verify/extract stage.
+#
+# The pool runs the staging half of an install (download + verify + unpack +
+# specification + bin stubs) on at most `jobs` Fibers and hands the results
+# back in submission order; the ordered publish stays on one fiber. These specs
+# pin the pool contract, the single-flight fan-out the pool relies on, and the
+# end-to-end parity between `jobs = 1` and `jobs = 4` (installed tree bytes,
+# stdout, exit code) plus one mid-batch failure.
+
+private def m9w_tar_header(name : String, size : Int64) : Bytes
+  header = Bytes.new(512)
+  name.to_slice.each_with_index { |byte, index| header[index] = byte }
+  "0000644".to_slice.each_with_index { |byte, index| header[100 + index] = byte }
+  size.to_s(8).rjust(11, '0').to_slice.each_with_index { |byte, index| header[124 + index] = byte }
+  header[156] = '0'.ord.to_u8
+  "ustar".to_slice.each_with_index { |byte, index| header[257 + index] = byte }
+  header[263] = 0x30_u8
+  header[264] = 0x30_u8
+  header[148, 8].fill(0x20_u8)
+  checksum = 0_u64
+  header.each { |byte| checksum += byte }
+  checksum.to_s(8).rjust(6, '0').to_slice.each_with_index { |byte, index| header[148 + index] = byte }
+  header[154] = 0_u8
+  header[155] = 0x20_u8
+  header
+end
+
+private def m9w_gzip(data : Bytes) : Bytes
+  io = IO::Memory.new
+  Compress::Gzip::Writer.open(io) { |gz| gz.write(data) }
+  bytes = io.to_slice
+  # `Compress::Gzip::Writer` stamps the current time into the MTIME field, which
+  # would make two fixture writes differ byte-wise; the field is not covered by
+  # the CRC, so zeroing it keeps the synthetic `.gem` files reproducible.
+  bytes[4, 4].fill(0_u8) if bytes.size >= 8
+  bytes
+end
+
+private def m9w_metadata(name : String, version : String, executable : Bool) : String
+  <<-YAML
+  --- !ruby/object:Gem::Specification
+  name: #{name}
+  version: !ruby/object:Gem::Version
+    version: #{version}
+  platform: ruby
+  original_platform: ""
+  authors:
+  - test
+  bindir: bin
+  cert_chain: []
+  date: 2026-01-01 00:00:00.000000000 Z
+  dependencies: []
+  description: test gem
+  email:
+  executables:#{executable ? "\n  - #{name}-tool" : " []"}
+  extensions: []
+  extra_rdoc_files: []
+  files:
+  - lib/#{name}.rb
+  - lib/rubygems_plugin.rb
+  homepage: ""
+  licenses: []
+  metadata: {}
+  rdoc_options: []
+  require_paths:
+  - lib
+  required_ruby_version: !ruby/object:Gem::Requirement
+    requirements:
+    - - ">="
+      - !ruby/object:Gem::Version
+        version: '0'
+  required_rubygems_version: !ruby/object:Gem::Requirement
+    requirements:
+    - - ">="
+      - !ruby/object:Gem::Version
+        version: '0'
+  requirements: []
+  rubygems_version: 3.5.0
+  specification_version: 4
+  summary: test gem
+  test_files: []
+  YAML
+end
+
+# Synthetic gem: valid metadata plus a small payload, optionally one executable
+# and `payload_pad` bytes of padding in `lib/<name>.rb` (used to exceed the
+# payload limit for exactly one gem of a batch).
+private def m9w_write_gem(path : String, name : String, version : String = "1.0.0",
+                          executable : Bool = false, payload_pad : Int32 = 0) : Nil
+  entries = {
+    "lib/#{name}.rb"         => "module #{name.capitalize}\nend\n" + ("#" * payload_pad),
+    "lib/rubygems_plugin.rb" => "# plugin\n",
+  }
+  # `write_installed_spec` records the declared executables and the bridge
+  # generates their stubs from the payload, so the executable must exist.
+  entries["bin/#{name}-tool"] = "#!/usr/bin/env ruby\n" if executable
+
+  data_tar_io = IO::Memory.new
+  entries.each do |entry_name, content|
+    payload = content.to_slice
+    data_tar_io.write(m9w_tar_header(entry_name, payload.bytesize.to_i64))
+    data_tar_io.write(payload)
+    padding = (512 - (payload.bytesize % 512)) % 512
+    data_tar_io.write(Bytes.new(padding)) if padding > 0
+  end
+  data_tar_io.write(Bytes.new(1024))
+
+  metadata = m9w_gzip(m9w_metadata(name, version, executable).to_slice)
+  data = m9w_gzip(data_tar_io.to_slice)
+
+  File.open(path, "wb") do |io|
+    [{"metadata.gz", metadata}, {"data.tar.gz", data}].each do |entry_name, content|
+      io.write(m9w_tar_header(entry_name, content.bytesize.to_i64))
+      io.write(content)
+      padding = (512 - (content.bytesize % 512)) % 512
+      io.write(Bytes.new(padding)) if padding > 0
+    end
+    io.write(Bytes.new(1024))
+  end
+end
+
+# Relative path -> SHA-256 of the bytes, for a byte-for-byte tree comparison.
+# The glob pattern uses forward slashes: `Dir.glob` treats a backslash as an
+# escape on Windows and silently matches nothing.
+private def m9w_tree_digest(root : String) : Hash(String, String)
+  digest = {} of String => String
+  return digest unless Dir.exists?(root)
+  normalized = root.gsub('\\', "/")
+  # Crystal's `Dir.glob` on Windows only expands `**` when the pattern uses
+  # forward slashes, so the pattern is interpolated rather than `File.join`ed.
+  Dir.glob("#{normalized}/**/*").sort.each do |path|
+    next unless File.file?(path)
+    relative = path[(normalized.size + 1)..].gsub('\\', "/")
+    digest[relative] = Digest::SHA256.hexdigest(File.read(path))
+  end
+  digest
+end
+
+# Runs `install --local` for a 3-gem vendor/cache fixture with the pool bound
+# taken from `jobs` (nil leaves the bound unset, i.e. the default of 1). The
+# bound travels as `BUNDLE_JOBS`, which is the `config["jobs"]` source; the CLI
+# `--jobs` switch is not wired into the config yet. `--local` keeps the spec off
+# the network while still running the download/verify/unpack staging half of
+# every gem through the pool.
+private def m9w_run_install(dir : String, jobs : String?, beta_pad : Int32 = 0) : {Int32, String, String, Hash(String, String)}
+  project = File.join(dir, "project")
+  bundle = File.join(dir, "bundle")
+  home = File.join(dir, "home")
+  FileUtils.mkdir_p(File.join(project, "vendor", "cache"))
+  FileUtils.mkdir_p(File.join(home, "appcfg"))
+  index = File.expand_path("fixtures/gem-index", __DIR__)
+  File.write(File.join(project, "Gemfile"),
+    %(source "#{file_source_url(index)}"\ngem "alpha"\ngem "beta"\ngem "gamma"\n))
+
+  m9w_write_gem(File.join(project, "vendor", "cache", "alpha-1.0.0.gem"), "alpha", executable: true)
+  m9w_write_gem(File.join(project, "vendor", "cache", "beta-1.0.0.gem"), "beta", payload_pad: beta_pad)
+  m9w_write_gem(File.join(project, "vendor", "cache", "gamma-1.0.0.gem"), "gamma")
+
+  saved = {
+    "HOME"                   => ENV["HOME"]?,
+    "USERPROFILE"            => ENV["USERPROFILE"]?,
+    "BUNDLE_PATH"            => ENV["BUNDLE_PATH"]?,
+    "BUNDLE_APP_CONFIG"      => ENV["BUNDLE_APP_CONFIG"]?,
+    "GEM_HOME"               => ENV["GEM_HOME"]?,
+    "GEM_PATH"               => ENV["GEM_PATH"]?,
+    "CELERITE_BRIDGE_SERVER" => ENV["CELERITE_BRIDGE_SERVER"]?,
+    "BUNDLE_JOBS"            => ENV["BUNDLE_JOBS"]?,
+  }
+  ENV["HOME"] = home
+  ENV["USERPROFILE"] = home
+  ENV["BUNDLE_PATH"] = bundle
+  ENV["BUNDLE_APP_CONFIG"] = File.join(home, "appcfg")
+  ENV["GEM_HOME"] = File.join(home, "gems")
+  ENV["GEM_PATH"] = File.join(home, "gems")
+  ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
+  jobs ? (ENV["BUNDLE_JOBS"] = jobs) : ENV.delete("BUNDLE_JOBS")
+  begin
+    code, stdout_text, stderr_text = Dir.cd(project) { run_cli(["install", "--local"]) }
+    # With `BUNDLE_PATH` set, celerite installs under `<bundle>/ruby/<abi>`
+    # exactly like Bundler; the digest root is therefore the bundle directory.
+    install_root = bundle
+    digest = m9w_tree_digest(install_root)
+    top = Dir.exists?(install_root) ? Dir.children(install_root).inspect : "missing-dir"
+    m9w_diag("--- jobs=#{jobs.inspect} dir=#{dir} root=#{install_root} top=#{top} code=#{code}\n#{stdout_text}\n#{stderr_text}\ntree=#{digest.to_a.sort.map { |path, hash| "#{path}=#{hash}" }.join(";")}")
+    {code, stdout_text, stderr_text, digest}
+  ensure
+    saved.each do |key, value|
+      value ? (ENV[key] = value) : ENV.delete(key)
+    end
+  end
+end
+
+# Appends one diagnostic record; enabled with `M9W_DEBUG=1` so a failing parity
+# run can be inspected without recompiling the spec.
+private def m9w_diag(message : String) : Nil
+  return unless ENV["M9W_DEBUG"]?
+  File.open(File.join(Dir.tempdir, "m9w-run.log"), "a") do |io|
+    io.puts message
+  end
+end
+
+# Drops everything an install run wrote, so the next run starts from the same
+# absolute paths (installed Marshal specifications embed them).
+private def m9w_reset_state(dir : String) : Nil
+  FileUtils.rm_rf(File.join(dir, "bundle"))
+  FileUtils.rm_rf(File.join(dir, "home", "gems"))
+  FileUtils.rm_f(File.join(dir, "project", "Gemfile.lock"))
+  FileUtils.rm_rf(File.join(dir, "project", ".bundle"))
+  FileUtils.rm_rf(File.join(dir, "home", "appcfg"))
+end
+
+describe "task-409 bounded install worker" do
+  describe Celerite::InstallWorker do
+    it "runs sequentially and in submission order with a bound of 1" do
+      order = [] of Int32
+      worker = Celerite::InstallWorker.new(1)
+      outcome = worker.run([0, 1, 2]) do |item|
+        order << item
+        item * 2
+      end
+      order.should eq([0, 1, 2])
+      outcome.results.should eq([0, 2, 4])
+      outcome.error.should be_nil
+    end
+
+    it "returns results in submission order when workers finish out of order" do
+      worker = Celerite::InstallWorker.new(4)
+      outcome = worker.run([30, 20, 10]) do |delay|
+        # The first submitted job finishes last: a pool that collected
+        # completion order would return [10, 20, 30].
+        sleep(delay.milliseconds)
+        delay
+      end
+      outcome.results.should eq([30, 20, 10])
+      outcome.error.should be_nil
+    end
+
+    it "stops after the first failure and reports it with the results so far" do
+      worker = Celerite::InstallWorker.new(4)
+      outcome = worker.run([0, 1, 2, 3]) do |item|
+        sleep 5.milliseconds
+        raise "boom at #{item}" if item == 1
+        item
+      end
+      outcome.results.should eq([0])
+      error = outcome.error
+      error.should_not be_nil
+      error.not_nil!.message.should eq("boom at 1")
+    end
+  end
+
+  describe "single-flight fan-out" do
+    it "hands one in-flight download to every waiting fiber" do
+      dir = File.tempname("m9w-singleflight", "spec")
+      Dir.mkdir_p(File.join(dir, "cache"))
+      begin
+        gem_bytes = "single-flight gem bytes".to_slice
+        checksum = Digest::SHA256.hexdigest(gem_bytes)
+        requests = 0
+        server = HTTP::Server.new do |context|
+          requests += 1
+          # Stay in flight long enough for the second fiber to join as a waiter.
+          sleep 100.milliseconds
+          context.response.content_type = "application/octet-stream"
+          context.response.write(gem_bytes)
+        end
+        address = server.bind_tcp("127.0.0.1", 0)
+        spawn { server.listen }
+        begin
+          downloader = Celerite::Downloader.new("http://127.0.0.1:#{address.port}", File.join(dir, "cache"), 0)
+          results = Channel(Tuple(String, String?)).new(2)
+          2.times do
+            spawn { results.send(downloader.fetch_with_checksum("probe", "1.0.0", nil, checksum)) }
+          end
+          received = [] of Tuple(String, String?)
+          2.times do
+            select
+            when value = results.receive
+              received << value
+            when timeout(5.seconds)
+              fail "single-flight waiter blocked: #{received.size} of 2 fibers received a result"
+            end
+          end
+          # Both waiters observe the owner's result and the artifact was
+          # downloaded exactly once.
+          received[0].should eq(received[1])
+          received[0][1].should eq(checksum)
+          requests.should eq(1)
+        ensure
+          server.close
+        end
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  describe "pool bound" do
+    it "reads the bound from config[\"jobs\"] and defaults to nil (i.e. 1)" do
+      dir = File.tempname("m9w-config", "spec")
+      saved = ENV["BUNDLE_JOBS"]?
+      begin
+        ENV.delete("BUNDLE_JOBS")
+        Celerite::Config.new(File.join(dir, "project"))["jobs"].should be_nil
+        ENV["BUNDLE_JOBS"] = "4"
+        Celerite::Config.new(File.join(dir, "project"))["jobs"].should eq(4)
+      ensure
+        saved ? (ENV["BUNDLE_JOBS"] = saved) : ENV.delete("BUNDLE_JOBS")
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+
+  describe "CLI parity" do
+    it "installs the same tree, stdout and exit code with jobs 1 and jobs 4" do
+      pending! "ruby not available" unless ruby_available?
+      dir = File.tempname("m9w-parity", "spec")
+      Dir.mkdir_p(dir)
+      begin
+        serial_code, serial_out, serial_err, serial_tree = m9w_run_install(dir, nil)
+        serial_code.should eq(0)
+        serial_tree.keys.any? { |path| path.includes?("gems/alpha-1.0.0/") }.should be_true
+        serial_tree.keys.any? { |path| path.ends_with?("/bin/alpha-tool") }.should be_true
+        serial_tree.keys.any? { |path| path.includes?("/specifications/") }.should be_true
+        serial_tree.keys.any? { |path| path.includes?("/cache/") }.should be_true
+        serial_tree.keys.any? { |path| path.includes?("/plugins/") }.should be_true
+
+        m9w_reset_state(dir)
+
+        pool_code, pool_out, pool_err, pool_tree = m9w_run_install(dir, "4")
+        pool_code.should eq(serial_code)
+        pool_err.should eq(serial_err)
+        pool_out.should eq(serial_out)
+        pool_tree.should eq(serial_tree)
+      ensure
+        FileUtils.rm_rf(dir)
+      end
+    end
+
+    it "reports the same failure for jobs 1 and jobs 4 and leaves no half-product" do
+      pending! "ruby not available" unless ruby_available?
+      dir = File.tempname("m9w-failure", "spec")
+      Dir.mkdir_p(dir)
+      # Only beta's payload entry exceeds the limit, so the second gem of the
+      # batch is the one that fails verification no matter which fiber picks it.
+      previous_limit = ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"]?
+      ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = "100"
+      begin
+        serial_code, serial_out, serial_err, serial_tree = m9w_run_install(dir, nil, beta_pad: 4096)
+        m9w_reset_state(dir)
+        pool_code, pool_out, pool_err, pool_tree = m9w_run_install(dir, "4", beta_pad: 4096)
+
+        serial_code.should_not eq(0)
+        pool_code.should eq(serial_code)
+        pool_err.should eq(serial_err)
+        pool_err.should contain "payload entry 'lib/beta.rb'"
+        pool_out.should eq(serial_out)
+        # Nothing was published for alpha or gamma: the staged work directories
+        # of the other workers were discarded and the batch stopped.
+        serial_tree.should be_empty
+        pool_tree.should be_empty
+        residue_glob = "#{dir.gsub('\\', "/")}/**/.celerite-install-*"
+        Dir.glob(residue_glob).should be_empty
+      ensure
+        previous_limit ? (ENV["CELERITE_MAX_PAYLOAD_ENTRY_BYTES"] = previous_limit) : ENV.delete("CELERITE_MAX_PAYLOAD_ENTRY_BYTES")
+        FileUtils.rm_rf(dir)
+      end
+    end
+  end
+end

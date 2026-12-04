@@ -11,6 +11,7 @@ require "../plan_cache"
 require "../mirror"
 require "../proxy"
 require "../installer"
+require "../install_worker"
 require "../downloader"
 require "../plugin_hooks"
 require "../plugin_commands"
@@ -767,42 +768,28 @@ module Celerite
         hidden_full_names = [] of String
         begin
           cached_paths = {} of String => String
-          # Download every pending gem first, then install them (pure-Ruby
-          # before native). The 2.7 profile is reordered at flush time below
-          # when the lockfile was actually repaired.
-          install_spec = ->(spec : Resolution::ResolvedSpec, cached : String?) do
-            remote = resolution.remote_for(spec.name)
-            spec_installer = installers_by_remote[remote]? || begin
-              remote_downloader = Downloader.new(remote, downloader_cache_root, Commands.retry_count(config), Celerite::Mirror.resolve(config, remote), Commands.ssl_option(config, "ssl_ca_cert"), Commands.ssl_option(config, "ssl_client_cert"), Commands.ssl_option(config, "ssl_verify_mode"), config.credentials_for(remote), timeout: Commands.timeout_seconds(config), proxy: Celerite::Proxy.resolve(config), warning_io: stderr, notice: flush_early_fetch)
-              next_installer = Installer.new(gem_root, abi, bridge, remote_downloader, stdout)
-              next_installer.config = config
-              next_installer.no_install = no_install
-              next_installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }
-              next_installer.gemfile_name = File.basename(definition.gemfile_path)
-              installers_by_remote[remote] = next_installer
-              next_installer
-            end
-            unless no_install
-              install_events << {
-                kind: "install",
-                name: spec.full_name,
-                line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(bridge, cached)}",
-              }
-            end
-            spec_installer.install(spec.name, spec.version.to_s, spec.platform, spec.checksum, gem_file: cached)
-            # The reference records the installed package's sha256 in CHECKSUMS
-            # even for file:// sources.
-            if cached && File.file?(cached)
-              sha = Digest::SHA256.hexdigest(File.read(cached))
-              resolution.install_checksums["#{spec.name}-#{spec.version}"] = "sha256=#{sha}"
-            end
+          # task-409: the download/verify/extract stage runs on a bounded Fiber
+          # pool. `jobs` is the bound (nil or < 1 means 1, the historical
+          # sequential installer); dispatch and publish stay on this fiber and
+          # in submission order, so the buffered stdout lines and the installed
+          # tree never depend on worker scheduling.
+          jobs = begin
+            value = config["jobs"]
+            parsed = case value
+                     when Int32  then value
+                     when String then value.to_i?
+                     else             nil
+                     end
+            bound = parsed || 1
+            bound < 1 ? 1 : bound
           end
-
+          work_items = [] of NamedTuple(spec: Resolution::ResolvedSpec, downloader: Downloader?, vendor_path: String?, installer: Installer)
           pending.each do |spec|
             # App-cache gems install from `<project>/vendor/cache`; the
             # reference prints no `Fetching` line and never hits the index.
             if vendor_path = resolution.vendor_cache_path(spec.full_name)
               cached_paths[spec.full_name] = vendor_path
+              work_items << {spec: spec, downloader: nil, vendor_path: vendor_path, installer: installer}
               next
             end
             # `--local` forbids downloading: a spec that is neither installed
@@ -823,27 +810,71 @@ module Celerite
             early_fetch << spec.full_name
             remote = resolution.remote_for(spec.name)
             spec_downloader = remote == resolution.primary_remote ? downloader : (installers_by_remote[remote]?.try(&.downloader) || Downloader.new(remote, downloader_cache_root, Commands.retry_count(config), Celerite::Mirror.resolve(config, remote), Commands.ssl_option(config, "ssl_ca_cert"), Commands.ssl_option(config, "ssl_client_cert"), Commands.ssl_option(config, "ssl_verify_mode"), config.credentials_for(remote), timeout: Commands.timeout_seconds(config), proxy: Celerite::Proxy.resolve(config), warning_io: stderr, notice: flush_early_fetch))
-            begin
-              cached_paths[spec.full_name] = spec_downloader.fetch(
-                spec.name, spec.version.to_s, spec.platform, spec.checksum
-              )
-            rescue ex : Downloader::ForbiddenDownloadError
-              # RubyGems' downloader failure surfaces as an install failure
-              # (class name, install line, `In Gemfile:` tree) with exit 5
-              # (`gem_installer.rb:38-49`, `parallel_installer.rb:198`).
-              raise InstallError.new(Installer.download_failure_message(spec.name, spec.version.to_s, ex))
+            spec_installer = installers_by_remote[remote]? || begin
+              next_installer = Installer.new(gem_root, abi, bridge, spec_downloader, stdout)
+              next_installer.config = config
+              next_installer.no_install = no_install
+              next_installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }
+              next_installer.gemfile_name = File.basename(definition.gemfile_path)
+              installers_by_remote[remote] = next_installer
+              next_installer
             end
+            work_items << {spec: spec, downloader: spec_downloader, vendor_path: nil, installer: spec_installer}
           end
-          pure, ext = pending.partition do |spec|
-            cached = cached_paths[spec.full_name]?
-            begin
-              cached.nil? || Bridge::GemSpecInfo.from_json(bridge.read_gem_spec(cached).to_json).extensions.empty?
+
+          outcome = InstallWorker.new(jobs).run(work_items) do |item|
+            spec = item[:spec]
+            package_file = item[:vendor_path] || begin
+              begin
+                item[:downloader].not_nil!.fetch(spec.name, spec.version.to_s, spec.platform, spec.checksum)
+              rescue ex : Downloader::ForbiddenDownloadError
+                # RubyGems' downloader failure surfaces as an install failure
+                # (class name, install line, `In Gemfile:` tree) with exit 5
+                # (`gem_installer.rb:38-49`, `parallel_installer.rb:198`).
+                raise InstallError.new(Installer.download_failure_message(spec.name, spec.version.to_s, ex))
+              end
+            end
+            staged = item[:installer].stage_gem(spec.name, spec.version.to_s, spec.platform, spec.checksum, gem_file: package_file)
+            # Native gems publish after pure-Ruby ones: read the extension list
+            # from the written spec, or from the package for a gem that only
+            # needed caching (already installed / `--no-install`).
+            native = begin
+              staged ? !staged.extensions.empty? : !Bridge::GemSpecInfo.from_json(bridge.read_gem_spec(package_file).to_json).extensions.empty?
             rescue
-              true
+              false
             end
+            {spec: spec, package_file: package_file, staged: staged, native: native}
           end
-          (pure + ext).each do |spec|
-            install_spec.call(spec, cached_paths[spec.full_name]?)
+
+          # First failure cancels the rest of the pool; the staged halves that
+          # did succeed are disposed of, so no other gem leaves a half-product.
+          if error = outcome.error
+            outcome.results.each { |prepared_gem| prepared_gem[:staged].try(&.discard) }
+            raise error
+          end
+
+          prepared = outcome.results
+          pure, ext = prepared.partition { |prepared_gem| !prepared_gem[:native] }
+          (pure + ext).each do |prepared_gem|
+            spec = prepared_gem[:spec]
+            cached = prepared_gem[:package_file]
+            unless no_install
+              install_events << {
+                kind: "install",
+                name: spec.full_name,
+                line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(bridge, cached)}",
+              }
+            end
+            # The ordered publish (gem dir -> extensions -> plugins -> spec ->
+            # cache -> bin) always runs here, on one fiber, in submission order.
+            prepared_gem[:staged].try(&.publish)
+            cached_paths[spec.full_name] = cached
+            # The reference records the installed package's sha256 in CHECKSUMS
+            # even for file:// sources.
+            if cached && File.file?(cached)
+              sha = Digest::SHA256.hexdigest(File.read(cached))
+              resolution.install_checksums["#{spec.name}-#{spec.version}"] = "sha256=#{sha}"
+            end
           end
           force_install.each do |spec|
             install_events << {
@@ -1070,8 +1101,9 @@ module Celerite
         end
 
         # `parallel_installer.rb:18` emits one debug line per installed spec;
-        # our installer is sequential, so the worker prefix is always `0` (the
-        # reference prints `0` on the lock-reuse path too).
+        # the reference prints `0` on the lock-reuse path. Our download/verify/
+        # extract pool (task-409) still publishes on the calling fiber in
+        # submission order, so the worker prefix stays `0`.
         if verbose_output
           bundler_version = resolution.bridge_bundler_version
           stdout.puts "Using bundler #{bundler_version}"

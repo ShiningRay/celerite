@@ -84,7 +84,12 @@ module Celerite
       @redirect_count = 0
       @download_dir = File.join(cache_root, "downloads")
       Dir.mkdir_p(@download_dir)
-      @inflight = Hash(String, Channel({String, String?} | Nil)).new
+      # One entry per in-flight key: the list of waiters' own channels. The
+      # owner appends nothing, every follower appends its channel, and the owner
+      # deposits the outcome into each of them (task-409). A single shared
+      # channel (the pre-task-409 shape) only ever handed the result to one
+      # waiter, so a second follower blocked forever.
+      @inflight = Hash(String, Array(Channel({String, String?} | Nil))).new
       @mutex = Mutex.new
       @retries = retries < 0 ? 0 : retries
     end
@@ -113,33 +118,44 @@ module Celerite
     def fetch_with_checksum(name : String, version : String, platform : String?, checksum : String?) : {String, String?}
       key = "#{name}-#{version}-#{platform || "ruby"}"
 
-      channel : Channel({String, String?} | Nil)? = nil
+      # Followers register under the mutex, owners complete under the mutex:
+      # a waiter that found the key can never miss the wake-up, and the owner
+      # always terminates (it either returns a result or raises).
+      waiter : Channel({String, String?} | Nil)? = nil
       owner = false
       @mutex.synchronize do
         if existing = @inflight[key]?
-          channel = existing
+          waiter = Channel({String, String?} | Nil).new(1)
+          existing << waiter
         else
-          channel = Channel({String, String?} | Nil).new(1)
-          @inflight[key] = channel
+          @inflight[key] = [] of Channel({String, String?} | Nil)
           owner = true
         end
       end
 
       unless owner
-        result = channel.not_nil!.receive
+        # Every waiter observes the same outcome. The failure shape is the
+        # pre-task-409 one: the owner reports the detailed error, waiters see
+        # the shared `download failed for <key>` message.
+        result = waiter.not_nil!.receive
         return result || raise Error.new("download failed for #{key}")
       end
 
+      outcome : {String, String?}? = nil
+      failure : Exception? = nil
       begin
-        result = fetch_uncached(name, version, platform, checksum)
-        channel.not_nil!.send(result)
-        @mutex.synchronize { @inflight.delete(key) }
-        result
+        outcome = fetch_uncached(name, version, platform, checksum)
       rescue ex
-        channel.not_nil!.send(nil)
-        @mutex.synchronize { @inflight.delete(key) }
-        raise ex
+        failure = ex
       end
+
+      followers = @mutex.synchronize do
+        @inflight.delete(key) || [] of Channel({String, String?} | Nil)
+      end
+      followers.each { |follower| follower.send(outcome) }
+
+      raise failure.not_nil! if failure
+      outcome.not_nil!
     end
 
     private def fetch_uncached(name : String, version : String, platform : String?, checksum : String?) : {String, String?}
