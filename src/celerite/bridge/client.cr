@@ -1218,8 +1218,53 @@ module Celerite
         end
       end
 
+      # Memoized reads of `.gem` packages (M9 L177 slice S4).
+      #
+      # `read_gem_spec` is a pure read of the package container, yet one install
+      # command reads the same file twice with `--local`/`--prefer-local`: the
+      # resolver reads `vendor/cache/*.gem` while resolving
+      # (`resolution.cr:1038`), and the "Installing ... with native extensions"
+      # line reads the same path again (`commands_install.cr:873` ->
+      # `native_suffix` at `:129`). Each read opens and verifies the whole
+      # package, so the second one is pure waste.
+      #
+      # Scope: one `Client`, i.e. one bridge process and therefore one command.
+      # The cache is never shared between clients; a new command or a respawned
+      # bridge starts empty. The key carries the file size and mtime (ms), so a
+      # package rewritten in place is read again. A missing path is never
+      # cached: `request` raises, and the next call must observe the file anew.
+      #
+      # The returned `JSON::Any` is shared with every caller. Callers MUST treat
+      # it as read-only: no in-place mutation of the `JSON::Any`, its `Hash` or
+      # its `Array` values. All current callers only read fields or re-serialize
+      # through `to_json`.
+      @gem_spec_cache = {} of String => {Int64, Int64, JSON::Any}
+      # `request` is guarded by `@mutex`; this lock makes lookup + fill atomic
+      # for fibers sharing one client, so two readers cannot both miss.
+      @gem_spec_cache_mutex = Mutex.new
+
       def read_gem_spec(path : String) : JSON::Any
-        request("read_gem_spec", {"path" => path})
+        info = begin
+          File.info?(path)
+        rescue File::Error
+          nil
+        end
+
+        unless info
+          # Deliberately not cached; the bridge reports the missing file.
+          return request("read_gem_spec", {"path" => path})
+        end
+
+        size = info.size
+        mtime = info.modification_time.to_unix_ms
+        @gem_spec_cache_mutex.synchronize do
+          if cached = @gem_spec_cache[path]?
+            return cached[2] if cached[0] == size && cached[1] == mtime
+          end
+          spec = request("read_gem_spec", {"path" => path})
+          @gem_spec_cache[path] = {size, mtime, spec}
+          spec
+        end
       end
 
       # `Gem::Specification.load` for an installed `specifications/*.gemspec`

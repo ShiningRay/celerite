@@ -177,3 +177,11 @@ Syntax OK
 - 实测：`spec/m9_l177_single_read_spec.cr` 8 → 11 例全绿；`op_build_extension` 站点 `verify 1 → 0`、`open 1 → 0`（元数据可用时）；真实 `bin/celerite.exe install --local` 整包 tally `{"verify"=>2,"open"=>2}`（全部落在 `server.rb:1153 op_read_gem_spec`），扩展真实编译通过，`.so` SHA-256 `e31774ab331c092808c2cc1ba640dba6525b403c1fca7e9dbc830d428a067467`，`gem.build_complete`/`gem_make.out` 存在。
 - 红绿对照：父提交 `1a7393b` 的三源文件放回后同 spec → `11 examples, 1 failures`，红点 `metadata_yaml path verified the package: {"open" => 1, "verify" => 1}`；本任务树内 `11 examples, 0 failures`。
 - 边界：`op_read_gem_spec`（`:1153`，另有用途）与 `remove_installed` 仍读包；`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(c)(e) 之外仍无统一文件操作载体）；未声称 L177 闭合 / M9 完成；未在 POSIX/CI 复跑真实编译，`.so` 字节比较的有效范围限本机同 ABI。
+
+## task-430（S4）：bridge 客户端记忆化读包，native_suffix 二次读取消除
+
+- 详细证据见 `docs/compat-evidence/2026-12-03.md` 的 `## task-430`。
+- 要点：父 `3897491` 普通 gem 与 extensions gem 各 2 次 `op_read_gem_spec`（verify 2/open 2），本提交各 1 次；真实调用栈证明第二次来自 `src/celerite/cli/commands_install.cr:129 native_suffix`（由 `:873` 触发），首次来自 `src/celerite/resolution.cr:1038 vendor_cache_specs`。
+- 改法：`src/celerite/bridge/client.cr:1246 read_gem_spec` 以 path+size+mtime(ms) 做 Client 生命周期内记忆化，Mutex 保护，文件不存在不缓存，返回 `JSON::Any` 视为共享只读。
+- 用例：`spec/m9_l177_spec_memo_spec.cr` 4 examples；父提交同 spec `2 failures`（用例① `{"open"=>2,"verify"=>2}`）。
+- L177 仍不勾（`docs/roadmap.md:177` 为 `- [ ]`），(a)–(e) 子句未闭合；其他读包点状态见 `## task-427`。
