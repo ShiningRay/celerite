@@ -49,6 +49,19 @@ private RUNTIME_SCOPE_PROBE = <<-RUBY
   puts "loadpath=\#{paths.map { |path| path.tr("\\\\", "/") }.uniq.sort.join(",")}"
   RUBY
 
+# task-437: the stub gemspec written by `celerite install` never carries a
+# platform, so the adapter has to copy it from the manifest. This probe reports
+# what the activated spec ended up with, plus whether the unrelated gem stayed
+# activatable when the platform correction fails.
+private RUNTIME_PLATFORM_PROBE = <<-RUBY
+  spec = Gem.loaded_specs["foo"]
+  paths = $LOAD_PATH.map { |path| path.tr("\\\\", "/") }.select { |path| path.include?("/gems/foo-") }
+  puts "full_name=\#{spec ? spec.full_name : "missing"}"
+  puts "platform=\#{spec ? spec.platform.to_s : "missing"}"
+  puts "loadpath=\#{paths.join(",")}"
+  puts "bar=\#{Gem.loaded_specs.key?("bar") ? "yes" : "no"}"
+  RUBY
+
 private def runtime_bin : String?
   candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
   File.file?(candidate) ? candidate : nil
@@ -297,6 +310,39 @@ private def runtime_probe_lines(stdout : String) : Hash(String, String)
   end
 end
 
+# Rewrites the `foo` entry of the manifest below `app` (task-437): the native
+# variant is a real gem dir plus a real gemspec, exactly like a native install.
+private def runtime_manifest_foo_variant(
+  app : String,
+  platform : String,
+  full_name : String,
+  gem_dir : String,
+  spec_path : String,
+) : Nil
+  path = runtime_manifest_path(app)
+  data = JSON.parse(File.read(path)).as_h
+  entries = data["gems"].as_a.map do |entry|
+    hash = entry.as_h
+    if hash["name"].as_s == "foo"
+      hash["platform"] = JSON::Any.new(platform)
+      hash["full_name"] = JSON::Any.new(full_name)
+      hash["gem_dir"] = JSON::Any.new(gem_dir)
+      hash["spec_path"] = JSON::Any.new(spec_path)
+    end
+    JSON::Any.new(hash)
+  end
+  data["gems"] = JSON::Any.new(entries)
+  File.write(path, data.to_json)
+end
+
+# Replaces only the lock's `foo` spec row (4-space indent, end of line); the
+# CHECKSUMS row has a different shape and keeps its ruby key in these fixtures.
+private def runtime_lock_foo(app : String, spec : String) : Nil
+  path = File.join(app, "Gemfile.lock")
+  body = File.read(path)
+  File.write(path, body.gsub(/^    foo \(0\.1\.0(?:-[^)]*)?\)$/m, "    foo (#{spec})"))
+end
+
 describe "M9 runtime adapter (task-420)" do
   # task-433: fail closed on all three machine-local prerequisites for every
   # example, instead of letting the affected example silently degrade to pending.
@@ -449,6 +495,68 @@ describe "M9 runtime adapter (task-420)" do
         "installed $LOAD_PATH set differs from the reference: #{evidence} vs #{reference_evidence}"
       lines["loadpath"].should contain("/gems/foo-0.1.0/lib"),
         "the adapter loaded no installed foo require path: #{evidence}"
+    end
+  end
+
+  # task-437: measured in task-435, the installed stub gemspec does not encode
+  # the platform, so `Gem.loaded_specs["foo"].full_name` stayed `foo-0.1.0` even
+  # when the manifest published `foo-0.1.0-<platform>`. The adapter must copy the
+  # manifest platform onto the loaded spec, leave `ruby`/empty rows untouched,
+  # and contain a malformed platform to a single stderr line.
+  it "gives activated specs the platform recorded in the manifest (task-437)" do
+    gemfile = "source \"file:///__INDEX__\"\n\ngem \"foo\", \"0.1.0\"\ngem \"bar\", \"0.1.0\"\n"
+    runtime_install_app("platform", gemfile) do |bin, app|
+      local = Celerite::Gem::Platform.local.to_s
+      install_root = File.dirname(runtime_manifest_path(app))
+      File.write(File.join(app, "platform_probe.rb"), RUNTIME_PLATFORM_PROBE)
+      ENV["CELERITE_RUNTIME"] = "manifest"
+
+      # (a) publish the native variant and select it from the lock.
+      native_dir = "gems/foo-0.1.0-#{local}"
+      native_spec = "specifications/foo-0.1.0-#{local}.gemspec"
+      FileUtils.cp_r(File.join(install_root, "gems/foo-0.1.0"), File.join(install_root, native_dir))
+      FileUtils.cp(File.join(install_root, "specifications/foo-0.1.0.gemspec"), File.join(install_root, native_spec))
+      runtime_manifest_foo_variant(app, local, "foo-0.1.0-#{local}", native_dir, native_spec)
+      runtime_lock_foo(app, "0.1.0-#{local}")
+
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "platform_probe.rb"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "native manifest exec failed: #{evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["full_name"].should eq("foo-0.1.0-#{local}"),
+        "the activated spec kept the ruby full_name instead of the manifest variant: #{evidence}"
+      lines["platform"].should eq(local),
+        "Gem.loaded_specs[\"foo\"].platform is not the manifest platform: #{evidence}"
+      lines["loadpath"].should contain("/gems/foo-0.1.0-#{local}/lib"),
+        "the native variant lib is not on $LOAD_PATH: #{evidence}"
+      lines["bar"].should eq("yes"), "the platform correction broke activation of the other gems: #{evidence}"
+
+      # (b) `ruby` and "" rows carry no platform: the loaded spec stays ruby.
+      runtime_lock_foo(app, "0.1.0")
+      {"ruby", ""}.each do |row_platform|
+        runtime_manifest_foo_variant(app, row_platform, "foo-0.1.0", "gems/foo-0.1.0", "specifications/foo-0.1.0.gemspec")
+        ruby_code, ruby_stdout, ruby_stderr = runtime_run(bin, ["exec", "ruby", "platform_probe.rb"], app)
+        ruby_evidence = "platform=#{row_platform.inspect} status=#{ruby_code} stdout=#{ruby_stdout.inspect} stderr=#{ruby_stderr.inspect}"
+        ruby_code.should eq(0), "ruby-row exec failed: #{ruby_evidence}"
+        ruby_lines = runtime_probe_lines(ruby_stdout)
+        ruby_lines["full_name"].should eq("foo-0.1.0"), "the ruby row was rewritten: #{ruby_evidence}"
+        ruby_lines["platform"].should eq("ruby"), "the ruby row gained a platform: #{ruby_evidence}"
+        ruby_stderr.should_not contain("cannot apply manifest platform"),
+          "a #{row_platform.inspect} row was reported as a correction failure: #{ruby_evidence}"
+      end
+
+      # (c) malformed platform: keep the ruby spec, warn once, keep activating.
+      runtime_manifest_foo_variant(app, "not a platform", "foo-0.1.0", "gems/foo-0.1.0", "specifications/foo-0.1.0.gemspec")
+      invalid_code, invalid_stdout, invalid_stderr = runtime_run(bin, ["exec", "ruby", "platform_probe.rb"], app)
+      invalid_evidence = "status=#{invalid_code} stdout=#{invalid_stdout.inspect} stderr=#{invalid_stderr.inspect}"
+      invalid_code.should eq(0), "a malformed manifest platform aborted activation: #{invalid_evidence}"
+      invalid_lines = runtime_probe_lines(invalid_stdout)
+      invalid_lines["full_name"].should eq("foo-0.1.0"), "the failed correction left a half-applied platform: #{invalid_evidence}"
+      invalid_lines["platform"].should eq("ruby"), "the failed correction did not restore the original platform: #{invalid_evidence}"
+      invalid_lines["bar"].should eq("yes"), "the failed correction skipped the other gems: #{invalid_evidence}"
+      warnings = invalid_stderr.lines.select { |line| line.includes?("cannot apply manifest platform") }
+      warnings.size.should eq(1), "expected exactly one correction warning: #{invalid_evidence}"
+      invalid_stderr.should contain("\"not a platform\""), "the warning does not name the bad platform: #{invalid_evidence}"
     end
   end
 

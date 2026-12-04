@@ -123,6 +123,31 @@ module CeleriteRuntime
     fail!("lock gem not installed: #{missing.first}") unless missing.empty?
   end
 
+  # task-437: the installed stub gemspec does not encode the platform, so
+  # `Gem::Specification#full_name` would keep reporting the ruby variant even
+  # when the manifest entry names a native one. Copy the manifest platform onto
+  # the spec *before* it is registered, and only when the result reproduces the
+  # manifest `full_name`; anything else keeps the loaded spec untouched so a bad
+  # platform cannot abort the whole activation.
+  def apply_manifest_platform(spec, gem)
+    platform = gem["platform"]
+    return unless platform.is_a?(String)
+    return if platform.empty? || platform == "ruby"
+
+    original = spec.platform
+    begin
+      spec.platform = Gem::Platform.new(platform)
+      expected = gem["full_name"]
+      if expected.is_a?(String) && !expected.empty? && spec.full_name != expected
+        raise ArgumentError, "full_name mismatch: #{spec.full_name.inspect} != #{expected.inspect}"
+      end
+    rescue StandardError => error
+      spec.platform = original
+      warn "celerite-runtime: cannot apply manifest platform #{platform.inspect} " \
+           "to #{spec.name}-#{spec.version}: #{error.message}"
+    end
+  end
+
   def activate(root, gems, scope)
     gems.each_with_index do |gem, index|
       context = "gems[#{index}]"
@@ -159,6 +184,7 @@ module CeleriteRuntime
         debug("extension path: #{dir}")
       end
 
+      apply_manifest_platform(spec, gem)
       Gem.loaded_specs[spec.name] ||= spec
       debug("activated: #{spec.name}-#{spec.version}")
     end
