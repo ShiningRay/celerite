@@ -5,6 +5,7 @@ require "./gem/requirement"
 require "./gem/version"
 require "./gem_package"
 require "./install_plan"
+require "./payload_manifest"
 
 module Celerite
   # Strict, fail-closed reader for the YAML subset RubyGems writes into a
@@ -79,10 +80,11 @@ module Celerite
     # `metadata_yaml` so downstream callers can hand it to the bridge without
     # re-reading the .gem. `checksum` is forwarded to the plan unchanged (the
     # plan normalizes it); any fallback returns a nil plan and no YAML.
-    def self.parse(yaml : String, checksum : String? = nil) : StaticGemspec
+    def self.parse(yaml : String, checksum : String? = nil,
+                   payload_entries : Array(InstallPlan::PayloadEntry) = [] of InstallPlan::PayloadEntry) : StaticGemspec
       pull = YAML::PullParser.new(yaml)
       begin
-        plan = Parser.new(pull).build(yaml, checksum)
+        plan = Parser.new(pull).build(yaml, checksum, payload_entries)
         new(Status::Static, plan, nil)
       ensure
         pull.close
@@ -109,7 +111,16 @@ module Celerite
       yaml = package.metadata_yaml
       return fallback("missing_metadata", "metadata.gz produced no YAML text") unless yaml
 
-      parse(yaml, checksum: checksum)
+      # The payload manifest is read from tar headers only; a payload the
+      # scanner cannot prove static falls back to the bridge like an
+      # unprovable gemspec, keeping `plan` nil and external behaviour
+      # unchanged (task-438).
+      manifest = PayloadManifest.read(gem_path)
+      if failure = manifest.fallback
+        return fallback(failure.code, failure.detail)
+      end
+
+      parse(yaml, checksum: checksum, payload_entries: manifest.entries)
     rescue ex : ParseFailure
       fallback(ex.code, ex.detail)
     rescue ex
@@ -167,7 +178,8 @@ module Celerite
         @nodes = 0
       end
 
-      def build(metadata_yaml : String? = nil, checksum : String? = nil) : InstallPlan
+      def build(metadata_yaml : String? = nil, checksum : String? = nil,
+                payload_entries : Array(InstallPlan::PayloadEntry) = [] of InstallPlan::PayloadEntry) : InstallPlan
         @pull.read_next
         unless @pull.kind.document_start?
           fail("bad_type", "expected a YAML document at line #{@pull.start_line}")
@@ -184,7 +196,7 @@ module Celerite
           fail("bad_type", "multiple YAML documents are not supported")
         end
 
-        build_plan(root, metadata_yaml, checksum)
+        build_plan(root, metadata_yaml, checksum, payload_entries)
       end
 
       private def parse_node(depth : Int32) : Node
@@ -246,7 +258,8 @@ module Celerite
         fail("bad_type", "unexpected YAML event #{@pull.kind} at line #{@pull.start_line}")
       end
 
-      private def build_plan(root : Node, metadata_yaml : String? = nil, checksum : String? = nil) : InstallPlan
+      private def build_plan(root : Node, metadata_yaml : String? = nil, checksum : String? = nil,
+                             payload_entries : Array(InstallPlan::PayloadEntry) = [] of InstallPlan::PayloadEntry) : InstallPlan
         unless root.kind.mapping?
           fail("not_mapping", "gemspec root is not a YAML mapping")
         end
@@ -293,6 +306,7 @@ module Celerite
           required_ruby_version: required_ruby_version,
           required_rubygems_version: required_rubygems_version,
           licenses: licenses,
+          payload_entries: payload_entries,
           metadata_yaml: metadata_yaml,
           checksum: checksum,
           original_platform: original_platform,

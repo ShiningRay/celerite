@@ -32,11 +32,17 @@ module Celerite
   # "ruby" when it is present). It is a scalar string or nil; it exists so a
   # legacy gemspec's platform is visible without re-reading metadata.
   #
+  # `payload_entries` is the file-operation summary of `data.tar.gz`
+  # (`docs/roadmap.md:177`, task-438): one `PayloadEntry` per tar header the
+  # unpacker will act on, in archive order. The unpacker compares the entries
+  # it actually wrote against this list and refuses the gem when they differ.
+  # Like the other arrays it is copied on construction and every read.
+  #
   # This is a data boundary: the plan carries nothing else that is not present
   # in the gemspec (download URLs, signatures, and install actions are not
   # derived here).
   struct InstallPlan
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     # A gemspec dependency. `requirements` is copied on construction and on
     # every read, so callers cannot mutate the stored requirement strings.
@@ -55,11 +61,30 @@ module Celerite
       end
     end
 
+    # One file operation the unpacker will perform for `data.tar.gz`.
+    # `path` is the relative path inside the payload tar as the header declares
+    # it (directories carry the name without the trailing slash, matching
+    # `Tar::Entry`). `size` is the declared byte count for a regular file and 0
+    # for a directory. `mode` is the raw tar mode before the process umask; it
+    # is carried for diagnostics, while the extraction check compares
+    # path/size/directory because Windows has no POSIX modes and the umask
+    # changes what lands on disk without changing what the archive declared.
+    struct PayloadEntry
+      getter path : String
+      getter size : Int64
+      getter mode : Int32
+      getter directory : Bool
+
+      def initialize(@path : String, @size : Int64, @mode : Int32, @directory : Bool)
+      end
+    end
+
     @executables : Array(String)
     @extensions : Array(String)
     @require_paths : Array(String)
     @dependencies : Array(Dependency)
     @licenses : Array(String)
+    @payload_entries : Array(PayloadEntry)
 
     getter schema_version : Int32
     getter name : String
@@ -94,6 +119,10 @@ module Celerite
       @licenses.dup
     end
 
+    def payload_entries : Array(PayloadEntry)
+      @payload_entries.dup
+    end
+
     def initialize(
       @name : String,
       @version : String,
@@ -106,6 +135,7 @@ module Celerite
       @required_ruby_version : String? = nil,
       @required_rubygems_version : String? = nil,
       licenses : Array(String) = [] of String,
+      payload_entries : Array(PayloadEntry) = [] of PayloadEntry,
       @metadata_yaml : String? = nil,
       @checksum : String? = nil,
       @original_platform : String? = nil,
@@ -118,6 +148,7 @@ module Celerite
       @dependencies = dependencies.map do |dependency|
         Dependency.new(dependency.name, dependency.type, dependency.requirements)
       end
+      @payload_entries = payload_entries.dup
       @checksum = checksum.try { |raw| Celerite::Checksum.normalize_hex(raw) }
       @full_name = if @platform == "ruby"
                      "#{@name}-#{@version}"

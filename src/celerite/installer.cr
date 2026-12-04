@@ -396,11 +396,17 @@ module Celerite
     # specification, bin stubs). All writes stay inside the private work
     # directory, so several of these can run concurrently; a failure drops the
     # work directory and keeps the version-scoped cleanup contract.
+    # `plan_override` is a fault-injection seam for the task-438 payload
+    # consistency check: a spec hands over a plan captured before the gem's
+    # payload was mutated, so the unpacker has something to disagree with.
+    # Production callers leave it nil and the plan is built from the gem.
     def stage_install(gem_file : String, name : String, version : String,
                       platform : String?, full_name : String,
-                      checksum : String? = nil) : StagedInstall
+                      checksum : String? = nil,
+                      plan_override : InstallPlan? = nil) : StagedInstall
       static_plan = StaticGemspec.from_gem(gem_file, checksum: checksum)
-      @last_install_plan = static_plan.plan
+      plan = plan_override || static_plan.plan
+      @last_install_plan = plan
       metadata_yaml = static_plan.plan.try(&.metadata_yaml) if static_plan.status.static?
 
       # extraction root (temp, renamed per part at the end)
@@ -438,7 +444,7 @@ module Celerite
 
         # cache copy + payload extraction
         FileUtils.cp(gem_file, File.join(cache_dir, "#{full_name}.gem"))
-        extract_payload(gem_file, gem_dir)
+        extract_payload(gem_file, gem_dir, plan)
 
         # installed specification (Marshal, written by the Ruby bridge). When
         # the static parse produced a plan, hand its metadata YAML to the bridge
@@ -465,7 +471,7 @@ module Celerite
 
         StagedInstall.new(self, name, version, platform, full_name, gem_file, checksum,
           work, gem_dir, cache_dir, spec_dir, bin_dir, spec_destination, written.extensions,
-          static_plan.plan, written.executables)
+          plan, written.executables)
       rescue ex
         # Nothing was published yet: drop the staging directory and keep the
         # version-scoped cleanup contract. `keep_gem_dir` also keeps the gem
@@ -1153,10 +1159,12 @@ module Celerite
     # Both comparisons are strict `>`: an entry exactly at the limit is
     # accepted. The limits are read once per extraction so one payload cannot
     # be judged against two different configurations.
-    private def extract_payload(gem_file : String, destination : String) : Nil
+    private def extract_payload(gem_file : String, destination : String,
+                                plan : InstallPlan?) : Nil
       entry_limit = Installer.payload_limit(PAYLOAD_ENTRY_LIMIT_ENV, MAX_PAYLOAD_ENTRY_BYTES)
       total_limit = Installer.payload_limit(PAYLOAD_TOTAL_LIMIT_ENV, MAX_PAYLOAD_TOTAL_BYTES)
       total_written = 0_i64
+      extracted = [] of InstallPlan::PayloadEntry
       File.open(gem_file, "rb") do |io|
         Tar.each_entry_streaming(io) do |entry, data|
           next unless entry.name == "data.tar.gz"
@@ -1164,6 +1172,8 @@ module Celerite
           Tar.each_gzip_entry_streaming(payload) do |file_entry, file_data|
             destination_entry = Installer.payload_destination(destination, file_entry.name)
             if file_entry.directory
+              extracted << InstallPlan::PayloadEntry.new(
+                file_entry.name, 0_i64, file_entry.mode, true)
               Dir.mkdir_p(destination_entry)
               next
             end
@@ -1199,16 +1209,74 @@ module Celerite
             # that understates an entry still counts what reached the disk.
             # Directories returned above, so only regular files are counted.
             total_written += written.to_i64
+            extracted << InstallPlan::PayloadEntry.new(
+              file_entry.name, written.to_i64, file_entry.mode, false)
             if total_written > total_limit
               raise InstallError.new(
                 "gem payload exceeds the total size limit: #{total_written} bytes written, " \
                 "limit #{total_limit} bytes (#{PAYLOAD_TOTAL_LIMIT_ENV})")
             end
           end
+          # task-438: the plan announced this payload before a byte was
+          # written; the entry set and the byte total the extraction actually
+          # produced must match it. A mismatch means the archive changed under
+          # the install (or the plan is stale) and the staged tree is dropped
+          # by the caller's failure cleanup.
+          verify_payload!(plan, extracted, total_written)
           return
         end
       end
       raise Error.new("gem package has no data.tar.gz: #{gem_file}")
+    end
+
+    # task-438: verify that the extraction performed exactly the file
+    # operations the plan announced. Entries are compared as a multiset of
+    # (path, size, directory) and the regular-file bytes must add up to the
+    # same total. `mode` is deliberately not compared: Windows has no POSIX
+    # modes and `payload_permissions` folds in the process umask, so the
+    # archive-declared mode and the on-disk mode legitimately differ. A nil
+    # plan (static parsing fell back) keeps the pre-task-438 behaviour: the
+    # bridge reports the gem.
+    private def verify_payload!(plan : InstallPlan?,
+                                extracted : Array(InstallPlan::PayloadEntry),
+                                total_written : Int64) : Nil
+      return unless plan
+
+      planned = plan.payload_entries
+      if planned.size != extracted.size
+        raise payload_mismatch(
+          "plan lists #{planned.size} payload entries, extraction wrote #{extracted.size}")
+      end
+
+      planned_total = 0_i64
+      planned.each { |entry| planned_total += entry.size unless entry.directory }
+
+      # Sort both sides by the same shape key so the message is deterministic;
+      # duplicate paths still compare pairwise instead of collapsing.
+      planned_sorted = planned.sort_by { |entry| {entry.path, entry.size, entry.directory ? 1 : 0} }
+      extracted_sorted = extracted.sort_by { |entry| {entry.path, entry.size, entry.directory ? 1 : 0} }
+      planned_sorted.each_with_index do |expected, index|
+        actual = extracted_sorted[index]
+        next if expected.path == actual.path && expected.size == actual.size &&
+                expected.directory == actual.directory
+
+        raise payload_mismatch(
+          "entry #{index} is '#{expected.path}' (#{payload_entry_shape(expected)}) in the plan " \
+          "but '#{actual.path}' (#{payload_entry_shape(actual)}) on disk")
+      end
+
+      if planned_total != total_written
+        raise payload_mismatch(
+          "plan declares #{planned_total} payload bytes, extraction wrote #{total_written}")
+      end
+    end
+
+    private def payload_entry_shape(entry : InstallPlan::PayloadEntry) : String
+      entry.directory ? "directory" : "file, #{entry.size} bytes"
+    end
+
+    private def payload_mismatch(detail : String) : InstallError
+      InstallError.new("gem payload does not match the install plan: #{detail}")
     end
 
     # RubyGems-style executable wrapper used for PATH/GIT source gem binstubs.
