@@ -103,10 +103,10 @@ end
 
 # task-433: this suite depends on three machine-local artefacts that are not tracked:
 #
-#   1. `bin/celerite.exe`                    鈥?the build driven by `celerite install`/`exec`
-#   2. `bin/celerite.baseline.exe`           鈥?a build from before the adapter landed,
+#   1. `bin/celerite.exe`                    — the build driven by `celerite install`/`exec`
+#   2. `bin/celerite.baseline.exe`           — a build from before the adapter landed,
 #                                              used by the red control
-#   3. `.upstream-specs/v4.0.24/bundler/lib` 鈥?the reference Bundler 4.0.24 for `bundle exec`
+#   3. `.upstream-specs/v4.0.24/bundler/lib` — the reference Bundler 4.0.24 for `bundle exec`
 #
 # Before task-433 a missing item degraded to `pending!` inside the example, so a
 # checkout without the parent binary still reported `0 failures` although the red
@@ -537,6 +537,16 @@ private def runtime_scope_manifest(gems : Array(Celerite::RuntimeManifest::Runti
   )
 end
 
+# task-436: the new examples reproduce the measured Windows divergence, where
+# the lock's platform string (`x64-mingw`) matches the host while the manifest
+# native row is `x64-mingw-ucrt`. On any other host those two Windows-shaped
+# examples skip instead of reporting a false red.
+private def require_mingw_ucrt(example : String) : Nil
+  local = Celerite::Gem::Platform.local.to_s
+  return if local == "x64-mingw-ucrt"
+  pending! "#{example} is Windows-shaped (x64-mingw vs x64-mingw-ucrt); local platform is #{local}"
+end
+
 describe "M9 runtime scope platform matching (task-435)" do
   it "keeps the lock's platform variant when the manifest also lists the ruby row" do
     local = Celerite::Gem::Platform.local.to_s
@@ -554,6 +564,49 @@ describe "M9 runtime scope platform matching (task-435)" do
   it "uses the ruby row when the lock and the manifest only have ruby" do
     with_runtime_scope_definition(runtime_scope_lock(nil)) do |definition|
       manifest = runtime_scope_manifest([runtime_scope_gem("ruby", "foo-0.1.0")])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0"])
+    end
+  end
+
+  # task-436: the ruby row is a fallback, not a priority. Before the fix the
+  # exact-string check missed and the ruby row won before native matching ran.
+  it "prefers a matching native row over ruby when the lock's platform string differs (task-436)" do
+    require_mingw_ucrt("the x64-mingw lock scenario")
+    with_runtime_scope_definition(runtime_scope_lock("x64-mingw")) do |definition|
+      manifest = runtime_scope_manifest([
+        runtime_scope_gem("ruby", "foo-0.1.0"),
+        runtime_scope_gem("x64-mingw-ucrt", "foo-0.1.0-x64-mingw-ucrt"),
+      ])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0-x64-mingw-ucrt"])
+    end
+  end
+
+  it "picks the smallest native specificity when several native rows match (task-436)" do
+    require_mingw_ucrt("the x64-mingw lock scenario")
+    with_runtime_scope_definition(runtime_scope_lock("x64-mingw")) do |definition|
+      manifest = runtime_scope_manifest([
+        runtime_scope_gem("universal-mingw", "foo-0.1.0-universal-mingw"),
+        runtime_scope_gem("x64-mingw-ucrt", "foo-0.1.0-x64-mingw-ucrt"),
+      ])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0-x64-mingw-ucrt"])
+    end
+  end
+
+  it "falls back to the lock full_name when every manifest row is for another platform (task-436)" do
+    with_runtime_scope_definition(runtime_scope_lock(nil)) do |definition|
+      manifest = runtime_scope_manifest([
+        runtime_scope_gem("sparc-solaris-2.8", "foo-0.1.0-sparc-solaris-2.8"),
+      ])
+      Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0"])
+    end
+  end
+
+  it "takes the first row when every manifest platform is empty (task-436)" do
+    with_runtime_scope_definition(runtime_scope_lock(nil)) do |definition|
+      manifest = runtime_scope_manifest([
+        runtime_scope_gem("", "foo-0.1.0"),
+        runtime_scope_gem("", "foo-0.1.0-second"),
+      ])
       Celerite::Commands.runtime_scope_full_names(definition, manifest).should eq(["foo-0.1.0"])
     end
   end

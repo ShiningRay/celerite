@@ -1719,21 +1719,27 @@ module Celerite
       scope.sort.uniq
     end
 
-    # task-435: the cumulative manifest can hold several platform variants of
-    # the same name/version (`foo-1.0.0` and `foo-1.0.0-x86_64-linux-gnu`).
+    # task-435/436: the cumulative manifest can hold several platform variants
+    # of the same name/version (`foo-1.0.0` and `foo-1.0.0-x86_64-linux-gnu`).
     # Keying only by name+version collapsed them onto whichever row sorted
     # first, usually the ruby one, so the adapter scoped a variant the lock did
-    # not select. Resolve the lock spec's platform instead:
+    # not select. Resolve the lock spec's platform in the same order as
+    # `best_match_locked_specs`, which prefers native rows over the ruby row:
     #
     #   1. the manifest row whose platform string equals the locked platform;
-    #   2. the virtual `ruby` row;
-    #   3. the closest native row, with the same specificity rule as
-    #      `best_match_locked_specs`.
+    #   2. the closest matching native row (`Gem::Platform#match?`), with the
+    #      same specificity rule as `best_match_locked_specs`;
+    #   3. the virtual `ruby` row, only when no native row matched.
     #
-    # A manifest whose entries carry no platform information degrades to the
-    # old name+version behaviour. Returning nil makes the caller fall back to
-    # `spec.full_name`, preserving the fail-closed "lock gem not installed"
-    # path instead of activating a guessed variant.
+    # Rows whose `platform` is the empty string carry no platform information
+    # and degrade to the old name+version behaviour (first match). A row with
+    # the `platform` key absent never reaches this method:
+    # `RuntimeManifest.parse_gem` rejects it as a `ParseError`
+    # (`runtime_manifest.cr:717`, strict `fetch_key` at `:753-762`), and `load`
+    # surfaces that as a reason; only the empty string degrades. Returning
+    # nil makes the caller fall back to `spec.full_name`, preserving the
+    # fail-closed "lock gem not installed" path instead of activating a
+    # guessed variant.
     private def self.runtime_scope_manifest_full_name(
       spec : Lockfile::Spec,
       gems : Array(Celerite::RuntimeManifest::RuntimeGem),
@@ -1747,17 +1753,17 @@ module Celerite
       if exact = candidates.find { |gem| gem.platform == target }
         return exact.full_name
       end
-      if ruby = candidates.find { |gem| gem.platform == "ruby" }
-        return ruby.full_name
-      end
 
       native = candidates.select do |gem|
         platform = Gem::Platform.new(gem.platform)
         !platform.ruby? && platform.match?(local_platform)
       end
-      native.min_by? do |gem|
+      best = native.min_by? do |gem|
         Gem::Platform.platform_specificity_match(Gem::Platform.new(gem.platform), local_platform)
-      end.try(&.full_name)
+      end
+      return best.full_name if best
+
+      candidates.find { |gem| gem.platform == "ruby" }.try(&.full_name)
     end
 
     # Returns true when the locked spec is installed/available for read-only commands.
