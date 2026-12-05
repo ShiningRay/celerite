@@ -1,0 +1,5 @@
+#!/usr/bin/env ruby
+# task-470 shebang probe: reached through `bin/resprobe.bat` on PATH.
+STDOUT.sync = true
+puts "BODY-RAN"
+puts "ARGV=" + ARGV.join(",")

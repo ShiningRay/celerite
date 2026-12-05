@@ -1,0 +1,1 @@
+# task-470 exec-resolution differential fixture: extensionless `bin/resprobe` (Ruby shebang) and `bin/plainprobe` (no shebang) with a Ruby `bin/resprobe.bat` wrapper; the spec deletes or replaces the wrapper to exercise the no-wrapper 127 and non-Ruby .bat exit-0 cases on both bundler sides.

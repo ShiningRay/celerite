@@ -2405,6 +2405,25 @@ module Celerite
         if !loadable && (wrapper = script_wrapper_path(resolved, env.ruby_exe))
           resolved = wrapper
         end
+        # `Bundler.which` never resolves an extensionless script (bundler.rb
+        # :477-497): it tries `EXECUTABLE_EXTS` in each PATH directory and
+        # requires a regular file. The bare-name-first lookup above is kept for
+        # the `Kernel.load` path, but the reference's extension pass still
+        # decides the exec target and the not-found case: a non-Ruby `.bat`
+        # sibling must win once loading is ruled out, and with no extension
+        # candidate at all the command is not found (127) instead of being
+        # handed to CreateProcess (Win32 error 1 -> internal error, task-470
+        # A/B/C).
+        if {{ flag?(:windows) }} && !command.includes?('/') && !command.includes?('\\')
+          which = which_executable(command, process_env["PATH"]? || "")
+          if which.nil?
+            stderr.puts "bundler: command not found: #{command}"
+            stderr.puts "Install missing gem executables with `bundle install`"
+            return 127
+          elsif !loadable
+            resolved = which
+          end
+        end
         executable : String
         exec_args : Array(String)
         via_shell = false
@@ -2662,6 +2681,25 @@ module Celerite
           return candidate if File.file?(candidate)
         end
       end
+      nil
+    end
+
+    # `Bundler.which`'s extension pass (`lib/bundler.rb:477-497`): PATH
+    # directories in order, `EXECUTABLE_EXTS` (".exe .com .cmd .bat" on the
+    # Windows hosts this profile targets) in order inside each directory, and
+    # the bare name is never a candidate. Ruby's `File.executable?` accepts
+    # every extension in `EXECUTABLE_EXTS` on Windows, so `File.file?` is the
+    # equivalent filter here.
+    private def self.which_executable(command : String, search_path : String) : String?
+      {% if flag?(:windows) %}
+        search_path.split(";").each do |dir|
+          next if dir.empty?
+          {".exe", ".com", ".cmd", ".bat"}.each do |suffix|
+            candidate = File.join(dir, command + suffix)
+            return candidate if File.file?(candidate)
+          end
+        end
+      {% end %}
       nil
     end
 

@@ -1,0 +1,4 @@
+# task-470 no-wrapper probe: no shebang and no `.bat` companion, so
+# `Bundler.which` cannot see it and the reference reports 127.
+STDOUT.sync = true
+puts "PLAIN-RAN"
