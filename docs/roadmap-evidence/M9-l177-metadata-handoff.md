@@ -118,7 +118,7 @@ Syntax OK
 ## 10. task-401 增量：checksum 与 original_platform 进入计划（基准 `783511c`）
 
 - 结论：`InstallPlan` 现携带 `checksum`（已校验的 64 位小写 hex，可能为 nil）与 `original_platform`；`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作统一承载与三处 Ruby 读包，L183 未达成。
-> 已被 task-467（A）推翻/取代：L177 剩余差异现为零；`docs/roadmap.md:177` 已勾选，逐子句判定与 D1–D8 见本文件 §task-467。
+> 已被 task-467（A）推翻/取代：L177 的 Ruby 侧重复读取点已归零；子句「解包共用计划」仍为部分闭合（见 §task-467 D3/D7）；`docs/roadmap.md:177` 已勾选。
 - 修前：`src/celerite/install_plan.cr:25` `SCHEMA_VERSION = 2`，无 checksum/original_platform getter；`src/celerite/static_gemspec.cr:43-50` 的 `ROOT_KEYS` 无 `original_platform`，legacy 平台走 `unknown_key`；`src/celerite/downloader.cr:160-181` 校验后丢弃 hex；`src/celerite/installer.cr:202` 的 `from_gem(gem_file)` 没有 checksum 通道。
 - 修后：
   1. `src/celerite/install_plan.cr:39` `SCHEMA_VERSION = 3`；`:74-75` 两个 getter；`:111` 构造参数默认 nil；`:121` 用 `Celerite::Checksum.normalize_hex` 规范化，非法值置 nil 而不是让安装失败。无新增可变容器，深度不可变性质不变。
@@ -192,13 +192,14 @@ Syntax OK
 - 用例：`spec/m9_l177_spec_memo_spec.cr` 4 examples；父提交同 spec `2 failures`（用例① `{"open"=>2,"verify"=>2}`）。
 - L177 仍不勾（`docs/roadmap.md:177` 为 `- [ ]`），(a)–(e) 子句未闭合；其他读包点状态见 `## task-427`。
 > 已被 task-467（A）推翻/取代：旧「L177 仍不勾、(a)–(e) 未闭合」不再成立；逐子句判定与 D1–D8 见本文件 §task-467。
+
 ## task-467：终裁 A（可勾 L177，附 D1–D8 强制披露）
 
 - 裁定：翰林院 task-467 在 `17c0b9b`（含 task-466 的探针心跳正对照）终裁判 **A（可勾）**。`docs/roadmap.md:177` 由 task-468 勾选；M9 未完成，`docs/roadmap.md:183` 未达成。
 - t462 判 B 的两条依据及消除：
   1. 「4.0.24 插件 payload 内容口径仍有 2 读」：task-463 改按内容口径归一（仅剥白名单内 16-hex 前缀、raw 行数 == 归一命中数）重测，同一命令 4.0.24 插件 `open=0 verify=0`；plain/binstub 仍 `1/1`，无回归。
   2. 「门禁按 basename 过滤，漏计 downloads 副本，证据不可信」：task-463 归一后 downloads 副本与 vendor 副本同桶计数，盲点消除；task-466 再补 `probe-loaded` 心跳正对照，0/0 不再是无探针假绿。
-  2.7.2 插件那一次 payload 读由 task-465 把同一 gem 的两次解包收敛为一次：`open 2 → 1`、`verify 0 → 0`。一次 open 即一次 Ruby `extract_files` 载荷解包读，本身不可消。
+  3. 2.7.2 插件那一次 payload 读由 task-465 把同一 gem 的两次解包收敛为一次：`open 2 → 1`、`verify 0 → 0`。一次 open 即一次 Ruby `extract_files` 载荷解包读，本身不可消。
 - 逐子句判定（`docs/roadmap.md:177`）：
 
   | 子句 | 判定 | 依据 |
