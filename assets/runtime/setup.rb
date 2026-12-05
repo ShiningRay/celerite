@@ -201,10 +201,12 @@ module CeleriteRuntime
         fail!("#{context}.name mismatch: #{spec.name.inspect} != #{name.inspect}")
       end
 
-      # task-439: a native gem's compiled artifacts live in `extension_dir`,
-      # which RubyGems' `full_require_paths` appends to the gem's
-      # `require_paths`. Stage it first so the lib unshifts below leave it
-      # immediately after this gem's lib entries (`[lib, extension_dir, ...]`).
+      # task-439/task-478: a native gem's compiled artifacts live in
+      # `extension_dir`, which RubyGems' `full_require_paths` appends after the
+      # gem's `require_paths`. Stage it first, then unshift the require paths in
+      # reverse declaration order: repeated `unshift` reverses its argument
+      # order, so the reversed iteration leaves the final sequence equal to
+      # RubyGems' (`[require_paths..., extension_dir]`).
       # A recorded dir that no longer exists is skipped with one diagnostic
       # instead of aborting the whole activation; a null/empty/non-String
       # value keeps the historical no-op.
@@ -219,7 +221,7 @@ module CeleriteRuntime
         end
       end
 
-      spec.require_paths.each do |relative|
+      spec.require_paths.reverse_each do |relative|
         dir = File.expand_path(relative, gem_dir)
         fail!("require_path missing for #{name}: #{dir}") unless File.directory?(dir)
         $LOAD_PATH.unshift(dir) unless $LOAD_PATH.include?(dir)
