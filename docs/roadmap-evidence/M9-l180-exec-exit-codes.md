@@ -18,18 +18,26 @@
 - 修法：`src/celerite/cli/commands_install.cr:2408-2425` 在 `loadable`/wrapper 判定后，对裸命令（无 `/`、`\`）按参考顺序再走一次 `which_executable`（`:2693-2710`，PATH 目录外层、`.exe .com .cmd .bat` 内层、`File.file?`）；无命中即打印两行 127 文案并返回 127，不再交给 CreateProcess。`Kernel.load` 路径仍保留裸脚本（`:2430`），与 `exec.rb:23` 的先剥 `.bat` 再加载一致。
 - 红/绿：父提交上该 spec 断言 `reference=127 celerite=1`（`RED_EXIT=1`，本节首行即失败信息）；修后 `reference=127 celerite=127`，stdout/stderr 归一化后相等（`GREEN_EXIT=0`）。
 
-## B. 非 Ruby 内容 `.bat`（参考 0，修后 0）
+## B. 非 Ruby 内容 `.bat`（参考 0，修后 0；父提交按变体分列）
 
-夹具把 `bin/resprobe.bat` 内容替换为 `@echo off` + `echo WRAPPER-NONRUBY`（脚本 `bin/resprobe` 仍带 Ruby shebang）。
+- B-resprobe：`bin/resprobe.bat` 内容替换为 `@echo off` + `echo WRAPPER-NONRUBY`（脚本 `bin/resprobe` 仍带 Ruby shebang），命令为 `resprobe`。
+- B-alt-plainprobe：在无 shebang 的 `bin/plainprobe` 旁新增非 Ruby 的 `bin/plainprobe.bat`（内容同上），命令为 `plainprobe`。
 
-| 侧 | 命令 | exit | stdout | stderr |
-| --- | --- | --- | --- | --- |
-| 参考 4.0.24 | `ruby <bundler>/exe/bundle exec resprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
-| celerite（修后） | `bin/celerite.exe exec resprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
-| celerite（父提交） | 同上 | 1 | （空） | 同 A 的 Win32 internal error（指向无扩展名的 `resprobe`） |
+task-475 于 2026-12-06 复跑：干净 worktree 以 `2190940` 构建父二进制、以 `058f759` 构建子二进制，按上面两个变体各跑一次，原始 exit/stdout 如下（stdout 均为 CRLF）。
 
-- 参考为何 0：`which` 找到 `resprobe.bat`；`directly_loadable?` 因 wrapper 头 32 字节不含 ruby 可执行名而 false（`cli/exec.rb:96-109`），于是 `kernel_exec` 直接执行 `.bat`；批处理内容合法，`echo` 后 exit 0。不是 `2>nul` 吞错，也不是 spawn 失败：stdout 确实输出 `WRAPPER-NONRUBY`。
-- 结论：**跟随**。修前 celerite 的 1 来自自身「裸名优先 + wrapper 头判定后落入 CreateProcess」的解析缺陷，不是脚本真实错误；执行用户 PATH 上的 `.bat` 正是 `bundle exec` 的意图，跟随不会掩盖错误。因此不登记「已声明差异」。
+| 变体 | 侧 | 命令 | exit | stdout | stderr |
+| --- | --- | --- | --- | --- | --- |
+| B-resprobe | 参考 4.0.24 | `ruby <bundler>/exe/bundle exec resprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
+| B-resprobe | celerite（修后） | `bin/celerite.exe exec resprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
+| B-resprobe | celerite（父提交 2190940） | 同上 | 0 | `BODY-RAN` + `ARGV=` | （空） |
+| B-alt-plainprobe | 参考 4.0.24 | `ruby <bundler>/exe/bundle exec plainprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
+| B-alt-plainprobe | celerite（修后） | `bin/celerite.exe exec plainprobe` | 0 | `WRAPPER-NONRUBY` | （空） |
+| B-alt-plainprobe | celerite（父提交 2190940） | 同上 | 1 | （空） | `celerite internal error: Error executing process: '<APP>\bin\plainprobe': <APP>\bin\plainprobe 不是有效的 Win32 应用程序。` |
+
+- 父提交在 B-resprobe 上 exit 与参考同为 0，但 stdout 不一致：父侧凭裸名优先级直接 `Kernel.load` 了带 Ruby shebang 的 `bin/resprobe`，绕过参考 `which` 选中的 `resprobe.bat`，故输出 `BODY-RAN`/`ARGV=` 而非 `WRAPPER-NONRUBY`。**这本身是父版本的错误行为，由本提交修复**；子侧两侧 exit/stdout 逐字节一致。
+- 父提交在 B-alt-plainprobe 上 exit 1：`bin/plainprobe` 无 shebang，父侧仍把裸名交给 CreateProcess，得到上述 Win32 internal error；参考经 `which` 找到 `plainprobe.bat` 并执行它，exit 0。原表「父 B EXIT=1」只对这一变体成立，不能记到 B-resprobe。
+- 参考为何 0：`which` 找到 `.bat`；`directly_loadable?` 因 wrapper 头 32 字节不含 ruby 可执行名而 false（`cli/exec.rb:96-109`），于是 `kernel_exec` 直接执行 `.bat`；批处理内容合法，`echo` 后 exit 0。不是 `2>nul` 吞错，也不是 spawn 失败：stdout 确实输出 `WRAPPER-NONRUBY`。
+- 结论：**跟随**。B-resprobe 的错误输出与 B-alt 的 1 都来自父侧「裸名优先 + wrapper 头判定后落入 CreateProcess」的解析缺陷，不是脚本真实错误；执行用户 PATH 上参考可见的 `.bat` 正是 `bundle exec` 的意图，跟随不会掩盖错误。因此不登记「已声明差异」。
 
 ## C. Ruby shebang 差分
 
@@ -60,6 +68,12 @@
 - 已消除的既有分歧（同为 127 / 0，不再是「已声明差异」）：task-451 节记录的「无 wrapper 1 vs 127」与「非 Ruby `.bat` 1 vs 0」。
 - 仍为未覆盖/未验证：POSIX shebang 语义、POSIX 信号语义；Windows 的 `.exe`/`.com` 同名兄弟与 `.cmd` wrapper 头判定未新增用例；`bundle exec foo.rb` 这类带扩展名裸命令的 126/127 归类未测。
 - 本文件不勾 `docs/roadmap.md` 任何条目；L180 仍未完成（缺 POSIX 侧与信号差分）。
+
+### caveats（task-475 补记）
+
+- `127` 分支也覆盖「可加载的裸名」（C4）：`bin/resprobe` 带 shebang 但没有 `.bat` 时，父提交 celerite 会按 shebang 执行并 exit 0；修后与参考同为 127。这是相对父提交的行为变更，方向与参考一致，已由上节 C4 的红/绿固定。
+- 新增的 `which_executable`（`src/celerite/cli/commands_install.cr:2693-2707`）硬编码 `.exe/.com/.cmd/.bat`，未读取参考的 `Bundler::EXECUTABLE_EXTS`（`lib/bundler.rb:492`）。`.com` 是父版 `find_executable`（父提交 `src/celerite/cli/commands_install.cr:2654-2668`，后缀为 `""/.bat/.cmd/.exe`）未覆盖、本提交新增的可达扩展名；本机未构造 `.com` 同名兄弟用例，标「未验证」。
+- Windows 下 shebang 不可独立观测：C1–C3 均经 `.bat` wrapper 的 `Kernel.load` 执行，脚本首行 shebang 只当注释；三者输出相同是实测事实，不代表 shebang 解释器语义已验证（POSIX 侧未测）。
 
 ## 门禁（本次原始输出摘要，详见 `docs/compat-evidence/2026-12-03.md` §task-470）
 
