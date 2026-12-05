@@ -456,3 +456,57 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 - 验收：`spec/m9_runtime_adapter_spec.cr:304` 四步（foo+bar 锁双 gem → 删 bar 后 lock 无/manifest 有 → bundle exec `bar=absent` → manifest 模式 stdout 逐字节/loaded 集合/安装根 `$LOAD_PATH` 集合与参考一致，不断言序列）。父提交同 example 红：`bar=present` 且 loadpath 含 `gems/bar-0.1.0/lib`，`1 examples, 1 failures`。
 - 门禁：format 0 / build 0 / adapter spec `5 examples, 0 failures, 1 pending` / 回归 `60 examples, 0 failures` / claims 304 up to date / 两个 diff-check 0。
 - 未勾 `docs/roadmap.md:179`，未声称 L179 闭合或 M9 完成；风险见 `docs/compat-evidence/2026-12-03.md` 的 `## task-432`。
+
+## task-446 L179 裁定（B 不可勾）
+
+- 日期：2026-12-05；执行人：工部尚书 gongbu-t446（首辅分派 task-446，纯文档）。
+- 基线：`HEAD == origin/main == 20d6e702be8e81435e703c6312497b3089975586`（`git rev-parse HEAD`；开工 `git fetch origin` + `git pull --ff-only` 后 `Already up to date`，tracked 干净）。
+- 裁定：**B（不可勾）**。理由：`docs/roadmap.md:179` 子句「逐步实现 `Bundler.setup`/`require`/`definition` 所需语义」中 `Bundler.definition` 零实现；「避免无条件加载完整 `bundler/setup`」只在 `CELERITE_RUNTIME=manifest` 时成立，默认 `celerite exec` 仍注入 `-rbundler/setup`。
+- 本轮**不勾选** `docs/roadmap.md:179`；该文件未改，177/179/180/181 仍为 `- [ ]`。
+
+### 子句判定
+
+| 子句 | 判定 | 依据 |
+| --- | --- | --- |
+| S1 版本化 runtime manifest | 满足 | `format=celerite-runtime-manifest/1` + `schema_version`；task-416/419/423/440 |
+| S2 小型 Ruby 适配层 | 满足 | `assets/runtime/setup.rb` opt-in；task-420/432/437/439 |
+| S3 仅激活 gem | 部分 | 激活路径成立，但 `Gem.loaded_specs` 仅 `||=`、未设 `activated`；范围外条目处理有限 |
+| S4 设置 load path | 满足 | `require_paths` + `extension_dir`；task-420/439 |
+| S5 执行 `Kernel.require` | 满足 | `require_features` 逐项 `Kernel.require`，`LoadError` fail-closed |
+| S6 `Bundler.setup`/`require`/`definition` 语义 | 部分 | `setup`/`require` 的窄路径有；`Bundler.definition` 零实现 |
+| S7 避免无条件加载完整 `bundler/setup` | 部分 | 仅 `CELERITE_RUNTIME=manifest`；默认 `celerite exec` 仍注入 `-rbundler/setup` |
+
+### 强制披露（18 条）
+
+1. **D1 opt-in**：manifest 运行时仅 `CELERITE_RUNTIME=manifest` 启用；默认仍走 Bundler。
+2. **D2 与 Bundler 语义差异**：适配层不等价于 `Bundler.setup`；group/platform/development 等语义未实现。
+3. **D3 环境**：仅 Windows x64-mingw-ucrt、Ruby 4.0.6 / RubyGems 4.0.16 实测；其它平台未验证。
+4. **D4 原生扩展**：未真实加载 native `.so`；task-439 e2e 用 `.rb` 冒充 `native_demo_ext`。
+5. **D5 逐 gem 元数据读取**：适配层仍对每条 `Gem::Specification.load`（`assets/runtime/setup.rb`），与 `docs/roadmap.md:183`「常规 `.gem` 安装只需要一次元数据读取」相反。
+6. **D6 `Gem.loaded_specs`**：仅 `||=` 写入，不设 `activated`；「`full_require_paths` 未同步」经实测不成立，不得写成事实。
+7. **D7 manifest 字段**：`checksum`/`metadata_source`/`generated_at` 等字段运行期未消费。
+8. **D8 fallback 条目**：`metadata_source: "fallback"` 只保证最小记录，不保证完整 spec 字段。
+9. **D9 scope**：仅覆盖 `GEM` 源；path/git 等源不在 scope，且经 ENV 传递受大小限制。
+10. **D10 lock digest**：只在 `exec` 校验；install/其它入口不校验。
+11. **D11 无锁 fail-closed**：仅 manifest 分支；exit 5 直接 `return`，无具名错误类。
+12. **D12 `docs/roadmap.md:183`**：未达成（一次元数据读取、Ruby 应用无需完整 Bundler 的目标仍被默认路径阻断）。
+13. **D13 M9**：未完成。
+14. **D14 版本化**：只覆盖 `format`/`schema_version` 与 manifest 结构，不覆盖 Ruby/Bundler 语义版本协商。
+15. **D15 锁**：manifest 锁未做跨进程并发压测。
+16. **D16 更新面**：仅 `publish` 更新 manifest；其它入口不更新。
+17. **D17 证据缺口**：task-437/439 此前无独立证据小节，本 task-446 已补（见 `docs/compat-evidence/2026-12-03.md` 的 `## task-437`、`## task-439`）。
+18. **D18 manifest 分支前置**：要求 `definition`/`rubygems` 可用；`--disable-gems` 未实测。
+
+### 若勾选所需的最小补齐
+
+1. 真实 native `.so`：编译、安装、`require` 端到端加载并断言。
+2. 多版本/默认 gem 共存：同名 default gem、多 platform 变体的激活与 `Gem.loaded_specs` 语义。
+3. fallback 条目的运行期激活（`metadata_source: "fallback"`）。
+4. `Bundler.definition`/groups/platforms 语义的最小实现与差分。
+5. 默认 `celerite exec` 路径去除无条件 `-rbundler/setup`。
+6. manifest 作为单一事实源：运行期不再逐 gem `Gem::Specification.load`，对齐 `docs/roadmap.md:183`。
+7. scope 源边界（`GEM` 之外的 path/git）与 ENV 大小限制的明确行为。
+8. 跨平台/ABI 支持与 CI 矩阵。
+9. manifest 锁/并发的跨进程压测。
+
+在上述补齐并取得可复现证据前，`docs/roadmap.md:179` 保持 `- [ ]`；本节不构成 L179/L180/L183 达成或 M9 完成的声明。
