@@ -918,6 +918,18 @@ module Celerite
           # post-install message after the summary. The inferred
           # `bundler-source-<type>` dependency becomes a registered plugin and
           # is dropped from the lockfile (`plugin/dsl.rb:39-49`; measured).
+          #
+          # task-456: the three `write_installed_spec` calls below unpack a
+          # `.gem` this run already staged and planned. Index the plan metadata
+          # by full name so the plugin path reuses it, exactly like the publish
+          # above (`StagedInstall#stage_install` -> `plan.metadata_yaml`); an
+          # absent entry keeps the bridge's package-read fallback.
+          plugin_plan_yaml = {} of String => String
+          prepared.each do |prepared_gem|
+            if metadata = prepared_gem[:staged].try(&.plan).try(&.metadata_yaml)
+              plugin_plan_yaml[prepared_gem[:spec].full_name] = metadata
+            end
+          end
           bundle_root = gem_root
           specs.select(&.source_type.==("PLUGIN")).each do |spec|
             next if installer.installed?(spec.name, spec.version.to_s, spec.platform)
@@ -936,7 +948,7 @@ module Celerite
                 full = File.basename(gem_file, ".gem")
                 gems_dir = File.join(root, "gems", full)
                 next if Dir.exists?(gems_dir)
-                bridge.write_installed_spec(gem_file, File.join(root, "specifications", "#{full}.gemspec"), gems_dir, unpack: true)
+                bridge.write_installed_spec(gem_file, File.join(root, "specifications", "#{full}.gemspec"), gems_dir, unpack: true, metadata_yaml: plugin_plan_yaml[full]?)
               end
             end
             if plugin_type = spec.source_info.try(&.plugin_type)
@@ -962,7 +974,7 @@ module Celerite
               next unless File.file?(gem_file)
               FileUtils.cp(gem_file, File.join(plugin_root, "cache", "#{full_name}.gem"))
               temp_gem_dir = File.join(plugin_root, "gems", full_name)
-              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), temp_gem_dir, unpack: true)
+              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), temp_gem_dir, unpack: true, metadata_yaml: plugin_plan_yaml[full_name]?)
               # 2.7.2 leaves the unpacked plugin gem under `.bundle/plugin/gems`;
               # 4.0.24 keeps only the cache and the generated specification.
               locked_bundler = definition.lockfile_exists? ? definition.lockfile!.bundler_version : nil
@@ -982,7 +994,7 @@ module Celerite
               full_name = File.basename(gem_file, ".gem")
               gems_dir = File.join(plugin_root, "gems", full_name)
               next if Dir.exists?(gems_dir)
-              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), gems_dir, unpack: true)
+              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), gems_dir, unpack: true, metadata_yaml: plugin_plan_yaml[full_name]?)
             end
           end
 

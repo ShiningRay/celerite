@@ -1295,10 +1295,16 @@ def op_write_installed_spec(payload)
   if payload["unpack"] == "true" && (gem_dir = payload["gem_dir"])
     FileUtils.rm_rf(gem_dir)
     FileUtils.mkdir_p(gem_dir)
-    # Reuse the package that already served the spec when this op read one; a
-    # spec taken from `metadata_yaml` leaves the package spec-less, so that path
-    # still verifies the archive inside `extract_files` exactly as before.
-    (package ||= Gem::Package.new(gem_path)).extract_files(gem_dir)
+    # `extract_files` verifies the whole package unless it already holds a spec
+    # (`package.rb:387`), so plant the plan-derived spec on the lazily-opening
+    # package. The fallback above already did this through
+    # `bridge_cached_spec(gem_path, package)`; a `metadata_yaml` spec used to
+    # leave it nil and made this branch verify the same `.gem` again (task-456).
+    # Extraction still reads the archive itself -- that read is the payload copy,
+    # not a duplicate spec read.
+    package ||= Gem::Package.new(gem_path)
+    package.instance_variable_set(:@spec, spec)
+    package.extract_files(gem_dir)
   end
   # RubyGems writes Ruby-format stub specifications (not Marshal)
   File.binwrite(destination, spec.to_ruby_for_cache)
