@@ -3,6 +3,7 @@
 ## 结论
 
 **L176 按 `docs/roadmap.md:5` 的字面口径勾选。** `docs/roadmap.md:176` 已由 `- [ ]` 改为 `- [x]`，行内文字未改。`[x]` 只表示「已有实现或场景证据」，不表示 M9 或该行全部语义已完整产品化。**L177/L178/L179/L180/L181 未完成；`docs/roadmap.md:183` 未达成；M9 未完成。**
+> 已被 task-467（A）推翻/取代：L177 已于 task-468 勾选；`docs/roadmap.md:183` 仍未达成。本节「L177 未完成」仅为 task-404 时点结论。
 
 本审计为 docs-only：只落审计文档、取代指针与 `docs/compat-evidence/2026-12-03.md` 的 task-404 小节；未改 `src/**`、`spec/**`、`script/**`、`.github/**`、`assets/**`、`docs/compat-claims/**`。
 
@@ -30,12 +31,14 @@
 2. **D2 计划本体几乎无消费者。** `src/celerite/installer.cr:232` 只用 `static_plan.plan.try(&.metadata_yaml)`；executables 仍取桥返回值 `:267` `executable_names = written.executables`；extensions/plugins/bin stub 仍走桥路径。`@last_install_plan`（`src/celerite/installer.cr:33` getter，`:45`/`:136`/`:192`/`:231` 赋值或置 nil）在 `src/` 内无读取调用点；`spec/m9_metadata_yaml_bridge_spec.cr:255`、`:297`、`:305` 有三处断言读取，属测试证据，不是生产消费。
 3. **D3 Fallback 在安装层无对外信号。** `src/celerite/installer.cr` 不读取 `static_plan.fallback` 的 code/detail；fallback 原因不落安装日志、不进 stdout/JSON、不影响退出码。`StaticGemspec`/`GemPackage` 内部保留 fallback 记录，但对用户/调用方不可见。
 4. **D4 同一 `.gem` 一次安装仍多次读。** Crystal 侧：`src/celerite/gem_package.cr:37`/`:116` 对同一包打开两趟（结构扫描 + rewind 后提取 metadata）；`src/celerite/installer.cr:257` `extract_payload(gem_file, gem_dir)` 再次解 data.tar.gz。桥/Ruby 侧：`assets/bridge/server.rb:1263` `op_generate_bin_stubs` 读包、`:1306`+`:1315` `op_generate_plugins` 读包、`:1367` `op_build_extension` 读包；升级/reinstall 路径 `src/celerite/installer.cr:216` → `:583-584` `read_spec` → `assets/bridge/server.rb:1153` `op_read_gem_spec` 再读包。bin stubs 仅在 gem 有 executables 时触发（`src/celerite/installer.cr:274`），plugins 无条件触发（`:320`），extension 仅在 `written.extensions` 非空时触发（`:297`）。`docs/roadmap.md:183`「常规 `.gem` 安装只需要一次元数据读取」未达成，归 L177/L183。
+> 已被 task-467（A）推翻/取代：D4 旧读点清单中 `server.rb:1263` binstub、`:1306`/`:1315` plugins、`:1367` build_extension 三处已分别由 task-422/425/427 消除；`remove_installed` 属非安装主路径，未消。
 5. **D5 覆盖收窄（均 fail-closed）。** `src/celerite/gem_package.cr:67-73` 对 tar typeflag `L`/`x`/`g` 直接 `corrupt_tar` fallback；`src/celerite/static_gemspec.cr:190-196` 拒绝 YAML alias/anchor；`:419-420`/`:445-453` `signing_key` 非空或带非 plain 标量 tag 即 `unsupported_tag` fallback。`MAX_DEPTH=8`/`MAX_ENTRIES=4096`/`MAX_NODES=100_000`（`:32-34`）及 root/tag/未知事件检查（`:246`/`:250-255`）同样收窄静态子集。超出子集不报错成功，而是显式回退 Ruby（S4）。
 6. **D6 例数漂移，引用绿灯前须重跑。** 历史文档曾记 `spec/static_gemspec_spec.cr` 23 例、`spec/downloader_spec.cr` 9 例；当前文件实计 `static_gemspec_spec.cr` 27 例、`downloader_spec.cr` 10 例、`gem_package_spec.cr` 8 例（`Select-String '^\s*it "'`；其中 `gem_package_spec.cr` 有 1 例依赖被 `.gitignore` 忽略的 `pkg/*.gem`，干净 checkout 行为可能不同）。引用任一历史绿灯前须在目标环境重跑对应 spec。
 
 ## 结论句
 
 L176 已按字面口径勾选；L177/L178/L179/L180/L181 未完成；`docs/roadmap.md:183` 未达成；M9 未完成。（已被 task-413 取代，见 `docs/roadmap-evidence/M9-l178-closure-audit.md`）
+> 已被 task-467（A）推翻/取代：L177 已勾选（task-468）；L179/L180/L181 与 `:183` 仍未达成。
 
 ## 门禁
 

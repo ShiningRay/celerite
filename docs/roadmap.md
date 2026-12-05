@@ -174,13 +174,14 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 任务：
 
 - [x] 下载时流式 SHA-256；Crystal 读取 `.gem` 容器、解出 `metadata.gz`，对可证明静态的 gemspec YAML 子集生成一次不可变安装计划。动态 gemspec、非标准 Marshal 或安全敏感边界显式回退 Ruby，不静默降级。
-- [ ] 安装计划统一承载 spec 字段、依赖、executables、extensions、checksum、平台和文件操作；解包、binstub、installed-spec 和扩展构建共用计划，禁止同一 `.gem` 被多个 Ruby 调用重复读取。
+- [x] 安装计划统一承载 spec 字段、依赖、executables、extensions、checksum、平台和文件操作；解包、binstub、installed-spec 和扩展构建共用计划，禁止同一 `.gem` 被多个 Ruby 调用重复读取。（task-467 终裁 A；实测与口径见 `docs/roadmap-evidence/M9-l177-metadata-handoff.md` §task-467；强制披露 D1–D8：计数仅 Ruby bridge 探针口径、0/0 非零总读取、2.7.2 仍一次载荷解包读、第三方 `source.install` 未测量、计划不含安装动作；M9 未完成，`:183` 未达成。）
 - [x] 流式 gzip/tar、逐文件路径/权限/大小检查、临时目录、原子 rename、失败清理；有界 Fiber worker 处理下载/校验/解包，扩展构建独立有序执行并传递 `build.<gem>`/target-rbconfig。
 - [ ] Crystal 生成版本化 runtime manifest；小型 Ruby 适配层仅激活 gem、设置 load path 和执行 `Kernel.require`。逐步实现 `Bundler.setup`/`require`/`definition` 所需语义，避免无条件加载完整 `bundler/setup`。
 - [ ] 为 `bundler/inline`、嵌套 exec、Ruby shebang、`disable_exec_load`、信号和退出码保留差分；公开 Ruby 对象未覆盖的部分继续使用明确的参考兼容路径。
 - [ ] 基准覆盖 `bundle exec ruby app.rb`、直接 `ruby -r.../setup`、冷/热安装、原生扩展、失败恢复及磁盘写入；不能仅用 lock 解析微基准证明安装提速。
 
 验收：常规 `.gem` 安装只需要一次元数据读取；原生扩展仍由真实 Ruby 工具链构建；目标 fixture 的 Ruby 应用无需完整 Bundler 即可加载，且安装文件内容/权限、运行结果和失败清理与参考一致。任何性能下降或兼容回归均阻止合入。
+> task-467 状态：Ruby 侧读取已收敛（plain/fallback/native 1/1、4.0.24 插件 0/0、2.7.2 插件 1/0）；L179–L181 未完成，本行不勾。
 
 ### M10：可选 Ruby 原生扩展嵌入 spike
 

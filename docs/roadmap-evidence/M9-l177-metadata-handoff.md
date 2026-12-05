@@ -6,6 +6,7 @@
 - 同一次安装里，旧路径在 `installer.cr:202` 先发一次 `read_gem_spec`（Ruby 读一遍 `.gem` 的 metadata）且丢弃结果，随后 `write_installed_spec` 再由 Ruby 读一遍 `.gem`。本任务删掉前一次调用，改由已解析的静态计划提供 YAML。**每装一个 Static `.gem`，Ruby 侧 metadata 读取少一次。**
 - `docs/roadmap.md:176-181` 一行未勾。L177 仍缺文件操作统一承载；`generate_bin_stubs`、`generate_plugins`、`build_extension` 仍以 `gem_path` 为入口各自读包，L183「常规 `.gem` 安装只需要一次元数据读取」未达成。（已被 task-404 取代，见 `docs/roadmap-evidence/M9-l176-closure-audit.md`）
 - task-401（基准 `783511c`）补齐计划字段：`checksum`（下载层校验过的 64 位小写 hex）与 `original_platform`（legacy RubyGems 平台）进入 `InstallPlan`，`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作与上述三处 Ruby 读包，见第 10 节。
+> 已被 task-467（A）推翻/取代：`docs/roadmap.md:177` 已勾选。旧「L177 剩余差异只在文件操作与三处 Ruby 读包」中，`generate_bin_stubs`/`generate_plugins`/`build_extension` 三处读包已由 task-422/425/427 消除；文件操作按 D7 口径由计划 `payload_entries` 承载（`src/celerite/install_plan.cr:35-43`）。
 
 ## 2. 改动前（基线 `e9a5ab7`）
 
@@ -106,6 +107,7 @@ Syntax OK
 - L177 已由 task-401 承载的字段：checksum（`src/celerite/downloader.cr:111` `fetch_with_checksum` 返回校验 hex，`src/celerite/installer.cr:229-230` 写入计划）、`original_platform`（`ROOT_KEYS` 白名单内，`src/celerite/static_gemspec.cr:349-359` 解析）。
 - L177 未承载的字段：文件操作统一承载；L183「一次元数据读取」仍差文件操作与上面三处 Ruby 读包。
 - `docs/roadmap.md` 的 `:176`-`:181` 全部保持 `- [ ]`，本任务不勾任何一行。
+> 已被 task-467（A）推翻/取代：本节旧读点清单（`server.rb:1263`/`:1367`/`:1302-1316`、`installer.cr:206`）除 `remove_installed`（非安装主路径）外已由 task-422/425/427/430 消除。
 
 ## 9. 未验证项
 
@@ -116,6 +118,7 @@ Syntax OK
 ## 10. task-401 增量：checksum 与 original_platform 进入计划（基准 `783511c`）
 
 - 结论：`InstallPlan` 现携带 `checksum`（已校验的 64 位小写 hex，可能为 nil）与 `original_platform`；`SCHEMA_VERSION` 由 2 升 3。L177 剩余差异只在文件操作统一承载与三处 Ruby 读包，L183 未达成。
+> 已被 task-467（A）推翻/取代：L177 剩余差异现为零；`docs/roadmap.md:177` 已勾选，逐子句判定与 D1–D8 见本文件 §task-467。
 - 修前：`src/celerite/install_plan.cr:25` `SCHEMA_VERSION = 2`，无 checksum/original_platform getter；`src/celerite/static_gemspec.cr:43-50` 的 `ROOT_KEYS` 无 `original_platform`，legacy 平台走 `unknown_key`；`src/celerite/downloader.cr:160-181` 校验后丢弃 hex；`src/celerite/installer.cr:202` 的 `from_gem(gem_file)` 没有 checksum 通道。
 - 修后：
   1. `src/celerite/install_plan.cr:39` `SCHEMA_VERSION = 3`；`:74-75` 两个 getter；`:111` 构造参数默认 nil；`:121` 用 `Celerite::Checksum.normalize_hex` 规范化，非法值置 nil 而不是让安装失败。无新增可变容器，深度不可变性质不变。
@@ -155,6 +158,7 @@ Syntax OK
   ```
 
 - 仍未覆盖的 L177 项：文件操作统一承载；`assets/bridge/server.rb:1263` `generate_bin_stubs`、`:1367` `build_extension`、`:1302-1316` `generate_plugins` 仍各自读包；`src/celerite/installer.cr:206` `remove_installed` 仍走 `read_gem_spec`。`docs/roadmap.md:176-181` 保持 `- [ ]`。
+> 已被 task-467（A）推翻/取代：`generate_bin_stubs`/`build_extension`/`generate_plugins` 三处读包已分别由 task-422/427/425 消除；`remove_installed` 不属安装主路径。
 - 未验证：单个 `Downloader` 的 single-flight 等待者收到的是 owner 校验的 hex（`@inflight` key 不含 checksum，属既有语义），未测两调用方 checksum 不同的并发场景；`--no-install` 与缓存命中路径未做端到端 CLI 断言；隐式 YAML 标量只挡数字形状，`true`/日期等未逐一拒绝。
 
 ## task-422：generate_bin_stubs 复用 metadata_yaml、种入 installer package 的 @spec（基准 4eb4ac8）
@@ -170,6 +174,7 @@ Syntax OK
 - 实测：`spec/m9_l177_single_read_spec.cr` 扩到 7 例全绿（本任务 3 例）：① 传 yaml 时 `{"open"=>1,"verify"=>0}`；② 对照不传时 `{"open"=>1,"verify"=>1}`；③ 两条路径 `plugins/` 快照逐文件字节相等，唯一文件 `plugin-gem_plugin.rb` 内容为 `require_relative '../gems/plugin-gem-1.0.0/lib/rubygems_plugin.rb'`。op 级站点计数 `op_generate_plugins` **1 → 0**（元数据可用时；Fallback 仍 1）。
 - 红绿对照：父提交 `ab705de`（与基准 `53d5355` 的三个源文件逐字节相同）同 spec → `7 examples, 1 failures`，红点为用例① `{"open"=>1,"verify"=>1}`；②③ 在父提交仍绿。
 - 边界：本次只消掉一个重复读点。仍未消除：`build_extension`（`server.rb:1383`）、`op_read_gem_spec`（`:1153`，另有用途）、`remove_installed`（`installer.cr` 走 `read_gem_spec`）。`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(e) 扩展构建仍读包）；未声称 L177 闭合 / M9 完成。
+> 已被 task-467（A）推翻/取代：`build_extension` 读点已由 task-427 消除、`op_generate_plugins` 已 0 读；L177 现已勾选（`docs/roadmap.md:177`），D1–D8 见本文件 §task-467。
 
 ## task-427：build_extension 复用 metadata_yaml、消除安装侧最后一个读包点（基准 1a7393b）
 
@@ -177,6 +182,7 @@ Syntax OK
 - 实测：`spec/m9_l177_single_read_spec.cr` 8 → 11 例全绿；`op_build_extension` 站点 `verify 1 → 0`、`open 1 → 0`（元数据可用时）；真实 `bin/celerite.exe install --local` 整包 tally `{"verify"=>2,"open"=>2}`（全部落在 `server.rb:1153 op_read_gem_spec`），扩展真实编译通过，`.so` SHA-256 `e31774ab331c092808c2cc1ba640dba6525b403c1fca7e9dbc830d428a067467`，`gem.build_complete`/`gem_make.out` 存在。
 - 红绿对照：父提交 `1a7393b` 的三源文件放回后同 spec → `11 examples, 1 failures`，红点 `metadata_yaml path verified the package: {"open" => 1, "verify" => 1}`；本任务树内 `11 examples, 0 failures`。
 - 边界：`op_read_gem_spec`（`:1153`，另有用途）与 `remove_installed` 仍读包；`docs/roadmap.md:183` 未达成、`:177` 仍 `- [ ]`（五子句未新闭合，(c)(e) 之外仍无统一文件操作载体）；未声称 L177 闭合 / M9 完成；未在 POSIX/CI 复跑真实编译，`.so` 字节比较的有效范围限本机同 ABI。
+> 已被 task-467（A）推翻/取代：旧「五子句未新闭合」「`:177` 仍 `- [ ]`」不再成立；逐子句判定见本文件 §task-467（解包共用计划仍判「部分」，见 D3）。
 
 ## task-430（S4）：bridge 客户端记忆化读包，native_suffix 二次读取消除
 
@@ -185,3 +191,30 @@ Syntax OK
 - 改法：`src/celerite/bridge/client.cr:1246 read_gem_spec` 以 path+size+mtime(ms) 做 Client 生命周期内记忆化，Mutex 保护，文件不存在不缓存，返回 `JSON::Any` 视为共享只读。
 - 用例：`spec/m9_l177_spec_memo_spec.cr` 4 examples；父提交同 spec `2 failures`（用例① `{"open"=>2,"verify"=>2}`）。
 - L177 仍不勾（`docs/roadmap.md:177` 为 `- [ ]`），(a)–(e) 子句未闭合；其他读包点状态见 `## task-427`。
+> 已被 task-467（A）推翻/取代：旧「L177 仍不勾、(a)–(e) 未闭合」不再成立；逐子句判定与 D1–D8 见本文件 §task-467。
+## task-467：终裁 A（可勾 L177，附 D1–D8 强制披露）
+
+- 裁定：翰林院 task-467 在 `17c0b9b`（含 task-466 的探针心跳正对照）终裁判 **A（可勾）**。`docs/roadmap.md:177` 由 task-468 勾选；M9 未完成，`docs/roadmap.md:183` 未达成。
+- t462 判 B 的两条依据及消除：
+  1. 「4.0.24 插件 payload 内容口径仍有 2 读」：task-463 改按内容口径归一（仅剥白名单内 16-hex 前缀、raw 行数 == 归一命中数）重测，同一命令 4.0.24 插件 `open=0 verify=0`；plain/binstub 仍 `1/1`，无回归。
+  2. 「门禁按 basename 过滤，漏计 downloads 副本，证据不可信」：task-463 归一后 downloads 副本与 vendor 副本同桶计数，盲点消除；task-466 再补 `probe-loaded` 心跳正对照，0/0 不再是无探针假绿。
+  2.7.2 插件那一次 payload 读由 task-465 把同一 gem 的两次解包收敛为一次：`open 2 → 1`、`verify 0 → 0`。一次 open 即一次 Ruby `extract_files` 载荷解包读，本身不可消。
+- 逐子句判定（`docs/roadmap.md:177`）：
+
+  | 子句 | 判定 | 依据 |
+  | --- | --- | --- |
+  | 承载 spec 字段、依赖、executables、extensions、checksum、平台 | 满足 | task-398 metadata、task-401 checksum/`original_platform`、task-438 `payload_entries`（`src/celerite/install_plan.cr:35-43`，`SCHEMA_VERSION = 4`） |
+  | 文件操作 | 满足（D7 口径） | 计划以 `payload_entries` 描述文件操作；计划本身不含安装动作 |
+  | 解包共用计划 | **部分** | binstub/installed-spec/扩展构建已共用计划；2.7.2 插件解包仍由 Ruby `extract_files` 执行（`assets/bridge/server.rb:1307`），只复用 `keep_unpacked` 决定，不做 entry 一致性校验 |
+  | binstub、installed-spec、扩展构建共用计划 | 满足 | task-422（binstub）、task-398（installed-spec）、task-427（扩展构建） |
+  | 末句（禁止同一 `.gem` 被多个 Ruby 调用重复读取） | 满足 | 4.0.24 插件 0/0、plain/fallback/native 1/1、2.7.2 插件 1/0 |
+
+- D1–D8 强制披露（终裁口径）：
+  - D1 口径限制：计数来自 `RUBYOPT -r` 探针记录 `Gem::Package` `open/verify`，只覆盖 Ruby bridge 侧。
+  - D2 0/0 非零总读取：4.0.24 插件 gem 字节仍被 `installer.cr:442 StaticGemspec.from_gem` 与 `commands_install.cr:982 FileUtils.cp` 读。
+  - D3 2.7.2 载荷解包读不可消：`{open=1, verify=0}` 是一次 Ruby `extract_files`（`server.rb:1307`），且不经 `payload_entries` 一致性校验。
+  - D4 plain/fallback/native 仍 `{open=1, verify=1}`，站点 `server.rb:1193`。
+  - D5 第三方插件 `source.install`（`server.rb:1745-1783`，`:1782` 委派）未测量，不在 L177 证据范围。
+  - D6 0/0 曾在 `6d82f6a` 缺探针心跳正对照，已在 task-466 补齐（引用绿灯须在含 task-466 的提交上）。
+  - D7 计划不含安装动作（`install_plan.cr:41-43`）。
+  - D8 平台/版本限本机 Windows + Ruby 4.0.6/RubyGems 4.0.16 + 2.7.2 参考宿主，未在 POSIX/CI 复跑。

@@ -34,11 +34,13 @@ L178 已按字面口径勾选；L179–L181 未完成；`docs/roadmap.md:183` �
 9. **D9 1 GiB 真实 payload 未跑。** 大小上限只用合成条目与超限夹具验证，未构造 1 GiB 真实 payload（`docs/roadmap-evidence/M9-l178-install-failure-cleanup.md:159`）。
 10. **D10 CI 为 `disabled_manually`。** GitHub Actions 处于手动禁用状态，未在 CI 上执行任何门禁；`.github/workflows/ci.yml:3-6` 仍声明 `push`（main）与 `pull_request`，与禁用状态不一致。
 11. **D11 `docs/roadmap.md:183` 未整体达成。** 验收句「常规 `.gem` 安装只需要一次元数据读取」仍不成立；同一 `.gem` 的多趟读取披露见 `docs/roadmap-evidence/M9-l176-closure-audit.md` 的 D4，本条归 L177/L183（`docs/roadmap.md:183`）。
+> 已被 task-467（A）推翻/取代：`docs/roadmap.md:183` 仍未达成，但同一 `.gem` 的 Ruby 侧重复读点已由 task-422/425/427/430 消除；`remove_installed` 非安装主路径。
 12. **D12 非主 remote 的 Installer 无 target_rbconfig。** `--target-rbconfig` 只写入主 installer（`src/celerite/cli/commands_install.cr:509-528`），`installers_by_remote` 为其他 remote 新建的实例未设置该字段（`:813-821`），故非主 remote 的原生扩展构建拿不到 target rbconfig。
 13. **D13 重定向状态与安装计划非 Fiber 局部。** `Downloader` 的 `@redirect_count`（`src/celerite/downloader.cr:236`）、`@remote`（`:246`/`:354`）与 `Installer` 的 `@last_install_plan`（`src/celerite/installer.cr:51`/`:373`）都是实例状态而非 Fiber 局部；并发重定向时后设值可能覆盖先设值、把请求导向错误主机，checksum 仍会校验。
 14. **D14 孤立 `.bat` 保守保留。** stub 缺失时无法判定 `.bat` 归属，一律不删（`src/celerite/installer.cr:276-279`；case6 `spec/m9_remove_installed_ownership_spec.cr:347`），由下一次安装重写。
 15. **D15 旧式 `Gem.bin_path` launcher 判 Foreign。** 不含 `activate_and_load_bin_path('<gem>'` / `activate_bin_path('<gem>'` marker 的旧式 launcher 被判 `Foreign` 而保留（`src/celerite/installer.cr:307-317`），未在 RubyGems 4.0.24 渲染上核对。
 16. **D16 L177 未勾、L179–L181 未完成、M9 未完成。** 本勾选只覆盖 L178 字面口径；L177 仍未勾选，L179–L181 仍未完成，M9 未完成（`docs/roadmap.md:177-181`）。
+> 已被 task-467（A）推翻/取代：L177 已由 task-468 勾选；L179–L181 未完成、M9 未完成的表述仍成立。
 
 task-418 关闭了 spec/cache ghost 与扩展目录丢失两条：generic publish 失败后不再恢复 spec/cache（避免「有 specs 无 gems」），扩展目录纳入失败重装快照并在 gem dir 仍在时恢复；实测与门禁见 `docs/compat-evidence/2026-12-03.md` 的 `## task-418` 小节。
 
