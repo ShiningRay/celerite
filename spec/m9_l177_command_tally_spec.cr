@@ -36,6 +36,9 @@ private T465_BUNDLER_272_LIB = "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2
 # RubyGems 4.0.24 names a gem it downloaded for a plugin-source install
 # `<16hex>-<full_name>.gem`; the prefix is a download id, not gem identity.
 private T463_DOWNLOAD_PATTERN = /\A[0-9a-f]{16}-(.+)\z/
+# Events the content tally may count. `probe-loaded` is the positive control and
+# must never be mistaken for a gem read.
+private T463_EVENT_KINDS = ["open", "verify"]
 
 private def t458_ruby_available? : Bool
   Process.run("ruby -v", shell: true).success?
@@ -113,13 +116,31 @@ private def t465_with_plugin_272_env(project : String, &)
   end
 end
 
-# The bridge is a separate Ruby process: only env reaches it.
+# The bridge is a separate Ruby process: only env reaches it. RUBYOPT loads a
+# small wrapper that `require`s the probe first and only then appends a
+# `probe-loaded` heartbeat to the very same log; a missing/broken probe aborts
+# Ruby before the heartbeat, so the marker proves the probe loaded rather than
+# merely proving that some log path was configured.
 private def t458_with_probe(log_path : String, &)
   previous = {
     "RUBYOPT"               => ENV["RUBYOPT"]?,
     "CELERITE_GEM_READ_LOG" => ENV["CELERITE_GEM_READ_LOG"]?,
   }
-  ENV["RUBYOPT"] = "-r#{T458_PROBE}"
+  heartbeat = File.join(File.dirname(log_path), "t466_probe_heartbeat.rb")
+  File.write(heartbeat, <<-RUBY)
+    require #{T458_PROBE.tr("\\", "/").inspect}
+    begin
+      log = ENV["CELERITE_GEM_READ_LOG"]
+      if log && !log.empty?
+        File.open(log, "a") do |file|
+          file.puts(JSON.generate({"kind" => "probe-loaded", "pid" => Process.pid}))
+        end
+      end
+    rescue StandardError
+      nil
+    end
+    RUBY
+  ENV["RUBYOPT"] = "-r#{heartbeat.tr("\\", "/")}"
   ENV["CELERITE_GEM_READ_LOG"] = log_path
   begin
     yield
@@ -130,9 +151,27 @@ private def t458_with_probe(log_path : String, &)
   end
 end
 
-private def t463_raw_events(log_path : String) : Array(JSON::Any)
+# Every probe line, heartbeat included. Malformed JSON is a probe bug, so it
+# must raise instead of being skipped.
+private def t463_probe_lines(log_path : String) : Array(JSON::Any)
   return [] of JSON::Any unless File.exists?(log_path)
   File.read_lines(log_path).reject(&.empty?).map { |line| JSON.parse(line) }
+end
+
+private def t463_raw_events(log_path : String) : Array(JSON::Any)
+  t463_probe_lines(log_path).select { |event| T463_EVENT_KINDS.includes?(event["kind"].as_s) }
+end
+
+# A green zero tally is only meaningful if the probe that measures it was loaded:
+# without this heartbeat "no gem read" is indistinguishable from "no probe". A
+# missing heartbeat is a hard spec failure (never pending/skip).
+private def t463_assert_probe_loaded(log_path : String) : Nil
+  beats = t463_probe_lines(log_path).select { |event| event["kind"].as_s == "probe-loaded" }
+  beats.empty?.should be_false,
+    "probe heartbeat missing at #{log_path}: RUBYOPT probe never loaded, so any gem-read tally (including 0/0) is unmeasured"
+  beats.each do |beat|
+    beat["pid"].as_i64?.should_not be_nil, "probe heartbeat carries no pid: #{beat}"
+  end
 end
 
 # Normalize a probe event path back to the gem's content name, but only for the
@@ -171,6 +210,7 @@ end
 # must be accounted for by the content normalization (a prefix-stripped event
 # cannot be silently dropped), and the counted total must be the raw total.
 private def t463_assert_content(log_path : String, name : String, open : Int32, verify : Int32)
+  t463_assert_probe_loaded(log_path)
   raw = t463_raw_events(log_path)
   counted = raw.count { |event| !t463_content_name(event["path"].as_s, [name]).nil? }
   counted.should eq(raw.size),
@@ -436,6 +476,47 @@ describe "task-458 command-level single gem read (M9 L177)" do
         reads.should eq({"open" => 0, "verify" => 0})
         t458_gate_ok?(reads, 1, 1).should be_false,
           "the open=1 verify=1 gate passed without the probe: #{reads.inspect}"
+      end
+    end
+  end
+
+  # task-466 reverse self-check: task-463's 0/0 plugin assertion could not tell
+  # "zero reads" from "zero probe". The very same `t463_assert_content(..., 0, 0)`
+  # call must now fail when RUBYOPT is gone; the failure text is printed so the
+  # gate log shows the proof instead of trusting a green example count.
+  it "rejects a zero tally when the probe never loaded (reverse self-check)" do
+    pending! "ruby not available" unless t458_ruby_available?
+    gem_file = T458_PLAIN_GEM
+    with_project(t458_local_project_files("json_pure", "2.6.0")) do |project|
+      t458_vendor_gem(project, gem_file)
+      t458_with_local_env(project) do
+        log = File.join(project, "no-probe-466.log")
+        previous = {
+          "RUBYOPT"               => ENV["RUBYOPT"]?,
+          "CELERITE_GEM_READ_LOG" => ENV["CELERITE_GEM_READ_LOG"]?,
+        }
+        ENV.delete("RUBYOPT")
+        ENV.delete("CELERITE_GEM_READ_LOG")
+        begin
+          code, stdout, stderr = run_cli(["install", "--local"])
+          code.should eq(0), "stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+        ensure
+          previous.each do |key, value|
+            value ? (ENV[key] = value) : ENV.delete(key)
+          end
+        end
+        File.exists?(log).should be_false, "a tally log appeared without RUBYOPT"
+
+        failure = begin
+          t463_assert_content(log, File.basename(gem_file), open: 0, verify: 0)
+          nil
+        rescue ex : Spec::AssertionFailed
+          ex.message
+        end
+        failure.should_not be_nil,
+          "the 0/0 content gate passed without a probe heartbeat: the false green is back"
+        failure.not_nil!.should contain("probe heartbeat")
+        puts "[task-466] no-probe 0/0 gate failed as required: #{failure}"
       end
     end
   end
