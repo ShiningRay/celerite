@@ -2268,18 +2268,30 @@ module Celerite
           # externally invoked adapter that receives no scope keeps the old
           # "activate every manifest entry" behaviour.
           manifest = recorded
-          process_env["CELERITE_RUNTIME_SCOPE"] =
-            manifest ? runtime_scope_full_names(d, manifest).join(",") : ""
-          # task-440: the adapter compares this with the manifest's
-          # `lockfile_digest` before activating anything. Clear an inherited
-          # value when the project has no lockfile: it must not satisfy a
-          # recorded digest by accident.
-          lockfile_digest = Celerite::RuntimeManifest.digest_file(d.lockfile_path)
-          if lockfile_digest
-            process_env["CELERITE_RUNTIME_LOCK_DIGEST"] = lockfile_digest
+          if manifest
+            # task-442: a project installed with `--no-lock` has a manifest but
+            # no lock. The activation scope cannot be computed and the digest
+            # handshake has nothing to compare, so fail closed before starting
+            # the user command. Previously `runtime_scope_full_names` raised
+            # `LockfileError` here (exit 20 + "Could not find ... for
+            # resolution"), which read as a resolver failure instead of a
+            # manifest prerequisite.
+            scope = runtime_scope_full_names(d, manifest)
+            if scope.nil?
+              stderr.puts "celerite-runtime: runtime manifest requires a Gemfile.lock"
+              return 5
+            end
+            process_env["CELERITE_RUNTIME_SCOPE"] = scope.join(",")
           else
-            process_env.delete("CELERITE_RUNTIME_LOCK_DIGEST")
+            process_env["CELERITE_RUNTIME_SCOPE"] = ""
           end
+          # task-440: the adapter compares this with the manifest's
+          # `lockfile_digest` before activating anything. The scope check above
+          # guarantees the lockfile exists, so there is no no-lock branch to
+          # fake support for (task-442 removed the old env-delete branch, which
+          # was unreachable because `lockfile!` had already raised).
+          process_env["CELERITE_RUNTIME_LOCK_DIGEST"] =
+            Celerite::RuntimeManifest.digest_file(d.lockfile_path).not_nil!
           # Same `-r` hygiene as the bundler path: drop any inherited
           # `bundler/setup` entry before prepending the adapter, so the child
           # cannot reach Bundler through RUBYOPT. The adapter is a path with

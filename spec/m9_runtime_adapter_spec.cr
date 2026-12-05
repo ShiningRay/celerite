@@ -296,7 +296,8 @@ end
 # Stages the fixture once per example under a repository-relative directory
 # (the sandboxed child process may not be able to write the OS temp directory),
 # substitutes the local gem-index URL, and runs `celerite install`.
-private def runtime_install_app(label : String, gemfile_contents : String? = nil, &) : Nil
+private def runtime_install_app(label : String, gemfile_contents : String? = nil,
+                                install_args : Array(String) = ["install"], &) : Nil
   # `adapter_require_prerequisites!` (before_each) already failed or pended when
   # any of the three prerequisites is missing.
   bin = runtime_bin.not_nil!
@@ -311,7 +312,7 @@ private def runtime_install_app(label : String, gemfile_contents : String? = nil
     File.write(File.join(root, "probe.rb"), RUNTIME_PROBE)
 
     runtime_with_environment(root) do
-      code, stdout, stderr = runtime_run(bin, ["install"], root)
+      code, stdout, stderr = runtime_run(bin, install_args, root)
       code.should eq(0), "celerite install failed: stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
       manifest = runtime_manifest_path(root)
       File.file?(manifest).should be_true,
@@ -509,6 +510,54 @@ describe "M9 runtime adapter (task-420)" do
 
       # The install recorded the bytes it shipped; a parent build records null.
       recorded.should eq(original)
+    end
+  end
+
+  # task-442: `install --no-lock` leaves the project without a Gemfile.lock.
+  # The manifest still exists (with a null digest), so the old path reached
+  # `Definition#lockfile!` and surfaced exit 20 "Could not find ... for
+  # resolution". The manifest prerequisite must now be reported directly and
+  # the user command must never start.
+  it "fails closed with exit 5 when the manifest exists but the project has no lockfile (task-442)" do
+    runtime_install_app("no-lock", install_args: ["install", "--no-lock"]) do |bin, app|
+      lock_path = File.join(app, "Gemfile.lock")
+      File.file?(lock_path).should be_false, "install --no-lock wrote a lockfile"
+      manifest_path = runtime_manifest_path(app)
+      File.file?(manifest_path).should be_true, "install --no-lock wrote no manifest"
+      JSON.parse(File.read(manifest_path)).as_h["lockfile_digest"].as_s?.should be_nil,
+        "a no-lock manifest recorded a digest"
+
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "-e", "puts :should_not_run"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(5), "the no-lock manifest path did not fail closed with 5: #{evidence}"
+      stdout.should be_empty, "the user command ran without a lockfile: #{evidence}"
+      stderr.should eq("celerite-runtime: runtime manifest requires a Gemfile.lock\n"),
+        "the fail-closed message is wrong: #{evidence}"
+    end
+  end
+
+  # task-442 positive control: adding the lock back keeps the manifest path
+  # working and still hands the adapter the digest task-440 introduced. A no-op
+  # successful run would prove nothing, so the child prints the digest it saw.
+  it "keeps the manifest path working after a lockfile is added (task-442)" do
+    runtime_install_app("no-lock-then-lock", install_args: ["install", "--no-lock"]) do |bin, app|
+      lock_path = File.join(app, "Gemfile.lock")
+      File.file?(lock_path).should be_false, "install --no-lock wrote a lockfile"
+
+      install_code, install_stdout, install_stderr = runtime_run(bin, ["install"], app)
+      install_evidence = "status=#{install_code} stdout=#{install_stdout.inspect} stderr=#{install_stderr.inspect}"
+      install_code.should eq(0), "the locking install failed: #{install_evidence}"
+      File.file?(lock_path).should be_true, "the locking install wrote no lockfile"
+
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      code, stdout, stderr = runtime_run(
+        bin, ["exec", "ruby", "-e", "print ENV['CELERITE_RUNTIME_LOCK_DIGEST']"], app
+      )
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "the locked manifest path failed: #{evidence}"
+      stdout.should eq(runtime_sha256(lock_path)),
+        "the adapter did not receive the current lockfile digest: #{evidence}"
     end
   end
 

@@ -1704,8 +1704,15 @@ module Celerite
     # A locked GEM the manifest does not list keeps its lock `full_name`, so the
     # Ruby side fails closed ("lock gem not installed") rather than silently
     # activating a partial set.
+    #
+    # task-442: returns nil when the project has no lockfile. The runtime
+    # manifest path cannot compute a scope without one, and calling
+    # `Definition#lockfile!` here used to raise `LockfileError` (exit 20,
+    # "Could not find ... for resolution") from the manifest branch before the
+    # caller could fail closed with its own message.
     def self.runtime_scope_full_names(definition : Definition,
-                                      manifest : Celerite::RuntimeManifest) : Array(String)
+                                      manifest : Celerite::RuntimeManifest) : Array(String)?
+      return nil unless definition.lockfile_exists?
       lockfile = definition.lockfile!
       local_platform = Gem::Platform.local
       manifest_gems = manifest.gems
