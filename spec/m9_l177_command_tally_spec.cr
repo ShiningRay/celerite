@@ -28,6 +28,11 @@ private T458_PLUGIN_FIXTURE = File.expand_path(
 private T458_PLUGIN_INDEX     = File.expand_path("../fixtures/gem-index-plugin-source", __DIR__)
 private T458_PLUGIN_FULL_NAME = "bundler-source-mpath-1.0.0"
 
+# task-465: 2.7.2 keeps the unpacked plugin gem under `.bundle/plugin/gems`
+# (4.0.24 does not), and its bridge oracle is a host Ruby install rather than a
+# vendored checkout, so the 2.7.2 case below must drive the real 2.7.2 library.
+private T465_BUNDLER_272_LIB = "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib"
+
 # RubyGems 4.0.24 names a gem it downloaded for a plugin-source install
 # `<16hex>-<full_name>.gem`; the prefix is a download id, not gem identity.
 private T463_DOWNLOAD_PATTERN = /\A[0-9a-f]{16}-(.+)\z/
@@ -76,6 +81,29 @@ private def t458_with_plugin_env(project : String, &)
   ENV["USERPROFILE"] = project
   ENV["CELERITE_BRIDGE_SERVER"] = T458_SERVER
   ENV["BUNDLE_PATH"] = File.join(project, "vendor", "bundle")
+  begin
+    yield
+  ensure
+    previous.each do |key, value|
+      value ? (ENV[key] = value) : ENV.delete(key)
+    end
+  end
+end
+
+# 2.7.2 plugin sandbox: the same fixture placeholders as the 4.0.24 case, plus
+# the pinned 2.7.2 profile and its host reference library.
+private def t465_with_plugin_272_env(project : String, &)
+  keys = ["HOME", "USERPROFILE", "CELERITE_BRIDGE_SERVER", "BUNDLE_PATH",
+          "CELERITE_PROFILE_BUNDLER_VERSION", "CELERITE_REFERENCE_BUNDLER_VERSION",
+          "CELERITE_REFERENCE_BUNDLER_LIB"]
+  previous = keys.to_h { |key| {key, ENV[key]?} }
+  ENV["HOME"] = project
+  ENV["USERPROFILE"] = project
+  ENV["CELERITE_BRIDGE_SERVER"] = T458_SERVER
+  ENV["BUNDLE_PATH"] = File.join(project, "vendor", "bundle")
+  ENV["CELERITE_PROFILE_BUNDLER_VERSION"] = "2.7.2"
+  ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = "2.7.2"
+  ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = T465_BUNDLER_272_LIB
   begin
     yield
   ensure
@@ -313,6 +341,50 @@ describe "task-458 command-level single gem read (M9 L177)" do
         raw = t463_raw_events(log)
         raw.select { |event| event["path"].as_s.tr("\\", "/").includes?("/vendor/bundle/") }
           .should be_empty, "the plugin gem was read from the vendor cache again: #{raw.map { |event| event["path"].as_s }}"
+      end
+    end
+  end
+
+  # task-465: the 2.7.2 plugin path used to unpack the same cached payload twice
+  # (task-464 measured open=2, verify=0 on f3f39aa): once when the 2.7.2 pre-pass
+  # walked the cached gems, then again in the inferred-plugin pass, which deleted
+  # and re-extracted the very directory the pre-pass had just produced. The
+  # staged plan already carries the gem's metadata (`metadata_yaml`), so a single
+  # unpack is exactly one `Gem::Package#extract_files` read of the cached payload
+  # -- one open, no `verify` -- provided the second pass reuses that directory.
+  it "installs a 2.7.2 plugin-source gem with one payload unpack read" do
+    pending! "ruby not available" unless t458_ruby_available?
+    # The 2.7.2 oracle is a host Ruby install, not a vendored checkout. On the
+    # reference host its absence is a real failure; other platforms cannot host
+    # this path, so they must say so instead of passing quietly.
+    unless File.directory?(T465_BUNDLER_272_LIB)
+      {% if flag?(:win32) %}
+        fail "bundler 2.7.2 reference lib missing at #{T465_BUNDLER_272_LIB}: cannot measure the 2.7.2 plugin path"
+      {% else %}
+        pending! "the 2.7.2 plugin case needs the Windows reference host (#{T465_BUNDLER_272_LIB})"
+      {% end %}
+    end
+    with_project(t458_plugin_files("2.7.2")) do |project|
+      t465_with_plugin_272_env(project) do
+        log = File.join(project, "reads.log")
+        code, stdout, stderr = t458_with_probe(log) { run_cli(["install"]) }
+        code.should eq(0), "stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+        t458_find(project, ".bundle/plugin/specifications/#{T458_PLUGIN_FULL_NAME}.gemspec")
+          .should_not be_nil, "the plugin gem was never installed: #{stdout}"
+        File.exists?(File.join(project, ".bundle", "plugin", "cache", "#{T458_PLUGIN_FULL_NAME}.gem"))
+          .should be_true, "the plugin path never cached the package: #{stdout}"
+
+        # 2.7.2 keeps the unpacked plugin gem under the plugin root, unlike 4.0.24.
+        unpacked = File.join(project, ".bundle", "plugin", "gems", T458_PLUGIN_FULL_NAME)
+        Dir.exists?(unpacked).should be_true,
+          "the 2.7.2 plugin path did not keep the unpacked gem directory"
+        File.exists?(File.join(unpacked, "plugins.rb")).should be_true,
+          "the unpacked 2.7.2 plugin gem is incomplete"
+
+        # One open = one payload unpack read (`server.rb:1307`, `extract_files`);
+        # zero verify = the staged plan's metadata was used instead of asking the
+        # package for its spec. f3f39aa measured two opens here.
+        t463_assert_content(log, "#{T458_PLUGIN_FULL_NAME}.gem", open: 1, verify: 0)
       end
     end
   end

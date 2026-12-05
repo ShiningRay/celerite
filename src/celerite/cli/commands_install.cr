@@ -989,7 +989,14 @@ module Celerite
               # a second time for a directory that was never kept.
               locked_bundler = definition.lockfile_exists? ? definition.lockfile!.bundler_version : nil
               keep_unpacked = !!(resolution.bridge_bundler_version.starts_with?("2.") || ENV["CELERITE_PROFILE_BUNDLER_VERSION"]?.try(&.starts_with?("2.")) || locked_bundler.try(&.starts_with?("2.")))
-              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), temp_gem_dir, unpack: keep_unpacked, metadata_yaml: plugin_plan_yaml[full_name]?)
+              # task-465: the 2.7.2 pre-pass above already unpacked this gem from
+              # the same cached payload and wrote this exact specification. Asking
+              # the bridge again with `unpack: true` deletes the tree and extracts
+              # the same bytes a second time -- one payload read per bridge call,
+              # so that duplicate call is what made the command tally two opens.
+              spec_file = File.join(plugin_root, "specifications", "#{full_name}.gemspec")
+              next if keep_unpacked && Dir.exists?(temp_gem_dir) && File.file?(spec_file)
+              bridge.write_installed_spec(gem_file, spec_file, temp_gem_dir, unpack: keep_unpacked, metadata_yaml: plugin_plan_yaml[full_name]?)
               FileUtils.rm_rf(temp_gem_dir) unless keep_unpacked
             end
           end
