@@ -28,6 +28,13 @@
 #                                a hard failure. Unset keeps the historical
 #                                "activate every manifest entry" behaviour for
 #                                callers outside `celerite exec`.
+# - `CELERITE_RUNTIME_LOCK_DIGEST` hex SHA-256 of the lockfile `celerite exec`
+#                                is running under. When the manifest records a
+#                                `lockfile_digest`, this value must exist and
+#                                match it exactly, otherwise activation fails
+#                                before any gem is touched (task-440). A null
+#                                manifest digest disables the check, preserving
+#                                the historical no-lockfile usage.
 # - `CELERITE_RUNTIME_DEBUG=1`   optional; prints every activated path to
 #                                stderr, silent by default.
 #
@@ -41,9 +48,10 @@ require "json"
 require "set"
 
 module CeleriteRuntime
-  FORMAT         = "celerite-runtime-manifest/1"
-  SCHEMA_VERSION = 1
-  SCOPE_ENV      = "CELERITE_RUNTIME_SCOPE"
+  FORMAT          = "celerite-runtime-manifest/1"
+  SCHEMA_VERSION  = 1
+  SCOPE_ENV       = "CELERITE_RUNTIME_SCOPE"
+  LOCK_DIGEST_ENV = "CELERITE_RUNTIME_LOCK_DIGEST"
 
   module_function
 
@@ -103,9 +111,31 @@ module CeleriteRuntime
       fail!("install_root mismatch: #{data["install_root"].inspect} != #{root}")
     end
 
+    check_lockfile_digest!(data)
+
     gems = data["gems"]
     fail!("gems must be an array") unless gems.is_a?(Array)
     gems
+  end
+
+  # task-440: the manifest records the SHA-256 of the lockfile that produced the
+  # install, and `celerite exec` supplies the SHA-256 of the lockfile it is
+  # about to run under. A recorded digest that disagrees (or an unset env
+  # value) means the tree was installed from different dependency versions, so
+  # fail before activating any gem. A null digest keeps the historical
+  # behaviour: manifests installed without a lockfile are not checked.
+  def check_lockfile_digest!(data)
+    expected = data["lockfile_digest"]
+    return if expected.nil?
+
+    fail!("lockfile_digest must be a string or null") unless expected.is_a?(String)
+
+    actual = ENV[LOCK_DIGEST_ENV]
+    actual = nil if actual.nil? || actual.empty?
+    return if actual == expected
+
+    fail!("runtime manifest was built from a different Gemfile.lock " \
+          "(manifest #{expected}, current #{actual || 'nil'})")
   end
 
   # `nil` means "no scope supplied" (historical full activation); a `Set`,

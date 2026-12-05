@@ -651,6 +651,12 @@ module Celerite
     # `executables` are best effort from the specification the bridge just
     # wrote (`[]`/`"bin"` when even that fails); such an entry is deliberately
     # incomplete and S2 adapters must activate the gem through Ruby.
+    #
+    # This method passes no `lockfile_digest`: the per-gem publish runs before
+    # `celerite install` has written the lockfile, so the command stamps the
+    # final SHA-256 onto the manifest once the lock bytes exist (task-440). The
+    # nil it passes here keeps any value already recorded instead of forcing a
+    # whole-file rebuild.
     private def write_runtime_manifest(staged : StagedInstall) : Nil
       full_name = staged.full_name
       root = File.expand_path(@install_root)

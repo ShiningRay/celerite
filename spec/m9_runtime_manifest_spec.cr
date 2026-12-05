@@ -1232,3 +1232,136 @@ describe "task-419 per-entry runtime manifest pruning" do
     end
   end
 end
+
+# task-440 helpers: a manifest with no gems, plus a direct adapter run, so the
+# lockfile-digest contract is exercised without installing anything.
+private def m9rm_write_lock_manifest(root : String, digest : String?) : String
+  absolute_root = File.expand_path(root)
+  path = Celerite::RuntimeManifest.path_for(absolute_root)
+  Celerite::RuntimeManifest.new(
+    generator: "celerite spec",
+    ruby_abi: m9rm_abi,
+    platform: m9rm_platform,
+    install_root: absolute_root,
+    generated_at: "2026-12-05T00:00:00Z",
+    lockfile_digest: digest,
+  ).write_atomic(path)
+  path
+end
+
+private def m9rm_run_adapter(manifest_path : String, root : String,
+                             digest : String? = nil,
+                             set_digest : Bool = false) : {Int32, String, String}
+  script = File.expand_path("../assets/runtime/setup.rb", __DIR__)
+  env = {
+    "CELERITE_RUNTIME_ROOT"        => File.expand_path(root),
+    "CELERITE_RUNTIME_MANIFEST"    => File.expand_path(manifest_path),
+    "CELERITE_RUNTIME_SCOPE"       => nil,
+    "CELERITE_RUNTIME_REQUIRE"     => nil,
+    "CELERITE_RUNTIME_LOCK_DIGEST" => set_digest ? digest : nil,
+  } of String => String?
+  output = IO::Memory.new
+  errors = IO::Memory.new
+  status = Process.run("ruby", [script], env: env, output: output, error: errors)
+  {status.exit_code, output.to_s, errors.to_s}
+end
+
+describe "task-440 lockfile digest" do
+  it "hashes file bytes as lowercase hex SHA-256 and reports unreadable paths" do
+    dir = m9rm_tempdir
+    begin
+      path = File.join(dir, "Gemfile.lock")
+      File.write(path, "")
+      Celerite::RuntimeManifest.digest_file(path).should eq(
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      )
+      File.write(path, "abc")
+      Celerite::RuntimeManifest.digest_file(path).should eq(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      )
+      Celerite::RuntimeManifest.digest_file(File.join(dir, "missing.lock")).should be_nil
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "stamps an existing manifest without touching its entries and never creates one" do
+    dir = m9rm_tempdir
+    begin
+      manifest, root = m9rm_fixture(dir)
+      path = Celerite::RuntimeManifest.path_for(root)
+      manifest.write_atomic(path)
+
+      Celerite::RuntimeManifest.record_lockfile_digest(root, "deadbeef").should be_true
+      loaded, reason = Celerite::RuntimeManifest.load(path)
+      reason.should be_nil
+      loaded.not_nil!.lockfile_digest.should eq("deadbeef")
+      loaded.not_nil!.gems.should eq(manifest.gems)
+      loaded.not_nil!.format.should eq(Celerite::RuntimeManifest::FORMAT)
+
+      Celerite::RuntimeManifest.record_lockfile_digest(root, nil).should be_true
+      cleared, _ = Celerite::RuntimeManifest.load(path)
+      cleared.not_nil!.lockfile_digest.should be_nil
+
+      empty_root = File.join(dir, "empty-root")
+      Dir.mkdir_p(empty_root)
+      Celerite::RuntimeManifest.record_lockfile_digest(empty_root, "deadbeef").should be_false
+      File.file?(Celerite::RuntimeManifest.path_for(empty_root)).should be_false
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps a recorded digest when a nil-digest publish merges another entry" do
+    dir = m9rm_tempdir
+    begin
+      manifest, root = m9rm_fixture(dir)
+      manifest.with_lockfile_digest("deadbeef").write_atomic(Celerite::RuntimeManifest.path_for(root))
+
+      result = Celerite::RuntimeManifest.publish(
+        root, m9rm_abi, m9rm_platform, "celerite spec", manifest.gems.first
+      )
+      result.rebuilt_reason.should be_nil
+      result.pruned.should be_empty
+      loaded, _ = Celerite::RuntimeManifest.load(Celerite::RuntimeManifest.path_for(root))
+      loaded.not_nil!.lockfile_digest.should eq("deadbeef")
+      loaded.not_nil!.gems.size.should eq(1)
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "runs the adapter's three lockfile-digest branches" do
+    pending! "ruby not available" unless m9rm_ruby_available?
+    dir = m9rm_tempdir
+    begin
+      root = File.join(dir, "install")
+      Dir.mkdir_p(root)
+      recorded = "a" * 64
+      current = "b" * 64
+      path = m9rm_write_lock_manifest(root, recorded)
+
+      code, _, stderr = m9rm_run_adapter(path, root, digest: recorded, set_digest: true)
+      code.should eq(0), "a matching digest was rejected: #{stderr.inspect}"
+
+      code, _, stderr = m9rm_run_adapter(path, root, digest: current, set_digest: true)
+      code.should eq(1)
+      stderr.should contain(
+        "celerite-runtime: runtime manifest was built from a different Gemfile.lock " \
+        "(manifest #{recorded}, current #{current})"
+      )
+
+      code, _, stderr = m9rm_run_adapter(path, root)
+      code.should eq(1)
+      stderr.should contain("(manifest #{recorded}, current nil)")
+
+      # A null digest means "not recorded": the historical no-lockfile usage
+      # stays valid even when the caller supplies an unrelated value.
+      path = m9rm_write_lock_manifest(root, nil)
+      code, _, stderr = m9rm_run_adapter(path, root, digest: current, set_digest: true)
+      code.should eq(0), "a null manifest digest was still checked: #{stderr.inspect}"
+    ensure
+      FileUtils.rm_rf(dir)
+    end
+  end
+end

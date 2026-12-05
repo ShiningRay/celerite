@@ -1214,6 +1214,18 @@ module Celerite
           end
         end
 
+        # task-440: record the SHA-256 of the lockfile bytes this install ended
+        # with (`null` when there is none), so `celerite exec` can hand the S2
+        # adapter the digest of the lockfile it runs under and the adapter can
+        # fail closed on a mismatch. Stamped here rather than in
+        # `Installer#write_runtime_manifest`: the per-gem manifest writes happen
+        # before the lockfile write above. Same algorithm as the plan-cache
+        # comparison below (`Digest::SHA256.hexdigest(File.read(...))`).
+        Celerite::RuntimeManifest.record_lockfile_digest(
+          install_root,
+          Celerite::RuntimeManifest.digest_file(definition.lockfile_path)
+        )
+
         # P3 publishes only after a successful locked reuse whose evaluation,
         # fingerprint, lock and materialized plan all stayed unchanged. Cache
         # failure is deliberately invisible to install.
@@ -2238,8 +2250,14 @@ module Celerite
           end
           install_root = InstallPaths.gem_root(d.config, bridge.ruby_environment.default_gem_dir, abi)
           manifest_path = Celerite::RuntimeManifest.path_for(install_root)
+          # task-440: the digest comparison itself belongs to the Ruby adapter,
+          # which reports a mismatch with the lockfile-specific message. The
+          # Crystal gate therefore validates the manifest against the digest it
+          # records (neutral here) and only rejects structural damage.
+          recorded, _load_reason = Celerite::RuntimeManifest.load(manifest_path)
           valid, reason = Celerite::RuntimeManifest.validate_file(
-            manifest_path, install_root, abi, Gem::Platform.local.to_s, nil
+            manifest_path, install_root, abi, Gem::Platform.local.to_s,
+            recorded.try(&.lockfile_digest)
           )
           unless valid
             stderr.puts "celerite runtime: rejected runtime manifest #{manifest_path}: #{reason}"
@@ -2249,9 +2267,19 @@ module Celerite
           # empty lock sends the empty string, which activates no gems. Only an
           # externally invoked adapter that receives no scope keeps the old
           # "activate every manifest entry" behaviour.
-          manifest, _scope_reason = Celerite::RuntimeManifest.load(manifest_path)
+          manifest = recorded
           process_env["CELERITE_RUNTIME_SCOPE"] =
             manifest ? runtime_scope_full_names(d, manifest).join(",") : ""
+          # task-440: the adapter compares this with the manifest's
+          # `lockfile_digest` before activating anything. Clear an inherited
+          # value when the project has no lockfile: it must not satisfy a
+          # recorded digest by accident.
+          lockfile_digest = Celerite::RuntimeManifest.digest_file(d.lockfile_path)
+          if lockfile_digest
+            process_env["CELERITE_RUNTIME_LOCK_DIGEST"] = lockfile_digest
+          else
+            process_env.delete("CELERITE_RUNTIME_LOCK_DIGEST")
+          end
           # Same `-r` hygiene as the bundler path: drop any inherited
           # `bundler/setup` entry before prepending the adapter, so the child
           # cannot reach Bundler through RUBYOPT. The adapter is a path with

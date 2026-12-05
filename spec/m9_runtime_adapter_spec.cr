@@ -1,3 +1,5 @@
+require "digest/sha256"
+
 require "./spec_helper"
 
 # M9 / task-420: `CELERITE_RUNTIME=manifest` opt-in runtime path.
@@ -376,12 +378,25 @@ private def runtime_manifest_foo_extension(app : String, extension_dir : String?
   File.write(path, data.to_json)
 end
 
+private def runtime_sha256(path : String) : String
+  Digest::SHA256.hexdigest(File.read(path))
+end
+
 # Replaces only the lock's `foo` spec row (4-space indent, end of line); the
 # CHECKSUMS row has a different shape and keeps its ruby key in these fixtures.
 private def runtime_lock_foo(app : String, spec : String) : Nil
   path = File.join(app, "Gemfile.lock")
   body = File.read(path)
   File.write(path, body.gsub(/^    foo \(0\.1\.0(?:-[^)]*)?\)$/m, "    foo (#{spec})"))
+  # task-440: the install stamped the lockfile digest, so a rewritten lock must
+  # re-stamp it exactly as a reinstall would; otherwise every exec below fails
+  # closed on the digest before it can exercise the platform behaviour.
+  manifest_path = runtime_manifest_path(app)
+  if File.file?(manifest_path)
+    data = JSON.parse(File.read(manifest_path)).as_h
+    data["lockfile_digest"] = JSON::Any.new(runtime_sha256(path))
+    File.write(manifest_path, data.to_json)
+  end
 end
 
 describe "M9 runtime adapter (task-420)" do
@@ -461,6 +476,39 @@ describe "M9 runtime adapter (task-420)" do
       require_code.should_not eq(0), "CELERITE_RUNTIME_REQUIRE ignored a missing feature"
       require_stderr.should contain("cannot require no_such_feature_task_420"),
         "require failure lacks the reason: #{require_stderr.inspect}"
+    end
+  end
+
+  it "fails closed when the lockfile no longer matches the recorded digest (task-440)" do
+    runtime_install_app("t440-lock-digest") do |bin, app|
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      manifest_path = runtime_manifest_path(app)
+      recorded = JSON.parse(File.read(manifest_path)).as_h["lockfile_digest"].as_s?
+      lock_path = File.join(app, "Gemfile.lock")
+      original = runtime_sha256(lock_path)
+
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "-e", "puts :ok"], app)
+      positive = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "a manifest with the recorded digest was rejected: #{positive}"
+
+      # The install is untouched; only the lockfile bytes change.
+      File.write(lock_path, "#{File.read(lock_path)}\n")
+      current = runtime_sha256(lock_path)
+      current.should_not eq(original)
+
+      drift_code, drift_stdout, drift_stderr = runtime_run(
+        bin, ["exec", "ruby", "-e", "puts :should_not_run"], app
+      )
+      evidence = "status=#{drift_code} stdout=#{drift_stdout.inspect} stderr=#{drift_stderr.inspect}"
+      drift_code.should eq(1), "a stale manifest digest was accepted: #{evidence}"
+      drift_stdout.should_not contain("should_not_run"), "user code ran after the digest mismatch: #{evidence}"
+      drift_stderr.should contain(
+        "celerite-runtime: runtime manifest was built from a different Gemfile.lock " \
+        "(manifest #{recorded}, current #{current})"
+      ), "digest mismatch message is wrong: #{evidence}"
+
+      # The install recorded the bytes it shipped; a parent build records null.
+      recorded.should eq(original)
     end
   end
 

@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "json"
 
 module Celerite
@@ -22,9 +23,12 @@ module Celerite
   # - `generator`: human-readable producer, e.g. `"celerite 0.1.0"`.
   # - `ruby_abi` / `platform`: the runtime the gem tree was installed for.
   # - `install_root`: absolute install root the paths are relative to.
-  # - `lockfile_digest`: digest of the lockfile that produced the install, or
-  #   nil when the install path did not carry one (see installer.cr; the S1
-  #   slice writes nil because the publish path has no lockfile digest).
+  # - `lockfile_digest`: hex SHA-256 of the lockfile *bytes* that produced the
+  #   install (`RuntimeManifest.digest_file`), or nil when the install had no
+  #   lockfile. The per-gem publish writes nil; `celerite install` stamps the
+  #   final value once it has written the lockfile (task-440), and the S2
+  #   adapter compares it with `CELERITE_RUNTIME_LOCK_DIGEST` before activating
+  #   anything.
   # - `generated_at`: UTC ISO-8601 timestamp of the write.
   # - `gems`: published gems. Each entry mirrors the installed `gems/`,
   #   `specifications/` and `extensions/` artifacts plus the metadata a runtime
@@ -292,6 +296,58 @@ module Celerite
       Time.utc.to_s(GENERATED_AT_FORMAT)
     end
 
+    # Hex-lowercase SHA-256 of a file's raw bytes, the same algorithm the lock
+    # plan cache (`cli/commands_install.cr`) and `script/bench_m8.rb` use for a
+    # lockfile. Returns nil when `path` is not a readable regular file, which is
+    # how "this install has no lockfile" is recorded (null in the manifest, no
+    # `CELERITE_RUNTIME_LOCK_DIGEST` in `celerite exec`).
+    def self.digest_file(path : String) : String?
+      return nil unless File.file?(path)
+      Digest::SHA256.hexdigest(File.read(path))
+    rescue IO::Error
+      nil
+    end
+
+    # Copy of this manifest with `lockfile_digest` replaced. Every other field
+    # is preserved and `generated_at` moves to now, which matches the fact that
+    # the file is being written again.
+    def with_lockfile_digest(digest : String?) : RuntimeManifest
+      RuntimeManifest.new(
+        generator: @generator,
+        ruby_abi: @ruby_abi,
+        platform: @platform,
+        install_root: @install_root,
+        generated_at: self.class.generated_at_now,
+        gems: @gems,
+        format: @format,
+        schema_version: @schema_version,
+        lockfile_digest: digest,
+      )
+    end
+
+    # Stamps `lockfile_digest` onto the manifest at `install_root`, preserving
+    # every entry and every other field (only `generated_at` moves).
+    #
+    # The per-gem `publish` calls run before `celerite install` has written the
+    # final lockfile, so the install command records the digest here, at the
+    # end. A missing, unreadable, or foreign manifest is a no-op (`false`): an
+    # install that wrote no manifest must not gain a digest-only file.
+    def self.record_lockfile_digest(install_root : String, digest : String?,
+                                    timeout : Time::Span = LOCK_TIMEOUT) : Bool
+      root = File.expand_path(install_root)
+      path = path_for(root)
+      recorded = false
+      with_file_lock(root, timeout: timeout) do
+        next unless File.file?(path)
+        manifest, _reason = load(path)
+        next unless manifest
+        next unless same_path?(manifest.install_root, root)
+        manifest.with_lockfile_digest(digest).write_atomic(path)
+        recorded = true
+      end
+      recorded
+    end
+
     # Merges one published gem into the manifest at `install_root` and writes
     # the result atomically while holding the install-root lock.
     #
@@ -312,6 +368,12 @@ module Celerite
     # trigger rather than a per-entry one: the digest describes the install that
     # produced the whole tree, so a mismatch says nothing about one entry.
     #
+    # A nil `lockfile_digest` from the caller means "this write carries no
+    # digest" — the install command stamps the final lockfile after every gem
+    # is published (task-440) — so the recorded value is compared against
+    # itself and kept, instead of forcing a rebuild that would drop entries the
+    # current run skipped.
+    #
     # Raises `LockTimeout` if another writer holds the lock for longer than
     # `timeout`.
     def self.publish(install_root : String, ruby_abi : String, platform : String,
@@ -325,14 +387,17 @@ module Celerite
 
       with_file_lock(root, timeout: timeout) do
         previous = [] of RuntimeGem
+        recorded_digest : String? = nil
         if File.file?(path)
           existing, load_reason = load(path)
           if existing
-            validation = validate_entries(existing, root, ruby_abi, platform, lockfile_digest)
+            expected_digest = lockfile_digest || existing.lockfile_digest
+            validation = validate_entries(existing, root, ruby_abi, platform, expected_digest)
             if reason = validation.rebuild_reason
               rebuilt = reason
             else
               previous = validation.gems
+              recorded_digest = existing.lockfile_digest
               pruned = validation.pruned
             end
           else
@@ -347,7 +412,7 @@ module Celerite
           install_root: root,
           generated_at: generated_at_now,
           gems: upsert_gems(previous, [incoming]),
-          lockfile_digest: lockfile_digest,
+          lockfile_digest: lockfile_digest || recorded_digest,
         ).write_atomic(path)
       end
 
