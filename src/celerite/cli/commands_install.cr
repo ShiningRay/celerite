@@ -2350,6 +2350,18 @@ module Celerite
 
         disable_exec_load = definition.try { |d| d.config["disable_exec_load"] == true } || false
         loadable = !disable_exec_load && directly_loadable?(resolved, env.ruby_exe, stderr)
+        # The reference resolves `bundle exec <cmd>` through `Bundler.which`,
+        # which appends `RbConfig::CONFIG["EXECUTABLE_EXTS"]` (".exe .com .cmd
+        # .bat") and therefore never returns an extensionless script
+        # (`bundler/lib/bundler.rb`). This lookup keeps the historical
+        # bare-name-first order on purpose, so only the exec target is
+        # redirected: when the resolved candidate is a Ruby binstub script with
+        # a `script_wrapper?` sibling (`cli/exec.rb:96-109`), the wrapper is
+        # what the reference runs. The load branch keeps the script, matching
+        # `exec.rb:23` (`.bat` is stripped before `kernel_load`).
+        if !loadable && (wrapper = script_wrapper_path(resolved, env.ruby_exe))
+          resolved = wrapper
+        end
         executable : String
         exec_args : Array(String)
         via_shell = false
@@ -2377,9 +2389,12 @@ module Celerite
           executable = env.ruby_exe
           exec_args = ["-e", loader, File.expand_path(resolved)] + args
         elsif resolved.downcase.ends_with?(".bat") || resolved.downcase.ends_with?(".cmd")
+          # `cmd` is already the explicit executable here, so Crystal must not
+          # wrap it in another shell: `Process.new` with `shell: true` and an
+          # argument list raises "Not Implemented" on Windows (task-451).
           executable = "cmd"
           exec_args = ["/c", resolved] + args
-          via_shell = true
+          via_shell = false
         elsif resolved.downcase.ends_with?(".exe") || executable_binary?(resolved)
           executable = resolved
           exec_args = args
@@ -2605,6 +2620,29 @@ module Celerite
         end
       end
       nil
+    end
+
+    # `Bundler::CLI::Exec#script_wrapper?` (cli/exec.rb:96-109) as the reference
+    # applies it on Windows: the script next to the wrapper must exist and be
+    # non-empty, and the wrapper's first 32 bytes must name the Ruby executable.
+    # Unlike `directly_loadable?` this never inspects the script's own shebang.
+    private def self.script_wrapper_path(resolved : String, ruby_exe : String) : String?
+      {% if flag?(:windows) %}
+        return nil unless File.extname(resolved).empty?
+        return nil unless File.file?(resolved)
+        return nil if File.size(resolved) == 0
+        ruby_name = File.basename(ruby_exe)
+        {".bat", ".cmd"}.each do |suffix|
+          wrapper = resolved + suffix
+          next unless File.file?(wrapper)
+          bytes = Bytes.new(32)
+          File.open(wrapper, "rb") { |io| io.read(bytes) }
+          return wrapper if String.new(bytes).includes?(ruby_name)
+        end
+        nil
+      {% else %}
+        nil
+      {% end %}
     end
 
     private def self.binstubs_remember_shebang(rest : Array(String), stderr : IO) : Nil

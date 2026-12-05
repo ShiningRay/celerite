@@ -186,40 +186,38 @@ describe "disable_exec_load differential" do
     puts "  exit ref=#{reference.code} cel=#{celerite.code} stdout=equal stderr=equal exec_load=load/load"
   end
 
-  it "records the switch-on divergence: the reference execs, celerite cannot launch the wrapper" do
+  it "matches the reference when the switch is on (fresh exec process)" do
     reference_lib = disable_exec_load_reference_lib
     reference = disable_exec_load_side_run("ref-on", switch_on: true, reference: true)
     celerite = disable_exec_load_side_run("cel-on", switch_on: true, reference: false)
 
     reference.code.should eq(0),
       "reference exit code expected 0 with the switch on, got #{reference.code}\nstderr:\n#{reference.stderr}"
+    celerite.code.should eq(reference.code),
+      "switch on: exit codes differ: reference=#{reference.code} celerite=#{celerite.code}\n" \
+      "reference stderr:\n#{reference.stderr}\ncelerite stderr:\n#{celerite.stderr}"
+
     reference_out = disable_exec_load_normalize(reference.stdout, reference.root, reference_lib)
-    reference_out.should contain("exec_load=exec"),
-      "the reference must stop loading in-process when disable_exec_load is set:\n#{reference_out}"
-    reference_out.should contain("caller_empty=yes")
-    reference_out.should contain("rubyopt_has_setup=yes")
-    reference_out.should contain("bundle_bin_path=set")
+    celerite_out = disable_exec_load_normalize(celerite.stdout, celerite.root, reference_lib)
+    reference_err = disable_exec_load_normalize(reference.stderr, reference.root, reference_lib)
+    celerite_err = disable_exec_load_normalize(celerite.stderr, celerite.root, reference_lib)
 
-    # Known product gap, recorded on purpose instead of asserted as a pass:
-    # celerite reads the setting (`commands_install.cr:2351-2352`) and skips
-    # the load branch, but its PATH lookup tries the bare name before `.bat`
-    # (`commands_install.cr:2599`), so it resolves `dlprobe` to the extensionless
-    # Ruby script and tries to spawn it as a native executable. The default
-    # load path hides this because `directly_loadable?` looks at `<resolved>.bat`.
-    celerite.code.should_not eq(reference.code),
-      "switch on: expected the recorded celerite divergence, but exit codes match " \
-      "(#{celerite.code}); if the gap is fixed, update docs/compat-evidence/2026-12-03.md\n" \
-      "reference stdout:\n#{reference.stdout}\ncelerite stdout:\n#{celerite.stdout}\n" \
-      "celerite stderr:\n#{celerite.stderr}"
-    celerite.code.should_not eq(0),
-      "switch on: celerite exited 0 without running the probe (stdout=#{celerite.stdout.inspect})"
-    celerite.stdout.should be_empty
-    celerite.stderr.should contain("celerite internal error")
-    celerite.stderr.should contain("dlprobe")
+    celerite_out.should eq(reference_out),
+      "switch on: normalized stdout differs\nreference:\n#{reference_out}\ncelerite:\n#{celerite_out}"
+    celerite_err.should eq(reference_err),
+      "switch on: normalized stderr differs\nreference:\n#{reference_err}\ncelerite:\n#{celerite_err}"
 
-    puts "\ntask-449 disable_exec_load switch=on (raw):"
-    puts "  reference exit=#{reference.code} stdout=#{reference.stdout.inspect}"
-    puts "  celerite  exit=#{celerite.code} stdout=#{celerite.stdout.inspect}"
-    puts "  celerite  stderr=#{celerite.stderr.inspect}"
+    # With the switch on both sides skip the `Kernel.load` optimization: the
+    # `dlprobe.bat` wrapper runs in a fresh process while the bundle environment
+    # (RUBYOPT/BUNDLE_BIN_PATH) is still exported (task-451).
+    [reference_out, celerite_out].each do |output|
+      output.should contain("exec_load=exec")
+      output.should contain("caller_empty=yes")
+      output.should contain("rubyopt_has_setup=yes")
+      output.should contain("bundle_bin_path=set")
+    end
+
+    puts "\ntask-451 disable_exec_load switch=on (normalized):"
+    puts "  exit ref=#{reference.code} cel=#{celerite.code} stdout=equal stderr=equal exec_load=exec/exec"
   end
 end
