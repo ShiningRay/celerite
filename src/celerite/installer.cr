@@ -198,6 +198,33 @@ module Celerite
     # `--no-install` and already-installed gems exactly like `install`, and
     # returns the staged gem for the ordered publish. nil means "nothing to
     # publish" (already installed, or only cached for `--no-install`).
+    # task-453: the digest recorded in the lockfile CHECKSUMS for an installed
+    # package. `plan_checksum` is the value the worker verified in this run
+    # (`Downloader#fetch_with_checksum` recomputed or streamed the digest and
+    # raised on mismatch), so the install path must not read the package again
+    # just to hash it. A nil plan checksum (vendor cache, full-index source, or
+    # no fetch in this run) falls back to digesting the file, matching the
+    # pre-task-453 behavior.
+    #
+    # `CELERITE_INSTALL_CHECKSUM_LOG` (a path) appends one `reuse`/`read` line
+    # per package; the perf spec and `docs/compat-evidence` read it to prove the
+    # whole-file read stays eliminated.
+    def self.installed_checksum(plan_checksum : String?, gem_file : String?) : String?
+      if plan_checksum
+        trace_checksum("reuse", gem_file)
+        return plan_checksum
+      end
+      return nil unless gem_file && File.file?(gem_file)
+      trace_checksum("read", gem_file)
+      Digest::SHA256.hexdigest(File.read(gem_file))
+    end
+
+    private def self.trace_checksum(kind : String, gem_file : String?) : Nil
+      path = ENV["CELERITE_INSTALL_CHECKSUM_LOG"]?
+      return if path.nil? || path.empty?
+      File.open(path, "a") { |io| io.puts "#{kind}\t#{gem_file}" }
+    end
+
     def stage_gem(name : String, version : String, platform : String?, checksum : String?,
                   force : Bool = false, gem_file : String? = nil) : StagedInstall?
       @last_install_plan = nil

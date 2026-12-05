@@ -824,9 +824,17 @@ module Celerite
 
           outcome = InstallWorker.new(jobs).run(work_items) do |item|
             spec = item[:spec]
-            package_file = item[:vendor_path] || begin
+            package_file = item[:vendor_path]
+            # task-453: keep the digest the download layer verified for this exact
+            # package. `fetch_with_checksum` returns the hex it compared against
+            # the bytes on disk (recomputed for a cache hit, streamed for a fresh
+            # download) and raises on mismatch, so the plan's `checksum` is a
+            # safe source for the CHECKSUMS publish below. Vendor-cache and
+            # checksum-less installs leave it nil and keep the file digest.
+            verified_checksum : String? = nil
+            if package_file.nil?
               begin
-                item[:downloader].not_nil!.fetch(spec.name, spec.version.to_s, spec.platform, spec.checksum)
+                package_file, verified_checksum = item[:downloader].not_nil!.fetch_with_checksum(spec.name, spec.version.to_s, spec.platform, spec.checksum)
               rescue ex : Downloader::ForbiddenDownloadError
                 # RubyGems' downloader failure surfaces as an install failure
                 # (class name, install line, `In Gemfile:` tree) with exit 5
@@ -843,7 +851,7 @@ module Celerite
             rescue
               false
             end
-            {spec: spec, package_file: package_file, staged: staged, native: native}
+            {spec: spec, package_file: package_file, staged: staged, native: native, verified_checksum: verified_checksum}
           end
 
           # First failure cancels the rest of the pool. Every result the pool
@@ -881,9 +889,14 @@ module Celerite
               end
               cached_paths[spec.full_name] = cached
               # The reference records the installed package's sha256 in CHECKSUMS
-              # even for file:// sources.
-              if cached && File.file?(cached)
-                sha = Digest::SHA256.hexdigest(File.read(cached))
+              # even for file:// sources. task-453: when this worker fetched the
+              # package, the download layer already compared the digest of the
+              # bytes it handed over, and `stage_gem` carried that value into the
+              # plan; reuse the plan checksum instead of re-reading the whole
+              # `.gem`. `verified_checksum` is nil for vendor-cache installs and
+              # sources without a checksum, which keep the file-digest fallback.
+              plan_checksum = prepared_gem[:verified_checksum] ? prepared_gem[:staged].try(&.plan).try(&.checksum) : nil
+              if sha = Installer.installed_checksum(plan_checksum, cached)
                 resolution.install_checksums["#{spec.name}-#{spec.version}"] = "sha256=#{sha}"
               end
             end
