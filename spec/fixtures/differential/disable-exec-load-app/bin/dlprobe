@@ -1,0 +1,20 @@
+# disable_exec_load probe used by spec/m9_differential_disable_exec_load_spec.cr.
+#
+# Both sides run this same file, reached through `bin/dlprobe.bat` on PATH:
+#   reference: ruby <bundler-4.0.24>/exe/bundle exec dlprobe
+#   celerite:  bin/celerite.exe exec dlprobe
+# The marker `exec_load` distinguishes Bundler's `Kernel.load` optimization
+# (the script runs on the caller's stack, so `caller` is non-empty) from a
+# fresh `Kernel.exec` process (empty `caller`).
+$stdout.sync = true
+$stderr.sync = true
+
+require "disable_exec_load_probe"
+
+puts "probe=disable_exec_load_probe #{DisableExecLoadProbe::VERSION}"
+puts "loaded=disable_exec_load_probe"
+puts "exec_load=#{caller.empty? ? "exec" : "load"}"
+puts "caller_empty=#{caller.empty? ? "yes" : "no"}"
+puts "rubyopt_has_setup=#{(ENV["RUBYOPT"] || "").include?("bundler/setup") ? "yes" : "no"}"
+puts "bundle_bin_path=#{ENV["BUNDLE_BIN_PATH"].to_s.empty? ? "unset" : "set"}"
+exit 0
