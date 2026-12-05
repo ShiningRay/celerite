@@ -2,9 +2,12 @@ require "./spec_helper"
 require "file_utils"
 require "json"
 
-# task-458 (`M9 L177` command-level gate): one `install` command must read the
-# same `.gem` exactly once, whatever shape its payload has. This is the
-# whole-command counterpart of the op-level slices:
+# task-458 (`M9 L177` command-level gate), tightened by task-463: one `install`
+# command must read the same `.gem` payload once, counted by the gem's *content*
+# and not by the path the payload happens to sit at. A gem is the same content
+# whether it sits in `vendor/cache/<full>.gem` or in RubyGems'
+# `.bundle/cache/downloads/<16hex>-<full>.gem`; the hex prefix is a download id.
+# This is the whole-command counterpart of the op-level slices:
 #   * `spec/m9_l177_single_read_spec.cr`   (bin stubs / plugins / extensions)
 #   * `spec/m9_l177_plugin_unpack_spec.cr` (plugin-source unpack)
 #   * `spec/m9_l177_spec_memo_spec.cr`     (read_gem_spec memoization)
@@ -24,6 +27,10 @@ private T458_PLUGIN_FIXTURE = File.expand_path(
 )
 private T458_PLUGIN_INDEX     = File.expand_path("../fixtures/gem-index-plugin-source", __DIR__)
 private T458_PLUGIN_FULL_NAME = "bundler-source-mpath-1.0.0"
+
+# RubyGems 4.0.24 names a gem it downloaded for a plugin-source install
+# `<16hex>-<full_name>.gem`; the prefix is a download id, not gem identity.
+private T463_DOWNLOAD_PATTERN = /\A[0-9a-f]{16}-(.+)\z/
 
 private def t458_ruby_available? : Bool
   Process.run("ruby -v", shell: true).success?
@@ -95,8 +102,58 @@ private def t458_with_probe(log_path : String, &)
   end
 end
 
-# One command may spawn several bridge processes, each appending to the same
-# log: sum every event whose path basename is the installed `.gem`.
+private def t463_raw_events(log_path : String) : Array(JSON::Any)
+  return [] of JSON::Any unless File.exists?(log_path)
+  File.read_lines(log_path).reject(&.empty?).map { |line| JSON.parse(line) }
+end
+
+# Normalize a probe event path back to the gem's content name, but only for the
+# names the case whitelists: an arbitrary 16hex-looking prefix is never stripped
+# from an unrecognized gem. Events for any other `.gem` keep their basename and
+# are rejected by the whitelist, so they count towards the raw total instead of
+# disappearing.
+private def t463_content_name(path : String, whitelist : Array(String)) : String?
+  name = File.basename(path.tr("\\", "/"))
+  if match = T463_DOWNLOAD_PATTERN.match(name)
+    name = match[1]
+  end
+  whitelist.includes?(name) ? name : nil
+end
+
+# Sums every event whose path resolves to one of `whitelist`, by content name:
+# the downloads copy and the vendor copy of the same gem land in one bucket.
+private def t463_tally(log_path : String, whitelist : Array(String)) : Hash(String, Hash(String, Int32))
+  counts = {} of String => Hash(String, Int32)
+  whitelist.each { |name| counts[name] = {"open" => 0, "verify" => 0} }
+  t463_raw_events(log_path).each do |event|
+    name = t463_content_name(event["path"].as_s, whitelist)
+    next unless name
+    kind = event["kind"].as_s
+    per = counts[name]
+    per[kind] = per[kind] + 1 if per.has_key?(kind)
+  end
+  if ENV["T458_DUMP"]?
+    STDERR.puts "[t463] content #{counts.inspect}"
+    t463_raw_events(log_path).each { |event| STDERR.puts "[t463] raw #{event}" }
+  end
+  counts
+end
+
+# Content gate for one gem plus the anti-false-green check: every raw probe line
+# must be accounted for by the content normalization (a prefix-stripped event
+# cannot be silently dropped), and the counted total must be the raw total.
+private def t463_assert_content(log_path : String, name : String, open : Int32, verify : Int32)
+  raw = t463_raw_events(log_path)
+  counted = raw.count { |event| !t463_content_name(event["path"].as_s, [name]).nil? }
+  counted.should eq(raw.size),
+    "raw probe lines and content-normalized events disagree: #{raw.map { |event| event["path"].as_s }}"
+  reads = t463_tally(log_path, [name])[name]
+  reads.should eq({"open" => open, "verify" => verify}),
+    "#{name} content tally must be open=#{open} verify=#{verify}, got #{reads.inspect} from #{raw.map { |event| event["path"].as_s }}"
+  reads
+end
+
+# Kept for the negative control: with no probe injected there is no log at all.
 private def t458_tally(log_path : String, basename : String) : Hash(String, Int32)
   counts = {"open" => 0, "verify" => 0}
   return counts unless File.exists?(log_path)
@@ -106,12 +163,6 @@ private def t458_tally(log_path : String, basename : String) : Hash(String, Int3
     next unless File.basename(event["path"].as_s.tr("\\", "/")) == basename
     kind = event["kind"].as_s
     counts[kind] = counts[kind] + 1 if counts.has_key?(kind)
-  end
-  # `T458_DUMP=1` prints the untouched probe lines, so the numbers in the
-  # evidence file (and in the failure messages) can always be re-derived.
-  if ENV["T458_DUMP"]?
-    STDERR.puts "[t458] #{basename}: #{counts.inspect}"
-    File.read_lines(log_path).each { |line| STDERR.puts "[t458] raw #{line}" }
   end
   counts
 end
@@ -208,9 +259,7 @@ describe "task-458 command-level single gem read (M9 L177)" do
         t458_find(project, "vendor/bundle/**/specifications/json_pure-2.6.0.gemspec")
           .should_not be_nil, "the command never installed the gem: #{stdout}"
 
-        reads = t458_tally(log, File.basename(gem_file))
-        reads.should eq({"open" => 1, "verify" => 1}),
-          "plain install must open once and verify once, got #{reads.inspect}"
+        t463_assert_content(log, File.basename(gem_file), open: 1, verify: 1)
       end
     end
   end
@@ -227,14 +276,20 @@ describe "task-458 command-level single gem read (M9 L177)" do
         t458_find(project, "vendor/bundle/**/bin/tally-stub")
           .should_not be_nil, "the command never generated the binstub: #{stdout}"
 
-        reads = t458_tally(log, File.basename(gem_file))
-        reads.should eq({"open" => 1, "verify" => 1}),
-          "binstub install must open once and verify once, got #{reads.inspect}"
+        t463_assert_content(log, File.basename(gem_file), open: 1, verify: 1)
       end
     end
   end
 
-  it "installs a plugin-source gem with a whole-command tally of open=1 verify=0" do
+  # task-463: with `write_installed_spec(..., unpack: false)` the 4.0.24 plugin
+  # path no longer extracts the payload just to `rm_rf` it (task-458 logged that
+  # extraction as `server.rb:1307`), and the install line now reuses the staged
+  # plan's native boolean instead of asking the bridge for the package again
+  # (`commands_install.cr` native_suffix). Both reads of the plugin payload are
+  # therefore gone: the plan already carries the metadata the command needs, so
+  # the bridge opens neither the vendor copy nor the downloads copy. The tally is
+  # exact -- zero is a measured number, not ">=".
+  it "installs a plugin-source gem without the bridge opening its payload again" do
     pending! "ruby not available" unless t458_ruby_available?
     with_project(t458_plugin_files("4.0.24")) do |project|
       t458_with_plugin_env(project) do
@@ -243,12 +298,49 @@ describe "task-458 command-level single gem read (M9 L177)" do
         code.should eq(0), "stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
         stderr.should eq("")
         t458_find(project, ".bundle/plugin/specifications/#{T458_PLUGIN_FULL_NAME}.gemspec")
-          .should_not be_nil, "the plugin gem was never unpacked: #{stdout}"
+          .should_not be_nil, "the plugin gem was never installed: #{stdout}"
+        File.exists?(File.join(project, ".bundle", "plugin", "cache", "#{T458_PLUGIN_FULL_NAME}.gem"))
+          .should be_true, "the plugin path never cached the package: #{stdout}"
 
-        reads = t458_tally(log, "#{T458_PLUGIN_FULL_NAME}.gem")
-        reads.should eq({"open" => 1, "verify" => 0}),
-          "plugin install must open once and never verify, got #{reads.inspect}"
+        t463_assert_content(log, "#{T458_PLUGIN_FULL_NAME}.gem", open: 0, verify: 0)
+
+        # 4.0.24 keeps no unpacked plugin tree (task-463 S1): the only reason the
+        # vendor `.gem` used to be read was an extraction that was deleted again.
+        Dir.exists?(File.join(project, ".bundle", "plugin", "gems", T458_PLUGIN_FULL_NAME))
+          .should be_false, "the 4.0.24 plugin path kept an unpacked gem directory"
+
+        # A vendor-cache path means the extract_files read came back.
+        raw = t463_raw_events(log)
+        raw.select { |event| event["path"].as_s.tr("\\", "/").includes?("/vendor/bundle/") }
+          .should be_empty, "the plugin gem was read from the vendor cache again: #{raw.map { |event| event["path"].as_s }}"
       end
+    end
+  end
+
+  # The blind spot task-458 left: a plugin-source download sits at
+  # `.bundle/cache/downloads/<16hex>-<full>.gem`, and a basename tally dropped it.
+  # This pins the content normalization itself (the real command-level numbers
+  # before/after are recorded in docs/compat-evidence/2026-12-03.md, from the
+  # parent/child binaries), including that an unrecognized prefixed name is not
+  # silently stripped.
+  it "counts a 16hex-prefixed downloads copy and a vendor copy as one content" do
+    name = "#{T458_PLUGIN_FULL_NAME}.gem"
+    prefixes = "C:/p/.bundle/cache/downloads/c42acf8eb4acce00-#{name}"
+    vendor = "C:/p/vendor/bundle/ruby/4.0.0/cache/#{name}"
+    foreign = "C:/p/.bundle/cache/downloads/0123456789abcdef-other-9.9.9.gem"
+    with_project({} of String => String) do |project|
+      log = File.join(project, "synthetic.log")
+      File.write(log, [
+        {"kind" => "verify", "path" => prefixes},
+        {"kind" => "open", "path" => prefixes},
+        {"kind" => "open", "path" => vendor},
+        {"kind" => "open", "path" => foreign},
+      ].map(&.to_json).join("\n") + "\n")
+
+      t463_content_name(foreign, [name]).should be_nil,
+        "an unlisted prefixed gem name must not be stripped into a whitelisted name"
+      t463_tally(log, [name]).should eq({name => {"open" => 2, "verify" => 1}}),
+        "downloads and vendor copies of one gem must share a content bucket"
     end
   end
 

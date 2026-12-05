@@ -132,6 +132,13 @@ module Celerite
       ""
     end
 
+    # task-463: the staging worker already computed this boolean from the staged
+    # plan (`staged.extensions`) or from the one fallback read. Reuse it instead
+    # of asking the bridge to open the same package again just for the line.
+    def self.native_suffix(native : Bool) : String
+      native ? " with native extensions" : ""
+    end
+
     # Reference prints the platform for platform-specific variants
     # (`Fetching platdemo 1.0.0 (x64-mingw-ucrt)`); the ruby platform is
     # elided from progress lines.
@@ -878,7 +885,7 @@ module Celerite
                 install_events << {
                   kind: "install",
                   name: spec.full_name,
-                  line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(bridge, cached)}",
+                  line: "Installing #{spec.name} #{spec.version}#{platform_suffix(spec.platform)}#{was_suffix.call(spec)}#{native_suffix(prepared_gem[:native])}",
                 }
               end
               # The ordered publish (gem dir -> extensions -> plugins -> spec ->
@@ -974,11 +981,15 @@ module Celerite
               next unless File.file?(gem_file)
               FileUtils.cp(gem_file, File.join(plugin_root, "cache", "#{full_name}.gem"))
               temp_gem_dir = File.join(plugin_root, "gems", full_name)
-              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), temp_gem_dir, unpack: true, metadata_yaml: plugin_plan_yaml[full_name]?)
               # 2.7.2 leaves the unpacked plugin gem under `.bundle/plugin/gems`;
               # 4.0.24 keeps only the cache and the generated specification.
+              # task-463: decide before the call, so 4.0.24 asks for the
+              # specification only. `unpack: true` used to extract the payload
+              # and then `rm_rf` it right away, which opened the cached `.gem`
+              # a second time for a directory that was never kept.
               locked_bundler = definition.lockfile_exists? ? definition.lockfile!.bundler_version : nil
-              keep_unpacked = resolution.bridge_bundler_version.starts_with?("2.") || ENV["CELERITE_PROFILE_BUNDLER_VERSION"]?.try(&.starts_with?("2.")) || locked_bundler.try(&.starts_with?("2."))
+              keep_unpacked = !!(resolution.bridge_bundler_version.starts_with?("2.") || ENV["CELERITE_PROFILE_BUNDLER_VERSION"]?.try(&.starts_with?("2.")) || locked_bundler.try(&.starts_with?("2.")))
+              bridge.write_installed_spec(gem_file, File.join(plugin_root, "specifications", "#{full_name}.gemspec"), temp_gem_dir, unpack: keep_unpacked, metadata_yaml: plugin_plan_yaml[full_name]?)
               FileUtils.rm_rf(temp_gem_dir) unless keep_unpacked
             end
           end

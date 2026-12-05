@@ -150,12 +150,16 @@ describe "task-456 plugin unpack reuses the install plan (M9 L177 S4)" do
         cache_gem = t456_glob(project, "vendor/bundle/**/cache/#{T456_FULL_NAME}.gem")
         cache_gem.should_not be_nil, "the inferred plugin gem was never cached: #{stdout}"
 
-        # `write_installed_spec(unpack: true)` at `commands_install.cr:965`: the
-        # spec must come from the install plan and the extraction is the only
-        # read of the archive. Before task-456 this was 2 opens + 1 verify.
+        # task-463: the 4.0.24 plugin path now calls
+        # `write_installed_spec(..., unpack: keep_unpacked)` with
+        # `keep_unpacked == false` (`commands_install.cr:979-993`), and the
+        # install line reuses the staged plan's native boolean instead of
+        # re-reading the package. The specification and the metadata already
+        # come from the plan, so neither task-456's extraction open nor a
+        # verify happens: the plugin payload is not opened by the bridge.
         reads = t456_reads(log, "#{T456_FULL_NAME}.gem")
         reads["verify"].should eq(0), "plugin unpack verified the package: #{reads.inspect}"
-        reads["open"].should eq(1), "plugin unpack opened the package more than the extraction: #{reads.inspect}"
+        reads["open"].should eq(0), "the 4.0.24 plugin path opened the package: #{reads.inspect}"
 
         plugin_spec = t456_glob(project, ".bundle/plugin/specifications/#{T456_FULL_NAME}.gemspec")
         plugin_spec.should_not be_nil
