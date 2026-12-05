@@ -1147,10 +1147,61 @@ rescue Exception => e # rubocop:disable Lint/RescueException — mirror Explanat
   }
 end
 
+# --- Bridge spec cache (roadmap L177, task-450) -----------------------------
+# Five ops need the same `Gem::Specification` for the `.gem` they work on, and
+# `Gem::Package#spec` verifies the whole package when it holds none
+# (`package.rb:616-620`). An `install` whose metadata the Crystal side cannot
+# read statically (`StaticGemspec` Fallback -> plan nil -> no `metadata_yaml`)
+# therefore read and verified the same `.gem` once per op. Cache the parsed spec
+# for the life of the process: a hit costs neither a read nor a verify.
+#
+# Key: expanded absolute path + byte size + mtime in whole seconds. A published
+# `.gem` is immutable, so an unchanged triple means unchanged bytes; whole
+# seconds match the granularity the Crystal client already keys on
+# (`src/celerite/bridge/client.cr#read_gem_spec`, task-430).
+BRIDGE_SPEC_CACHE_LIMIT = 64
+
+# Insertion-ordered, so `shift` evicts the least recently used entry and a hit
+# is re-inserted at the end. The server handles one request at a time
+# (`bridge_serve`), so the Hash needs no lock; the bound keeps a long-lived
+# bridge (`CELERITE_BRIDGE_IDLE_MS`) from growing without limit.
+BRIDGE_SPEC_CACHE = {}
+
+def bridge_spec_cache_key(path)
+  absolute = File.expand_path(path.to_s)
+  stat = File.stat(absolute)
+  "#{absolute}\0#{stat.size}\0#{stat.mtime.to_i}"
+rescue SystemCallError
+  # An unreadable path is never cached: `Gem::Package` reports it with the same
+  # class and message as before, raised from the same read.
+  nil
+end
+
+# Spec of `path`, verified at most once per cache key. A caller that still needs
+# the package instance (`extract_files`) passes it in: on a hit its `@spec` is
+# planted so `package.rb:387` (`verify unless @spec`) skips a second verify.
+# Every caller gets a `dup`, so the per-op field writes (`full_gem_path`,
+# `bindir`, `extension_dir`, `installed_by_version`) never leak between ops.
+def bridge_cached_spec(path, package = nil)
+  key = bridge_spec_cache_key(path)
+  if key && (cached = BRIDGE_SPEC_CACHE.delete(key))
+    BRIDGE_SPEC_CACHE[key] = cached
+    package.instance_variable_set(:@spec, cached) if package
+    return cached.dup
+  end
+  package ||= Gem::Package.new(path)
+  spec = package.spec
+  if key
+    BRIDGE_SPEC_CACHE.shift while BRIDGE_SPEC_CACHE.size >= BRIDGE_SPEC_CACHE_LIMIT
+    BRIDGE_SPEC_CACHE[key] = spec
+  end
+  spec.dup
+end
+
 def op_read_gem_spec(payload)
   require "rubygems/package"
   path = payload["path"]
-  spec = Gem::Package.new(path).spec
+  spec = bridge_cached_spec(path)
   metadata = spec.respond_to?(:metadata) ? spec.metadata : {}
   {
     "name" => spec.name,
@@ -1225,7 +1276,14 @@ def op_write_installed_spec(payload)
       spec = nil
     end
   end
-  spec = Gem::Package.new(gem_path).spec if spec.nil?
+  package = nil
+  if spec.nil?
+    # One package instance serves both the spec and `extract_files` below;
+    # `extract_files` only verifies when the package holds no spec, so the
+    # unpack branch no longer opens the same `.gem` a second time.
+    package = Gem::Package.new(gem_path)
+    spec = bridge_cached_spec(gem_path, package)
+  end
   # Recording the install path keeps parity with RubyGems-installed specs
   spec.full_gem_path = payload["gem_dir"] if payload["gem_dir"]
   # RubyGems stamps the RubyGems version that performed the install; without
@@ -1237,7 +1295,10 @@ def op_write_installed_spec(payload)
   if payload["unpack"] == "true" && (gem_dir = payload["gem_dir"])
     FileUtils.rm_rf(gem_dir)
     FileUtils.mkdir_p(gem_dir)
-    Gem::Package.new(gem_path).extract_files(gem_dir)
+    # Reuse the package that already served the spec when this op read one; a
+    # spec taken from `metadata_yaml` leaves the package spec-less, so that path
+    # still verifies the archive inside `extract_files` exactly as before.
+    (package ||= Gem::Package.new(gem_path)).extract_files(gem_dir)
   end
   # RubyGems writes Ruby-format stub specifications (not Marshal)
   File.binwrite(destination, spec.to_ruby_for_cache)
@@ -1272,7 +1333,7 @@ def op_generate_bin_stubs(payload)
       spec = nil
     end
   end
-  spec ||= Gem::Package.new(gem_path).spec
+  spec ||= bridge_cached_spec(gem_path)
   spec.full_gem_path = gem_dir if gem_dir
   FileUtils.mkdir_p(destination)
   installer = Gem::Installer.at(gem_path,
@@ -1331,7 +1392,7 @@ def op_generate_plugins(payload)
       spec = nil
     end
   end
-  spec ||= Gem::Package.new(gem_path).spec
+  spec ||= bridge_cached_spec(gem_path)
   # `Gem::Installer#spec` returns `@package.spec` (`installer.rb:253-255`), not
   # whatever `@spec` is set to, so the package spec itself must learn where the
   # gem was published: `BasicSpecification#plugins` globs `lib/rubygems_plugin.rb`
@@ -1411,7 +1472,7 @@ def op_build_extension(payload)
   end
   # The payload may not contain a .gemspec; load the spec from the cached .gem
   spec ||= if payload["gem_path"] && File.exist?(payload["gem_path"])
-    Gem::Package.new(payload["gem_path"]).spec
+    bridge_cached_spec(payload["gem_path"])
   else
     Gem::Specification.load(File.join(gem_dir, "#{payload["name"]}.gemspec"))
   end
