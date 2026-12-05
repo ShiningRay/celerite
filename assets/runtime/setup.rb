@@ -32,8 +32,10 @@
 #                                stderr, silent by default.
 #
 # Every rejected input exits 1 with a single `celerite-runtime:` diagnostic on
-# stderr. Nothing is skipped silently: a manifest referring to a missing
-# artifact fails the whole activation.
+# stderr. A manifest referring to a missing gem dir, gemspec, or library path
+# fails the whole activation. The one exception is `extension_dir` (task-439):
+# a recorded compiled-artifact dir that no longer exists is skipped with one
+# warning so the remaining gems still activate.
 
 require "json"
 require "set"
@@ -169,19 +171,29 @@ module CeleriteRuntime
         fail!("#{context}.name mismatch: #{spec.name.inspect} != #{name.inspect}")
       end
 
+      # task-439: a native gem's compiled artifacts live in `extension_dir`,
+      # which RubyGems' `full_require_paths` appends to the gem's
+      # `require_paths`. Stage it first so the lib unshifts below leave it
+      # immediately after this gem's lib entries (`[lib, extension_dir, ...]`).
+      # A recorded dir that no longer exists is skipped with one diagnostic
+      # instead of aborting the whole activation; a null/empty/non-String
+      # value keeps the historical no-op.
+      extension_dir = gem["extension_dir"]
+      if extension_dir.is_a?(String) && !extension_dir.empty?
+        dir = inside_root(root, extension_dir, "#{context}.extension_dir")
+        if File.directory?(dir)
+          $LOAD_PATH.unshift(dir) unless $LOAD_PATH.include?(dir)
+          debug("extension path: #{dir}")
+        else
+          warn "celerite-runtime: extension_dir missing for #{name}: #{dir} (skipped)"
+        end
+      end
+
       spec.require_paths.each do |relative|
         dir = File.expand_path(relative, gem_dir)
         fail!("require_path missing for #{name}: #{dir}") unless File.directory?(dir)
         $LOAD_PATH.unshift(dir) unless $LOAD_PATH.include?(dir)
         debug("load path: #{dir}")
-      end
-
-      extension_dir = gem["extension_dir"]
-      if extension_dir.is_a?(String) && !extension_dir.empty?
-        dir = inside_root(root, extension_dir, "#{context}.extension_dir")
-        fail!("extension_dir missing for #{name}: #{dir}") unless File.directory?(dir)
-        $LOAD_PATH.unshift(dir) unless $LOAD_PATH.include?(dir)
-        debug("extension path: #{dir}")
       end
 
       apply_manifest_platform(spec, gem)

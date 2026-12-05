@@ -62,6 +62,31 @@ private RUNTIME_PLATFORM_PROBE = <<-RUBY
   puts "bar=\#{Gem.loaded_specs.key?("bar") ? "yes" : "no"}"
   RUBY
 
+# task-439: a native gem keeps its compiled artifacts outside `lib`, in the
+# manifest's `extension_dir`. This probe loads the gem through `Kernel.require`,
+# so success proves the extension dir reached `$LOAD_PATH`, and reports the
+# relative order of the gem's `lib` entry and its extension dir (RubyGems'
+# `full_require_paths` puts the extension dir after `lib`).
+private RUNTIME_EXTENSION_PROBE = <<-RUBY
+  require "native_demo"
+  paths = $LOAD_PATH.map { |path| path.tr("\\\\", "/") }
+  lib_index = paths.index { |path| path.end_with?("/gems/foo-0.1.0/lib") }
+  ext_index = paths.index { |path| path.include?("/extensions/task439/") }
+  puts "native_demo=loaded"
+  puts "lib_index=\#{lib_index || -1}"
+  puts "ext_index=\#{ext_index || -1}"
+  puts "order=\#{lib_index && ext_index ? (lib_index < ext_index ? "lib-first" : "ext-first") : "absent"}"
+  puts "bar=\#{Gem.loaded_specs.key?("bar") ? "yes" : "no"}"
+  RUBY
+
+# task-439: the negative case must not require the missing feature, otherwise
+# the example cannot tell an adapter abort from an expected LoadError.
+private RUNTIME_LOADPATH_PROBE = <<-RUBY
+  paths = $LOAD_PATH.map { |path| path.tr("\\\\", "/") }
+  puts "ext=\#{paths.any? { |path| path.include?("/extensions/task439/") } ? "yes" : "no"}"
+  puts "bar=\#{Gem.loaded_specs.key?("bar") ? "yes" : "no"}"
+  RUBY
+
 private def runtime_bin : String?
   candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
   File.file?(candidate) ? candidate : nil
@@ -335,6 +360,22 @@ private def runtime_manifest_foo_variant(
   File.write(path, data.to_json)
 end
 
+# Rewrites only the `foo` entry's `extension_dir` (task-439); `nil` restores the
+# installer's null, which must keep the historical no-op.
+private def runtime_manifest_foo_extension(app : String, extension_dir : String?) : Nil
+  path = runtime_manifest_path(app)
+  data = JSON.parse(File.read(path)).as_h
+  entries = data["gems"].as_a.map do |entry|
+    hash = entry.as_h
+    if hash["name"].as_s == "foo"
+      hash["extension_dir"] = extension_dir ? JSON::Any.new(extension_dir) : JSON::Any.new(nil)
+    end
+    JSON::Any.new(hash)
+  end
+  data["gems"] = JSON::Any.new(entries)
+  File.write(path, data.to_json)
+end
+
 # Replaces only the lock's `foo` spec row (4-space indent, end of line); the
 # CHECKSUMS row has a different shape and keeps its ruby key in these fixtures.
 private def runtime_lock_foo(app : String, spec : String) : Nil
@@ -557,6 +598,67 @@ describe "M9 runtime adapter (task-420)" do
       warnings = invalid_stderr.lines.select { |line| line.includes?("cannot apply manifest platform") }
       warnings.size.should eq(1), "expected exactly one correction warning: #{invalid_evidence}"
       invalid_stderr.should contain("\"not a platform\""), "the warning does not name the bad platform: #{invalid_evidence}"
+    end
+  end
+
+  # task-439: the installer records a native gem's compiled-artifact dir in
+  # `extension_dir`, but the adapter aborted the whole activation when that dir
+  # was gone, and put the dir *before* the gem's `lib`. RubyGems'
+  # `full_require_paths` orders `require_paths` first and the extension dir
+  # after, so `Kernel.require` must see the same layout here as under
+  # `bundle exec`.
+  it "puts the manifest extension dir after the gem's lib on $LOAD_PATH (task-439)" do
+    gemfile = "source \"file:///__INDEX__\"\n\ngem \"foo\", \"0.1.0\"\ngem \"bar\", \"0.1.0\"\n"
+    runtime_install_app("extension", gemfile) do |bin, app|
+      install_root = File.dirname(runtime_manifest_path(app))
+      foo_lib = File.join(install_root, "gems", "foo-0.1.0", "lib")
+      # Stand-ins for a compiled feature: the wrapper in `lib` requires the
+      # artifact that only exists in the side directory.
+      File.write(File.join(foo_lib, "native_demo.rb"),
+        "require \"native_demo_ext\"\nputs \"native_demo=loaded\"\n")
+      extension_rel = "extensions/task439/foo-0.1.0"
+      extension_dir = File.join(install_root, extension_rel)
+      Dir.mkdir_p(extension_dir)
+      File.write(File.join(extension_dir, "native_demo_ext.rb"), "puts \"native_demo_ext=loaded\"\n")
+      File.write(File.join(app, "extension_probe.rb"), RUNTIME_EXTENSION_PROBE)
+      File.write(File.join(app, "loadpath_probe.rb"), RUNTIME_LOADPATH_PROBE)
+      ENV["CELERITE_RUNTIME"] = "manifest"
+
+      # (a) recorded dir: require succeeds and the dir follows the gem's lib.
+      runtime_manifest_foo_extension(app, extension_rel)
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "extension_probe.rb"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "the extension dir did not reach $LOAD_PATH: #{evidence}"
+      stdout.should contain("native_demo_ext=loaded"), "Kernel.require missed the extension artifact: #{evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["native_demo"].should eq("loaded"), "the wrapper gem did not load: #{evidence}"
+      lines["lib_index"].to_i.should be >= 0, "the gem lib is not on $LOAD_PATH: #{evidence}"
+      lines["ext_index"].to_i.should be >= 0, "the extension dir is not on $LOAD_PATH: #{evidence}"
+      lines["order"].should eq("lib-first"),
+        "RubyGems puts extension_dir after require_paths, the adapter did not: #{evidence}"
+      lines["bar"].should eq("yes"), "the extension unshift disturbed the other gems: #{evidence}"
+      stderr.should_not contain("extension_dir missing"), "the present dir was reported missing: #{evidence}"
+
+      # (b) null: unchanged behaviour, the artifact stays unreachable.
+      runtime_manifest_foo_extension(app, nil)
+      null_code, _null_stdout, null_stderr = runtime_run(bin, ["exec", "ruby", "extension_probe.rb"], app)
+      null_evidence = "status=#{null_code} stderr=#{null_stderr.inspect}"
+      null_code.should_not eq(0), "a null extension_dir still activated the feature: #{null_evidence}"
+      null_stderr.should contain("LoadError"), "the missing extension feature did not raise LoadError: #{null_evidence}"
+      null_stderr.should_not contain("extension_dir missing"), "a null extension_dir produced a warning: #{null_evidence}"
+
+      # (c) recorded but gone: skip with one warning, keep the rest activated.
+      missing_rel = "extensions/task439/missing-#{Process.pid}"
+      runtime_manifest_foo_extension(app, missing_rel)
+      missing_code, missing_stdout, missing_stderr = runtime_run(bin, ["exec", "ruby", "loadpath_probe.rb"], app)
+      missing_evidence = "status=#{missing_code} stdout=#{missing_stdout.inspect} stderr=#{missing_stderr.inspect}"
+      missing_code.should eq(0), "a missing extension_dir aborted the activation: #{missing_evidence}"
+      missing_lines = runtime_probe_lines(missing_stdout)
+      missing_lines["ext"].should eq("no"), "the missing dir was added to $LOAD_PATH: #{missing_evidence}"
+      missing_lines["bar"].should eq("yes"), "the missing dir skipped the remaining gems: #{missing_evidence}"
+      warnings = missing_stderr.lines.select { |line| line.includes?("extension_dir missing") }
+      warnings.size.should eq(1), "expected exactly one missing-extension warning: #{missing_evidence}"
+      missing_stderr.should contain(missing_rel), "the warning does not name the missing dir: #{missing_evidence}"
     end
   end
 
