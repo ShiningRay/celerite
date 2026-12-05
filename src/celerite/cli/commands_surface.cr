@@ -1703,9 +1703,15 @@ module Celerite
     # locked gem.
     #
     # A subset selection also drops gems only reachable from removed
-    # dependencies, mirroring `check` (commands.cr:1636-1642). If the bridge
-    # cannot answer, keep the group-filtered set: a bridge outage must not
-    # widen the scope, and it must not turn a working exec into a hard failure.
+    # dependencies, mirroring `check` (commands.cr:1636-1642). The closure runs
+    # over the *unfiltered* lock set (task-476): `spec_set.rb:241-266` follows
+    # dependency edges from the selected specs regardless of the dependency's
+    # own group, so a gem registered in an excluded group is still materialized
+    # when a retained gem depends on it. The result is the group-filtered set
+    # plus every row reachable from the retained roots; only excluded-group rows
+    # outside that closure are dropped. If the bridge cannot answer, keep the
+    # group-filtered set: a bridge outage must not widen the scope, and it must
+    # not turn a working exec into a hard failure.
     private def self.runtime_scope_locked_specs(definition : Definition,
                                                 lockfile : Lockfile::Data) : Array(Lockfile::Spec)
       all_groups = available_groups(definition, lockfile)
@@ -1721,7 +1727,12 @@ module Celerite
           groups = dep.groups.empty? ? ["default"] : dep.groups
           dep_names << dep.name unless (groups & requested_groups).empty?
         end
-        filter_locked_specs_by_dependency_closure(dep_names, filtered)
+        retained = Set(String).new
+        filter_locked_specs_by_dependency_closure(dep_names, lockfile.specs).each do |spec|
+          retained << spec.name
+        end
+        filtered.each { |spec| retained << spec.name }
+        lockfile.specs.select { |spec| retained.includes?(spec.name) }
       rescue
         filtered
       ensure

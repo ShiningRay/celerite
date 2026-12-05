@@ -135,6 +135,20 @@ private def group_scope_manifest_path(root : String) : String
   File.join(ruby_root, "missing", Celerite::RuntimeManifest::FILENAME)
 end
 
+# task-476: the fixture's dependency-edge variant mutates the installed
+# defaultgem so it requires testgem; resolving it needs the ruby-version
+# directory the installer picked rather than a hardcoded ABI.
+private def group_scope_installed_gem(app : String, relative : String) : String
+  ruby_root = File.join(app, "bundle", "ruby")
+  if File.directory?(ruby_root)
+    Dir.children(ruby_root).each do |entry|
+      candidate = File.join(ruby_root, entry, "gems", relative)
+      return candidate if File.file?(candidate)
+    end
+  end
+  File.join(ruby_root, "missing", relative)
+end
+
 # Stages the fixture once per example under a repository-relative directory,
 # substitutes the local gem-index URL, and runs `celerite install` with both
 # groups requested (no `BUNDLE_WITHOUT`): the test-group gem must be installed
@@ -172,8 +186,12 @@ private def group_scope_scope(bin : String, app : String) : String
   stdout
 end
 
+private def group_scope_probe_run(bin : String, app : String) : {Int32, String, String}
+  group_scope_run(bin, ["exec", "ruby", "probe.rb"], app)
+end
+
 private def group_scope_probe(bin : String, app : String) : {Hash(String, String), String}
-  code, stdout, stderr = group_scope_run(bin, ["exec", "ruby", "probe.rb"], app)
+  code, stdout, stderr = group_scope_probe_run(bin, app)
   evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
   code.should eq(0), "probe failed: #{evidence}"
   {group_scope_probe_lines(stdout), evidence}
@@ -213,6 +231,60 @@ describe "M9 runtime group scope (task-473)" do
         "excluding the test group also deactivated the default group: #{filtered_evidence}"
       filtered["testgem"].should eq("LoadError: cannot load such file -- testgem"),
         "the excluded test group gem was still activatable: #{filtered_evidence}"
+    end
+  end
+
+  # task-476 regression (the dependency-edge variant of the same fixture):
+  # `spec_set.rb:241-266` materializes every dependency reachable from the
+  # selected specs regardless of the dependency's own group, so a retained
+  # gem's transitive dependency must stay in scope even when it is registered
+  # in the group named by BUNDLE_WITHOUT. The installed defaultgem.rb now
+  # requires testgem, so over-pruning turns a working exec into a LoadError.
+  it "keeps a transitive dependency of a retained gem from an excluded group" do
+    group_scope_install("transitive") do |bin, app|
+      lock_path = File.join(app, "Gemfile.lock")
+      lock = File.read(lock_path).gsub("\r\n", "\n")
+      lock = lock.sub("    defaultgem (0.1.0)\n", "    defaultgem (0.1.0)\n      testgem\n")
+      lock.should contain("    defaultgem (0.1.0)\n      testgem\n"),
+        "could not add the defaultgem -> testgem lock edge: #{lock.inspect}"
+      File.write(lock_path, lock)
+
+      installed = group_scope_installed_gem(app, "defaultgem-0.1.0/lib/defaultgem.rb")
+      File.file?(installed).should be_true, "installed defaultgem.rb is missing below #{app}"
+      File.write(installed, "require \"testgem\"\n" + File.read(installed))
+
+      # The manifest records the lock digest; re-run install so the manifest
+      # describes the mutated lock. The install keeps the added lock edge, so
+      # the group selection stays the only difference from the base fixture.
+      code, stdout, stderr = group_scope_run(bin, ["install"], app)
+      code.should eq(0),
+        "celerite install after the lock edge failed: stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      ENV["BUNDLE_WITHOUT"] = "test"
+
+      scope = group_scope_scope(bin, app)
+      scope.should eq("defaultgem-0.1.0,testgem-0.1.0"),
+        "the retained gem's transitive dependency was pruned from the scope: #{scope.inspect}"
+
+      manifest_code, manifest_stdout, manifest_stderr = group_scope_probe_run(bin, app)
+      manifest_evidence = "status=#{manifest_code} stdout=#{manifest_stdout.inspect} stderr=#{manifest_stderr.inspect}"
+      manifest_code.should eq(0), "probe failed: #{manifest_evidence}"
+      lines = group_scope_probe_lines(manifest_stdout)
+      lines["defaultgem"].should eq("loaded"), "the retained gem did not activate: #{manifest_evidence}"
+      lines["testgem"].should eq("loaded"),
+        "the excluded-group transitive dependency did not activate: #{manifest_evidence}"
+
+      # Reference parity for the dependency-edge fixture, when the pinned
+      # Bundler checkout is available (the third example pends on its absence).
+      if bundle_exe = group_scope_reference_bundle
+        reference_code, reference_stdout, reference_stderr =
+          group_scope_run("ruby", [bundle_exe, "exec", "ruby", "probe.rb"], app)
+        reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+        reference_code.should eq(0), "reference bundle exec failed: #{reference_evidence}"
+        manifest_stdout.should eq(reference_stdout),
+          "stdout differs from bundle exec: #{manifest_evidence} vs #{reference_evidence}"
+      end
     end
   end
 
