@@ -4,10 +4,18 @@ require "./errors"
 module Celerite
   # Minimal tar reader covering the subset used inside .gem packages
   # (ustar/gnu regular files and directories). Long-name (gnu 'L') entries
-  # and pax headers ('x'/'g') are handled for name purposes.
+  # and pax extended headers ('x') are handled for name purposes: a pax
+  # `path=` record overrides the name of the next file entry, which is how
+  # archives carry paths longer than the 100-byte ustar name field. Global
+  # pax headers ('g') are skipped without renaming anything.
   module Tar
     class Error < Celerite::Error
     end
+
+    # Upper bound for one pax extended header body. Real writers need a few
+    # hundred bytes for `path=`; anything larger is rejected before reading so
+    # a hostile archive cannot force an unbounded allocation (task-441).
+    MAX_PAX_BODY_BYTES = 65_536_i64
 
     struct Entry
       getter name : String
@@ -110,6 +118,7 @@ module Celerite
 
     private def self.each_entry_common(io : IO, materialize : Bool, & : Entry, IO? ->) : Nil
       pending_long_name : String? = nil
+      pending_pax_path : String? = nil
       loop do
         header = read_header(io)
         break unless header
@@ -121,20 +130,33 @@ module Celerite
           pending_long_name = String.new(data).chomp('\0')
           next
         when EntryKind::Pax
-          skip_bytes(io, header.size)
+          if header.typeflag == 'x'
+            # The extended header applies to the next file entry. Keeping the
+            # previous value when this header carries no `path=` merges
+            # consecutive extended headers, as readers like GNU tar do.
+            pending_pax_path = read_pax_path(io, header.size) || pending_pax_path
+          else
+            # 'g' is global metadata: its body is advisory for the names we
+            # yield, so it is skipped and never touches `pending_*`.
+            skip_bytes(io, header.size)
+          end
           skip_padding(io, header.size)
           next
         when EntryKind::Directory
+          entry_name = pending_pax_path || pending_long_name || header.full_name
+          pending_pax_path = nil
           pending_long_name = nil
-          yield Entry.new(header.full_name.chomp('/'), 0, true, header.mode), nil
+          yield Entry.new(entry_name.chomp('/'), 0, true, header.mode), nil
           next
         when EntryKind::Skip
+          pending_pax_path = nil
           pending_long_name = nil
           skip_bytes(io, header.size)
           skip_padding(io, header.size)
           next
         when EntryKind::Regular
-          entry_name = pending_long_name || header.full_name
+          entry_name = pending_pax_path || pending_long_name || header.full_name
+          pending_pax_path = nil
           pending_long_name = nil
           if materialize
             data = read_entry_bytes(io, header.size)
@@ -217,6 +239,84 @@ module Celerite
       data = Bytes.new(size)
       read_exact(io, data, size)
       data
+    end
+
+    # Reads and parses the body of a pax extended header (`x`) and returns the
+    # `path` override, if any. The body is bounded before allocation: a header
+    # claiming more than `MAX_PAX_BODY_BYTES` is a malformed archive, not a
+    # huge path.
+    private def self.read_pax_path(io : IO, size : Int64) : String?
+      if size > MAX_PAX_BODY_BYTES
+        raise Error.new(
+          "pax extended header body is #{size} bytes, " \
+          "exceeding the #{MAX_PAX_BODY_BYTES}-byte limit")
+      end
+      parse_pax_body(read_entry_bytes(io, size))
+    end
+
+    # Parses pax keyword records of the form `<length> <keyword>=<value>\n`,
+    # where `<length>` is the whole record in bytes and counts its own digits.
+    # Every structural defect raises `Tar::Error`: skipping a malformed record
+    # would silently fall back to the short header name, which is exactly the
+    # silent mismatch this parser exists to prevent.
+    private def self.parse_pax_body(data : Bytes) : String?
+      path : String? = nil
+      offset = 0
+      while offset < data.size
+        record_start = offset
+        length = 0_i64
+        digit_count = 0
+        while offset < data.size && data[offset] != 0x20_u8
+          byte = data[offset]
+          unless byte >= 0x30_u8 && byte <= 0x39_u8
+            raise Error.new("invalid pax record at byte #{record_start}: non-decimal length prefix")
+          end
+          digit_count += 1
+          if digit_count > 18
+            raise Error.new("invalid pax record at byte #{record_start}: length prefix has too many digits")
+          end
+          length = length * 10 + (byte - 0x30_u8).to_i64
+          offset += 1
+        end
+        if digit_count == 0
+          raise Error.new("invalid pax record at byte #{record_start}: empty length prefix")
+        end
+        # `offset` stops either on the separating space or at the body end.
+        if offset >= data.size
+          raise Error.new("invalid pax record at byte #{record_start}: missing space after length prefix")
+        end
+        prefix_bytes = (offset - record_start + 1).to_i64
+        offset += 1
+        # The record must at least cover its prefix, a keyword separator and
+        # the trailing newline.
+        if length < prefix_bytes + 2
+          raise Error.new("invalid pax record at byte #{record_start}: length #{length} is too small")
+        end
+        remaining = (data.size - record_start).to_i64
+        if length > remaining
+          raise Error.new(
+            "invalid pax record at byte #{record_start}: length #{length} exceeds the #{remaining} remaining bytes")
+        end
+        record_end = (record_start + length).to_i32
+        unless data[record_end - 1] == 0x0a_u8
+          raise Error.new("invalid pax record at byte #{record_start}: missing newline at record end")
+        end
+        content = data[offset, record_end - 1 - offset]
+        separator = content.index(0x3d_u8)
+        if separator.nil?
+          raise Error.new("invalid pax record at byte #{record_start}: missing '='")
+        end
+        if separator == 0
+          raise Error.new("invalid pax record at byte #{record_start}: empty keyword")
+        end
+        keyword = String.new(content[0, separator])
+        if keyword == "path"
+          # Later records win, matching pax's replacement semantics.
+          path = String.new(content[separator + 1, content.size - separator - 1])
+        end
+        offset = record_end
+      end
+      path
     end
 
     # Parses the 12-byte tar size field at offset 124. POSIX tar writes it as
