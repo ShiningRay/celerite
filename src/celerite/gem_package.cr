@@ -35,7 +35,7 @@ module Celerite
       end
 
       File.open(gem_path, "rb") do |io|
-        inspect_container(io, limit)
+        read_metadata(io, gem_path, limit)
       end
     rescue ex : File::NotFoundError
       failure("io_error", "cannot open #{gem_path}: #{ex.message}")
@@ -45,14 +45,32 @@ module Celerite
       failure("corrupt_tar", ex.message || "corrupt tar container")
     end
 
-    # Structural pass over the outer tar: validates every header, skips entry
-    # payloads, rejects duplicate/missing metadata and enforces *limit* before
-    # any payload is materialised. RubyGems writes `metadata.gz` first, but the
-    # entry list is not trusted here: the whole container is checked so a
-    # duplicate cannot slip past a stop-at-first-hit scan.
-    private def self.inspect_container(io : File, limit : Int32) : GemPackage
+    # Reads `metadata.gz` from an already open container. *label* plays the
+    # role of *gem_path* in fallback details, so sharing one descriptor
+    # between the metadata and payload scans keeps diagnostics identical.
+    # The caller owns *io*; this method neither closes nor rewinds it.
+    def self.read_metadata(io : IO, label : String, limit : Int32 = 10 * 1024 * 1024) : GemPackage
+      if limit < 0
+        return failure("metadata_too_large", "limit must not be negative (got #{limit})")
+      end
+
+      inspect_container(io, limit)
+    rescue ex : IO::Error
+      failure("io_error", "cannot read #{label}: #{ex.message}")
+    rescue ex : Tar::Error
+      failure("corrupt_tar", ex.message || "corrupt tar container")
+    end
+
+    # Single pass over the outer tar: validates every header, skips non-metadata
+    # payloads, and copies the metadata body as soon as its header is seen.
+    # The walk still continues to the end of the container, so a duplicate
+    # metadata entry or a structural fault after `metadata.gz` is reported
+    # before decompression, preserving the diagnostics of the former separate
+    # structural pass. RubyGems writes `metadata.gz` first, but the entry list
+    # is not trusted here.
+    private def self.inspect_container(io : IO, limit : Int32) : GemPackage
       metadata_count = 0
-      metadata_size = 0_i64
+      metadata_body : Bytes? = nil
       header = Bytes.new(512)
 
       loop do
@@ -78,6 +96,7 @@ module Celerite
         full_name = prefix.empty? ? name : "#{prefix}/#{name}"
         directory = typeflag == '5' || full_name.ends_with?('/')
 
+        capture_metadata = false
         if directory
           if size != 0
             return failure("corrupt_tar", "directory entry #{full_name.inspect} carries #{size} data bytes")
@@ -88,20 +107,23 @@ module Celerite
               return failure("duplicate_metadata", "multiple #{METADATA_NAME} entries")
             end
             metadata_count = 1
-            metadata_size = size
             if size > limit
               return failure("metadata_too_large", "#{METADATA_NAME} entry is #{size} bytes (limit #{limit})")
             end
+            capture_metadata = true
           elsif metadata_count == 0 && size > limit
-            # `Tar.each_entry` materialises regular payloads before yielding;
-            # refusing oversized entries that precede the metadata keeps the
-            # extraction pass bounded by the caller's limit.
+            # Refusing oversized entries that precede the metadata keeps the
+            # whole container walk bounded by the caller's limit.
             return failure("corrupt_tar", "entry #{full_name.inspect} before #{METADATA_NAME} is #{size} bytes (limit #{limit})")
           end
         end
 
         entry_start = io.pos
-        Tar.skip_bytes(io, size)
+        if capture_metadata
+          metadata_body = read_entry_bytes(io, size)
+        else
+          Tar.skip_bytes(io, size)
+        end
         Tar.skip_padding(io, size)
         expected = entry_start + size + padding(size)
         if io.pos != expected
@@ -113,30 +135,26 @@ module Celerite
         return failure("missing_metadata", "no #{METADATA_NAME} entry")
       end
 
-      io.rewind
-      extract_metadata(io, metadata_size, limit)
+      body = metadata_body
+      # Unreachable: a counted metadata entry always captures its body above.
+      return failure("corrupt_tar", "#{METADATA_NAME} body was not captured") unless body
+      decode_metadata(IO::Memory.new(body), limit)
     end
 
-    # Extraction pass reusing the shared tar reader. The structural pass
-    # guarantees exactly one regular metadata entry and a size within *limit*,
-    # so this scan stops at the first hit before `data.tar.gz` is buffered.
-    private def self.extract_metadata(io : File, expected_size : Int64, limit : Int32) : GemPackage
-      Tar.each_entry(io) do |entry, data|
-        next if entry.directory || entry.name != METADATA_NAME
-        data_io = data
-        next unless data_io
-        if entry.size != expected_size
-          return failure("corrupt_tar", "#{METADATA_NAME} changed between structural scan and extraction")
+    # Reads exactly *size* bytes. A short stream reports the same text
+    # `Tar.skip_bytes` used when the metadata body was not read.
+    private def self.read_entry_bytes(io : IO, size : Int64) : Bytes
+      body = Bytes.new(size)
+      offset = 0_i64
+      while offset < size
+        to_read = Math.min(size - offset, 8192_i64).to_i32
+        read = io.read(body[offset, to_read])
+        if read == 0
+          raise Tar::Error.new("truncated tar entry (expected #{size} bytes to skip, #{size - offset} remaining)")
         end
-        if entry.size > limit
-          return failure("metadata_too_large", "#{METADATA_NAME} entry is #{entry.size} bytes (limit #{limit})")
-        end
-        return decode_metadata(data_io, limit)
+        offset += read
       end
-
-      # The structural pass saw a regular metadata entry, so reaching this
-      # point means the container is inconsistent.
-      failure("corrupt_tar", "#{METADATA_NAME} vanished between structural scan and extraction")
+      body
     end
 
     private def self.decode_metadata(compressed : IO, limit : Int32) : GemPackage

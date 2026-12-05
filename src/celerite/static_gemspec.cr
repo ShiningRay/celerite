@@ -101,26 +101,37 @@ module Celerite
     # `checksum` (the verified artifact SHA-256, when the caller has one) is
     # carried into the plan; no extra .gem read happens here.
     def self.from_gem(gem_path : String, checksum : String? = nil) : StaticGemspec
-      package = GemPackage.read_metadata(gem_path)
-      if package.status.fallback?
-        failure = package.fallback
-        return fallback(failure.code, failure.detail) if failure
-        return fallback("io_error", "metadata read failed without fallback detail")
+      # One descriptor serves both scans: `metadata.gz` is captured while the
+      # container is walked for the first (and only) time, then the stream is
+      # rewound for the payload manifest headers. Opening the same .gem twice
+      # is what task-454 removes; the payload extraction pass stays separate.
+      File.open(gem_path, "rb") do |io|
+        package = GemPackage.read_metadata(io, gem_path)
+        if package.status.fallback?
+          failure = package.fallback
+          return fallback(failure.code, failure.detail) if failure
+          return fallback("io_error", "metadata read failed without fallback detail")
+        end
+
+        yaml = package.metadata_yaml
+        return fallback("missing_metadata", "metadata.gz produced no YAML text") unless yaml
+
+        # The payload manifest is read from tar headers only; a payload the
+        # scanner cannot prove static falls back to the bridge like an
+        # unprovable gemspec, keeping `plan` nil and external behaviour
+        # unchanged (task-438).
+        io.rewind
+        manifest = PayloadManifest.read(io, gem_path)
+        if failure = manifest.fallback
+          return fallback(failure.code, failure.detail)
+        end
+
+        parse(yaml, checksum: checksum, payload_entries: manifest.entries)
       end
-
-      yaml = package.metadata_yaml
-      return fallback("missing_metadata", "metadata.gz produced no YAML text") unless yaml
-
-      # The payload manifest is read from tar headers only; a payload the
-      # scanner cannot prove static falls back to the bridge like an
-      # unprovable gemspec, keeping `plan` nil and external behaviour
-      # unchanged (task-438).
-      manifest = PayloadManifest.read(gem_path)
-      if failure = manifest.fallback
-        return fallback(failure.code, failure.detail)
-      end
-
-      parse(yaml, checksum: checksum, payload_entries: manifest.entries)
+    rescue ex : File::NotFoundError
+      fallback("io_error", "cannot open #{gem_path}: #{ex.message}")
+    rescue ex : IO::Error
+      fallback("io_error", "cannot read #{gem_path}: #{ex.message}")
     rescue ex : ParseFailure
       fallback(ex.code, ex.detail)
     rescue ex
