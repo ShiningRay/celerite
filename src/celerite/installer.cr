@@ -1,5 +1,6 @@
 require "./tar"
 require "./downloader"
+require "./checksum"
 require "./bridge/client"
 require "./gem/platform"
 require "./install_plan"
@@ -209,6 +210,13 @@ module Celerite
     # `CELERITE_INSTALL_CHECKSUM_LOG` (a path) appends one `reuse`/`read` line
     # per package; the perf spec and `docs/compat-evidence` read it to prove the
     # whole-file read stays eliminated.
+    #
+    # task-459: the nil fallback streams the package through SHA-256 in 64 KiB
+    # chunks (`Checksum.file_sha256_hex`) instead of
+    # `Digest::SHA256.hexdigest(File.read(gem_file))`; the hex is identical and
+    # the `.gem` is never materialized as one `String`. This is one of the
+    # remaining Crystal-side whole-package reads on the vendor-cache path (the
+    # others are unpack/manifest scans), not a claim that L177 is complete.
     def self.installed_checksum(plan_checksum : String?, gem_file : String?) : String?
       if plan_checksum
         trace_checksum("reuse", gem_file)
@@ -216,7 +224,7 @@ module Celerite
       end
       return nil unless gem_file && File.file?(gem_file)
       trace_checksum("read", gem_file)
-      Digest::SHA256.hexdigest(File.read(gem_file))
+      Checksum.file_sha256_hex(gem_file)
     end
 
     private def self.trace_checksum(kind : String, gem_file : String?) : Nil
