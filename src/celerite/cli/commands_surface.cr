@@ -1693,6 +1693,42 @@ module Celerite
       end.sort_by(&.full_name)
     end
 
+    # task-473: the activation scope follows Bundler's group selection, not the
+    # lockfile's full spec set. `requested_groups_for` applies the effective
+    # `with`/`without`/`only` settings in Bundler's precedence order (temporary,
+    # local config, ENV, global, default), and `filter_locked_specs_by_groups`
+    # maps each locked name back to its Gemfile groups. A name the Gemfile no longer
+    # declares stays in `default`; an explicitly empty selection stays empty, so
+    # the adapter fails closed on the first require instead of activating every
+    # locked gem.
+    #
+    # A subset selection also drops gems only reachable from removed
+    # dependencies, mirroring `check` (commands.cr:1636-1642). If the bridge
+    # cannot answer, keep the group-filtered set: a bridge outage must not
+    # widen the scope, and it must not turn a working exec into a hard failure.
+    private def self.runtime_scope_locked_specs(definition : Definition,
+                                                lockfile : Lockfile::Data) : Array(Lockfile::Spec)
+      all_groups = available_groups(definition, lockfile)
+      requested_groups = requested_groups_for(definition.config, all_groups, [] of String, [] of String)
+      filtered = filter_locked_specs_by_groups(definition, lockfile, lockfile.specs, requested_groups)
+      return filtered if requested_groups.sort == all_groups.sort
+
+      bridge = Bridge::Client.shared
+      begin
+        evaluation = GemfileEvaluator.evaluation(definition.gemfile_path, bridge)
+        dep_names = [] of String
+        evaluation.dependencies.each do |dep|
+          groups = dep.groups.empty? ? ["default"] : dep.groups
+          dep_names << dep.name unless (groups & requested_groups).empty?
+        end
+        filter_locked_specs_by_dependency_closure(dep_names, filtered)
+      rescue
+        filtered
+      ensure
+        bridge.close
+      end
+    end
+
     # Runtime-adapter activation scope (task-432): the `full_name`s of the gems
     # the current lockfile covers, expressed the way the installed manifest
     # names them. `celerite exec` passes this set to `assets/runtime/setup.rb`
@@ -1701,6 +1737,9 @@ module Celerite
     #
     # `bundler` is skipped (the adapter never activates it) and non-GEM sources
     # stay out of scope: the adapter does not implement PATH/GIT activation.
+    # Groups removed by `BUNDLE_WITHOUT`/`without`/`only` are excluded
+    # (task-473); their gems must raise `LoadError` under the adapter just as
+    # they do under `bundle exec`.
     # A locked GEM the manifest does not list keeps its lock `full_name`, so the
     # Ruby side fails closed ("lock gem not installed") rather than silently
     # activating a partial set.
@@ -1718,7 +1757,7 @@ module Celerite
       manifest_gems = manifest.gems
 
       scope = [] of String
-      best_match_locked_specs(lockfile.specs, local_platform).each do |spec|
+      best_match_locked_specs(runtime_scope_locked_specs(definition, lockfile), local_platform).each do |spec|
         next if spec.name == "bundler"
         next unless lockfile.source_for(spec).try(&.type) == "GEM"
         scope << (runtime_scope_manifest_full_name(spec, manifest_gems, local_platform) || spec.full_name)

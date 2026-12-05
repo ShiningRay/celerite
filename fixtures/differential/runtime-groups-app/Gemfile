@@ -1,0 +1,7 @@
+source "file:///__INDEX__"
+
+gem "defaultgem", "0.1.0"
+
+group :test do
+  gem "testgem", "0.1.0"
+end
