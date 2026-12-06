@@ -468,3 +468,87 @@ install 本身成功（`s5f-01.out`：`Updating files in vendor/cache` / `Bundle
 - `src/**` 的两处缺口（CRLF 下 `EvalFingerprint#verify` 与 `gemfile.sha256` 语义不一致；`app-cache` 前置未纳入 S5f fixture）只定位、未修，本任务写入范围不含 `src/**`。
 - 未验证「mint 与 app-cache 前置都满足时，无变化 install 是否真的 0 procs / 0 RPC」：没有构造出这样的 fixture，本次只能证明这两个前置是目前未命中的直接原因。
 - 未在 Linux 或另一台 Windows 主机复跑，未跑 CI；wall 时间不与 task-492 做速度比较（N 与宿主负载不同）。
+
+## task-496 复跑（HEAD e924719）
+
+- 命令：`ruby script/bench_m9.rb --runs 3`（PATH 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`）。三次样本均正常完成，未触发 8 分钟降级条件，未降 `--runs`。
+- 环境：Windows x64-mingw-ucrt，Ruby 4.0.6、Bundler 4.0.24；报告 `host.git_head=e92471986daf0635c05be34c874d95cbd32d2b94`、`generated_at=2026-12-06T09:09:58Z`。
+- 原始报告：`.tmp-scratch/bench-m9/bench_m9_20261206T090958Z.json`（未提交；逐样本 stdout/stderr 在 `.tmp-scratch/bench-m9/logs/`）。
+
+### 场景矩阵（本次）
+
+| ID | Scenario | N | median wall (s) | ratio vs S1 | assertions | verdict |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| S1 | `bundle exec ruby app.rb` (reference) | 3 | 1.4318 | 1.0000 | 3/3 | PASS |
+| S2 | `ruby -r<adapter>/setup.rb app.rb` | 3 | 0.2218 | 0.1549 | 4/4 | PASS |
+| S3 | `celerite exec ruby app.rb` (default path) | 3 | 1.3493 | 0.9424 | 4/4 | PASS |
+| S4 | cold install (empty bundle path) | 3 | 1.6674 | — | 3/3 | PASS |
+| S5 | no-change install（默认关闭形态） | 3 | 1.5864 | — | 3/5 | **FAIL** |
+| S5f | no-change install（fast path opt-in） | 3 | 0.3980 | — | 5/5 | **PASS** |
+| S6 | native extension build + install + manifest load | 3 | 6.3630 | — | 4/4 | PASS |
+| S7 | failure recovery (checksum / corrupt archive) | 3 | 1.0996 | — | 5/5 | PASS |
+| S8 | disk writes (install root + write bytes) | 3 | 1.3983 | — | 4/4 | PASS |
+
+合计 **35 pass / 2 fail / 0 unmeasured**，overall FAIL。
+
+### S5 与 S5f 实测原文
+
+S5（三个开关都不设；`celerite install --local`）3/3 样本一致，断言 3/5：
+
+```
+bridge: procs=1 rpc=9 req_bytes=2262 resp_bytes=290613
+```
+
+S5f（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1` + `CELERITE_FAST_PATH_DEBUG=1`）3/3 样本一致，断言 5/5。种子 install（起 Ruby、写记录）与随后无变化 install（命中）的样本 1 原文：
+
+```
+# S5f_seed_1.err
+fast-path: install miss (record)
+fast-path: install record (digest=60f4af351996 nonce=5a533b12)
+bridge: procs=1 rpc=11 req_bytes=4805 resp_bytes=290503
+
+# s5f-01.err
+fast-path: install hit (digest=60f4af351996)
+fast-path: install record (digest=60f4af351996 nonce=f36ebe5c)
+bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0
+```
+
+三次命中的 digest 分别为 `60f4af351996`、`13581d0ac2e5`、`94237fb037e4`；`S5f.fast_path_hit`、`S5f.zero_rpc`、`S5f.zero_ruby_processes` 三条由 FAIL 转 PASS，`S5f.install_root_unchanged` 仍 PASS（`changed_paths=[[], [], []]`）。
+
+### 转绿不是假绿：hit 上游取证
+
+1. **记录由种子 Ruby 路径写入**：seed 的 stderr 是 `fast-path: install miss (record)` + `install record (digest=60f4af351996 nonce=5a533b12)`，`procs=1 rpc=11`；第二次才出现 `install hit`。不是先造命中再回填记录。
+2. **记录的 Gemfile 摘要确为 LF 归一化值**：`entry.json` 的 `fingerprint.verify.files[0]` 为 `role=gemfile`、`sha256=c70fb7434ced72d092d228fbf979a3ece26024bb7e4c65409bdbe2685348ba69`。同一 fixture 的磁盘 `Gemfile` 是 CRLF，原始字节 SHA-256 为 `39e6f9da2c0ebb819aff5f46eec244081462a97898497568742be9d80d9697c5`（43 字节、2 个 CRLF）；两者只差行尾。命中能在 CRLF fixture 上成立，说明 `EvalFingerprint.normalize_line_endings` 只对 `role=="gemfile"` 折叠 CRLF（`src/celerite/eval_fingerprint.cr:41-45`、`:251`），eval-chain 与 gemspec 仍按原始字节。
+3. **`vendor/cache` 完整性守卫真实参与判定**：fixture 的 `vendor/cache/hello-1.0.0.gem` SHA-256 为 `64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4`，与 `Gemfile.lock` 的 `hello (1.0.0) sha256=64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4` 相等。把同一路径换成内容不同的 gem 后，用相同开关和同一命令复跑，命中立即消失：
+
+```
+fast-path: install miss (app-cache:sha256:hello-1.0.0)
+bridge: procs=1 rpc=7 req_bytes=1989 resp_bytes=288663
+```
+
+（复现目录 `.tmp-scratch/bench-m9/scratch/s5f-01`；恢复原 gem 后 SHA-256 回到 `64df3a55...`。）可见 hit 只在 `app_cache_incomplete_reason` 逐条通过（lock 有 CHECKSUMS 条目、`.gem` 存在、SHA-256 相符）时发生；`--local` 不再是无条件 miss。
+
+### 与 task-495（`affb202`，32 PASS / 5 FAIL）的逐条差异
+
+| 断言 / 场景 | task-495 @ `affb202` | 本次 @ `e924719` | 说明 |
+| --- | --- | --- | --- |
+| `S5f.fast_path_hit`、`S5f.zero_rpc`、`S5f.zero_ruby_processes` | 3 条 FAIL（`miss (record)`，reason `verify:sha256:gemfile:Gemfile`；随后 `app-cache` 挡回） | **3 条 PASS**（hit 3/3，`procs=0 rpc=0`） | task-496 的 Gemfile LF 归一化与 `vendor/cache` 逐条 CHECKSUMS 守卫生效 |
+| `S5f.exit_zero`、`S5f.install_root_unchanged` | PASS | PASS | 无变化 |
+| `S5.zero_rpc`、`S5.zero_ruby_processes` | FAIL（`rpc=9`、`1`） | FAIL（`rpc=9`、`1`） | 默认关闭形态未变，照实红 |
+| `S2.adapter_no_bundler` | PASS（4/4） | PASS（4/4） | 无变化 |
+| S1/S3/S4/S5 其余三条/S6/S7/S8 | PASS | PASS | 无断言漂移 |
+| 总计 | 32 / 5（9 场景，37 条） | 35 / 2（9 场景，37 条） | 仅 S5f 三条转绿 |
+
+wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218、S3 1.5286→1.3493、S4 1.8384→1.6674、S5 1.6973→1.5864、S5f 1.8173→0.3980、S6 5.0581→6.3630、S7 1.9383→1.0996、S8 1.6541→1.3983。除 S5f 外不据此下速度结论：样本只有 3 次，宿主负载与时段不同。
+
+### 仍红项与原因
+
+- `S5.zero_rpc`（`rpc=9`）、`S5.zero_ruby_processes`（`1`）：默认形态三个开关都不设，`LockFastPath.enabled?` 为假，`InstallFastPath.attempt` 在 `src/celerite/install_fast_path.cr:188` 直接返回 `{nil, nil}`，每次仍走 Ruby 桥。L168 的目标是默认形态归零；本轮只复跑与记录，未改 `script/bench_m9.rb`、未改任何断言、未改 `src/**`。
+- 无其它红项。
+
+**L181 未完成、L168 未达成（默认形态仍 1 Ruby / 9 RPC）。**
+
+### 本轮未验证
+
+- 未在 Linux 或 CI 复跑；未重跑 task-495/task-492 的历史样本，历史数字按原文档引用。
+- 未验证「默认形态开启快路径」之外的其它归零路线：`S5` 三开关全关，是刻意保留的默认语义。
