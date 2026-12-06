@@ -512,6 +512,7 @@ module Celerite
         installer.no_install = no_install
         installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }
         installer.gemfile_name = File.basename(definition.gemfile_path)
+        installer.lockfile_path = definition.lockfile_path
         installers_by_remote = {resolution.primary_remote => installer}
         if target_rbconfig = flag_value(rest, "--target-rbconfig")
           expanded = File.expand_path(target_rbconfig, Dir.current)
@@ -823,6 +824,7 @@ module Celerite
               next_installer.no_install = no_install
               next_installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }
               next_installer.gemfile_name = File.basename(definition.gemfile_path)
+              next_installer.lockfile_path = definition.lockfile_path
               installers_by_remote[remote] = next_installer
               next_installer
             end

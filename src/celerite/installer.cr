@@ -12,6 +12,50 @@ require "file_utils"
 require "c/sys/stat"
 
 module Celerite
+  # task-483 (L181): a `vendor/cache` package whose SHA-256 disagrees with the
+  # lockfile CHECKSUMS entry. The reference raises its
+  # `Bundler::ChecksumMismatchError` (`errors.rb:56-92`, status 37) before
+  # unpacking, so a tampered same-version repackage is never installed.
+  class LockfileChecksumMismatchError < Error
+    def initialize(@lock_name : String, @existing : String, @actual : String,
+                   @gem_path : String, @lockfile_location : String)
+      super(nil)
+    end
+
+    def status_code : Int32
+      37
+    end
+
+    def wrap? : Bool
+      true
+    end
+
+    # Verbatim `Bundler::ChecksumMismatchError#message` heredoc
+    # (`errors.rb:74-88`), including its indentation: the friendly-error printer
+    # word-wraps like `ui/shell.rb:167-171`, so long indented lines (gem paths)
+    # lose their leading spaces exactly as in the reference. No trailing newline
+    # (`cli.cr` already ends the printed line).
+    def message : String
+      <<-MESSAGE
+      Bundler found mismatched checksums. This is a potential security risk.
+        #{@lock_name} sha256=#{@existing}
+          from the lockfile CHECKSUMS at #{@lockfile_location}
+        #{@lock_name} sha256=#{@actual}
+          from the gem at #{@gem_path}
+
+      To resolve this issue you can either:
+        1. remove the gem at #{@gem_path}
+        2. run `bundle install`
+      or if you are sure that the new checksum from the gem at #{@gem_path} is correct:
+        1. remove the matching checksum in #{@lockfile_location}
+        2. run `bundle install`
+
+      To ignore checksum security warnings, disable checksum validation with
+        `bundle config set --local disable_checksum_validation true`
+      MESSAGE
+    end
+  end
+
   # Installs resolved gems into the bundle path with the reference tree
   # layout: `<path>/ruby/<abi>/{cache,gems,specifications,bin,extensions}`
   # (pinned observation from the reference oracle). Writes happen into
@@ -44,6 +88,10 @@ module Celerite
     # reference's `In Gemfile:` tree appended to install failures.
     property dependency_tree : Proc(String, Array(NamedTuple(name: String, version: String?)))? = nil
     property gemfile_name : String = "Gemfile"
+    # task-483: the lockfile whose CHECKSUMS are checked against caller-supplied
+    # packages; set by the CLI so a mismatch can name `Gemfile.lock:<line>:<col>`
+    # like the reference. nil keeps the old behavior for checksum-less callers.
+    property lockfile_path : String?
 
     # Plan produced by the most recent `install`/`reinstall` call; nil when that
     # call produced none (already installed, `--no-install`, download failure, or
@@ -155,6 +203,63 @@ module Celerite
       Installer.ensure_specs_are_compatible!(specs, env.ruby_version, env.rubygems_version)
     end
 
+    # task-483 (L181): the reference hashes the package it is about to install
+    # and registers that digest against the lockfile CHECKSUMS before unpacking
+    # it (`source/rubygems.rb:213-214`, `rubygems_gem_installer.rb:159-161`,
+    # `checksum.rb:238-255`). The fetch path already compares the downloaded
+    # artifact, but a caller-provided `gem_file` (vendor/cache) used to be
+    # trusted as-is, so replacing the cached package with a same-version
+    # repackage installed the tampered content. A nil checksum keeps the old
+    # behavior: locks without CHECKSUMS must not start failing.
+    private def verified_package_checksum(package_file : String, checksum : String?,
+                                          name : String, version : String, platform : String?) : String?
+      return nil unless checksum
+      return checksum if checksum_validation_disabled?
+      expected = Checksum.normalize_hex(checksum) || checksum
+      actual = Checksum.file_sha256_hex(package_file)
+      return actual if actual == expected
+      lock_name = (platform.nil? || platform == "ruby") ? "#{name} (#{version})" : "#{name} (#{version}-#{platform})"
+      raise LockfileChecksumMismatchError.new(
+        lock_name, expected, actual, package_file.gsub('\\', "/"),
+        lockfile_checksum_location(name, version, platform, expected))
+    end
+
+    # `Checksum.from_gem_package` returns nil when validation is disabled
+    # (`checksum.rb:13-16`), which turns `register` into a no-op; the CLI
+    # setting (`bundle config set --local disable_checksum_validation true`)
+    # reaches `Config` from `BUNDLE_DISABLE_CHECKSUM_VALIDATION`.
+    private def checksum_validation_disabled? : Bool
+      cfg = @config
+      return false unless cfg
+      cfg["disable_checksum_validation"] == true
+    end
+
+    # `Gemfile.lock:<line>:<column>` of the CHECKSUMS entry that disagreed;
+    # the reference prints this as `Checksum::Source#to_s` (`checksum.rb:138-149`).
+    # Falls back to the lockfile path alone when the entry or file is missing.
+    private def lockfile_checksum_location(name : String, version : String, platform : String?, digest : String) : String
+      path = @lockfile_path
+      display = display_lockfile_path
+      return display unless path && File.file?(path)
+      suffix = (platform.nil? || platform == "ruby") ? "" : "-#{platform}"
+      prefix = "  #{name} (#{version}#{suffix})"
+      File.read(path).each_line.with_index(1) do |line, number|
+        next unless line.starts_with?(prefix)
+        offset = line.index("sha256=#{digest}")
+        return "#{display}:#{number}:#{offset + 1}" if offset
+      end
+      display
+    end
+
+    private def display_lockfile_path : String
+      path = @lockfile_path || "#{@gemfile_name}.lock"
+      normalized = path.gsub('\\', "/")
+      current = Dir.current.gsub('\\', "/")
+      prefix = current.ends_with?("/") ? current : "#{current}/"
+      return normalized[prefix.size..] if normalized.starts_with?(prefix)
+      normalized
+    end
+
     # Installs one gem; skips when already installed (idempotent parity).
     # Returns true when work was done.
     def install(name : String, version : String, platform : String?, checksum : String?, force : Bool = false, gem_file : String? = nil) : Bool
@@ -174,7 +279,7 @@ module Celerite
       verified_checksum : String?
       if gem_file
         package_file = gem_file
-        verified_checksum = checksum
+        verified_checksum = verified_package_checksum(package_file, checksum, name, version, platform)
       else
         begin
           package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
@@ -243,7 +348,7 @@ module Celerite
       verified_checksum : String?
       if gem_file
         package_file = gem_file
-        verified_checksum = checksum
+        verified_checksum = verified_package_checksum(package_file, checksum, name, version, platform)
       else
         begin
           package_file, verified_checksum = @downloader.fetch_with_checksum(name, version, platform, checksum)
