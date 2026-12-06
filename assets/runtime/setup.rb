@@ -334,8 +334,15 @@ end
 # task-485: minimal Bundler surface on the manifest path. `celerite exec` swaps
 # the reference `bundler/setup` for this file, so gems that call
 # `Bundler.setup`/`Bundler.require` keep working without the full Bundler
-# definition. `Bundler.definition` is deliberately explicit: S8 registers that
-# as a known difference rather than returning a fake definition.
+# definition.
+#
+# task-523: `Bundler.definition` now returns a read-only projection of the
+# activated manifest instead of raising. It deliberately has no resolver and no
+# lockfile writer; every unsupported operation is a registered difference
+# (D-def-2: `resolve`/`to_lock`; D-def-3: `no_resolve_needed?`; D-def-5:
+# `Definition#sources`; D-def-6: `requested_groups` reads the three group
+# environment variables directly; D-def-7: no running-Bundler spec row;
+# D-def-8: `lockfile`/`gemfiles` are Strings, not Pathnames).
 module Bundler
   unless defined?(GemRequireError)
     class GemRequireError < StandardError
@@ -345,6 +352,192 @@ module Bundler
         super(message)
         @orig_exception = orig_exception
       end
+    end
+  end
+
+  # Reference `errors.rb:4-20`: keep the status codes and the
+  # `rescue Bundler::BundlerError` hierarchy so callers that only rescue the
+  # generic class keep working. The adapter never loads reference Bundler, but
+  # these constants may already exist if user code required it first.
+  unless defined?(BundlerError)
+    class BundlerError < StandardError
+      def self.status_code(code)
+        define_method(:status_code) { code }
+      end
+    end
+  end
+
+  unless defined?(GemfileError)
+    class GemfileError < BundlerError
+      status_code(4)
+    end
+  end
+
+  unless defined?(GemfileNotFound)
+    class GemfileNotFound < BundlerError
+      status_code(10)
+    end
+  end
+
+  unless defined?(InvalidOption)
+    class InvalidOption < BundlerError
+      status_code(15)
+    end
+  end
+
+  # Reference `dependency.rb`: a real `Gem::Dependency` subclass so `is_a?`
+  # checks in gems keep working. The manifest records one exact version, so the
+  # requirement is `= <version>` (registered difference D-def-1: Bundler keeps
+  # the Gemfile requirement object, including open constraints).
+  class Dependency < Gem::Dependency
+    attr_reader :groups, :autorequire
+
+    def initialize(entry)
+      @entry = entry
+      name = entry["name"]
+      version = entry["version"]
+      raise ArgumentError, "manifest dependency is missing a name" unless name.is_a?(String)
+
+      requirement = version.nil? || version.empty? ? ">= 0" : "= #{version}"
+      super(name, requirement)
+
+      declared = Array(entry["groups"]).map(&:to_sym)
+      @groups = declared.empty? ? [:default] : declared
+      @autorequire = entry["autorequire"]
+    end
+
+    # Reference `dependency.rb:64-150`: these predicates all return true on a
+    # default manifest; the runtime activates the whole lock scope regardless.
+    def source
+      nil
+    end
+
+    def platforms
+      []
+    end
+
+    def should_include?
+      true
+    end
+
+    def current_env?
+      true
+    end
+
+    def current_platform?
+      true
+    end
+  end
+
+  # Read-only projection of `Bundler::Definition` (reference
+  # `definition.rb:15-25`). `specs` reuses the real `Gem::Specification`
+  # objects `CeleriteRuntime.activate` put in `Gem.loaded_specs`; there is no
+  # second resolution pass.
+  class Definition
+    attr_reader :dependencies, :locked_checksums, :locked_deps, :locked_gems,
+                :platforms, :ruby_version, :lockfile, :gemfiles, :sources
+
+    def initialize(entries, gemfile, lockfile)
+      @dependencies = entries.each_with_object([]) do |entry, collected|
+        next unless entry.is_a?(Hash) && entry["name"].is_a?(String)
+
+        collected << Dependency.new(entry)
+      end
+      @gemfiles = [gemfile]
+      @lockfile = lockfile
+      @sources = []
+      @platforms = [Gem::Platform.local]
+      @locked_checksums = nil
+      @locked_deps = {}
+      @locked_gems = nil
+      @ruby_version = nil
+    end
+
+    # Reference `definition.rb:249` materializes the requested dependencies.
+    def specs
+      @specs ||= materialize(current_dependencies)
+    end
+
+    def requested_specs
+      specs_for(requested_groups)
+    end
+
+    def requested_dependencies
+      dependencies_for(requested_groups)
+    end
+
+    def current_dependencies
+      dependencies.select(&:should_include?)
+    end
+
+    # Reference `definition.rb:322-326`: an empty group list means every spec.
+    def specs_for(groups)
+      return specs if groups.empty?
+
+      materialize(dependencies_for(groups))
+    end
+
+    def dependencies_for(groups)
+      normalized = groups.map(&:to_sym)
+      dependencies.select { |dependency| dependency.groups.intersect?(normalized) }
+    end
+
+    # Reference `definition.rb:1251-1255`. D-def-6: the adapter reads the
+    # environment variables directly instead of the full settings stack
+    # (`.bundle/config`, temporary settings) and has no optional groups.
+    def requested_groups
+      values = groups - settings_groups("BUNDLE_WITHOUT") + settings_groups("BUNDLE_WITH")
+      only = settings_groups("BUNDLE_ONLY")
+      values &= only unless only.empty?
+      values
+    end
+
+    def groups
+      (dependencies.flat_map(&:groups) + [:default]).uniq
+    end
+
+    # D-def-3: the manifest was produced from the current lockfile, so no
+    # resolution can be needed. Reference asks the resolver.
+    def no_resolve_needed?
+      true
+    end
+
+    def validate_runtime!
+      nil
+    end
+
+    def ensure_equivalent_gemfile_and_lockfile(*)
+      nil
+    end
+
+    def lock(*)
+      nil
+    end
+
+    # D-def-2: there is no resolver and no lockfile generator on this path.
+    def resolve
+      raise GemfileError,
+            "celerite-runtime: Bundler::Definition#resolve is not available on the " \
+            "runtime manifest path (registered difference D-def-2)"
+    end
+
+    def to_lock
+      raise GemfileError,
+            "celerite-runtime: Bundler::Definition#to_lock is not available on the " \
+            "runtime manifest path (registered difference D-def-2)"
+    end
+
+    private
+
+    def materialize(dependencies)
+      dependencies.filter_map { |dependency| Gem.loaded_specs[dependency.name] }.uniq
+    end
+
+    def settings_groups(name)
+      value = ENV[name]
+      return [] if value.nil? || value.empty?
+
+      value.tr(" ", ":").split(":").map(&:to_sym)
     end
   end
 
@@ -385,10 +578,33 @@ module Bundler
       selected
     end
 
-    def definition
-      raise NotImplementedError,
-            "Bundler.definition is not implemented on the celerite runtime manifest path " \
-            "(task-485; registered for S8)"
+    # Reference `bundler.rb:229-235`. The adapter only supports the definition
+    # derived from the install-time manifest and the current lockfile:
+    # `resolve`/`to_lock` raise (D-def-2) and an explicit unlock or a different
+    # lockfile is rejected up front (D-def-4). The result is memoized, so two
+    # calls return the same object (`equal?`).
+    def definition(unlock = nil, lockfile = default_lockfile)
+      gemfile = default_gemfile
+      raise GemfileNotFound, "Could not locate Gemfile" unless File.file?(gemfile)
+
+      if !unlock.nil? || File.expand_path(lockfile.to_s) != File.expand_path(default_lockfile)
+        raise InvalidOption,
+              "celerite-runtime: Bundler.definition supports only the current lockfile and " \
+              "no unlock argument (registered difference D-def-4)"
+      end
+
+      @definition ||= Definition.new(CeleriteRuntime.manifest_gems, gemfile, lockfile)
+    end
+
+    def default_gemfile
+      gemfile = ENV["BUNDLE_GEMFILE"]
+      return File.expand_path("Gemfile", Dir.pwd) if gemfile.nil? || gemfile.empty?
+
+      File.expand_path(gemfile)
+    end
+
+    def default_lockfile
+      "#{default_gemfile}.lock"
     end
   end
 end

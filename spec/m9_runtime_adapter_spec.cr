@@ -24,6 +24,75 @@ private RUNTIME_PROBE = <<-RUBY
   puts "celerite_root=\#{ENV["CELERITE_RUNTIME_ROOT"] ? "set" : "nil"}"
   RUBY
 
+# task-523: identical probe for reference Bundler 4.0.24 and the manifest
+# adapter. It prints one `key=value` line per definition field so
+# `runtime_probe_lines` can compare both runs field by field. Differences the
+# adapter deliberately registers (D-def-*) are asserted as such in the example.
+private DEFINITION_PROBE = <<-RUBY
+  def probe_raise
+    yield
+    "no-raise"
+  rescue Exception => error
+    "raised:" + error.class.to_s
+  end
+
+  def caught_as_bundler_error
+    yield
+    "no-raise"
+  rescue Bundler::BundlerError => error
+    "caught:" + error.class.to_s
+  rescue Exception => error
+    "other:" + error.class.to_s
+  end
+
+  definition = Bundler.definition
+  puts "klass=" + definition.class.to_s
+  puts "dep_names=" + definition.dependencies.map(&:name).join(",")
+  first = definition.dependencies.first
+  puts "dep_first_class=" + first.class.to_s
+  puts "dep_requirement=" + first.requirement.to_s
+  puts "dep_groups=" + first.groups.map(&:to_s).join(",")
+  puts "dep_autorequire=" + first.autorequire.inspect
+  puts "dep_source_nil=" + first.source.nil?.to_s
+  puts "dep_source_class=" + (first.source.nil? ? "nil" : first.source.class.to_s)
+  puts "dep_platforms=" + first.platforms.map(&:to_s).join(",")
+  puts "dep_should_include=" + first.should_include?.to_s
+  puts "dep_current_env=" + first.current_env?.to_s
+  puts "dep_current_platform=" + first.current_platform?.to_s
+  puts "groups=" + definition.groups.map(&:to_s).join(",")
+  puts "specs=" + definition.specs.map(&:full_name).join(",")
+  puts "specs_for_empty=" + definition.specs_for([]).map(&:full_name).join(",")
+  puts "specs_for_default=" + definition.specs_for([:default]).map(&:full_name).join(",")
+  puts "specs_for_nope=" + definition.specs_for([:nope]).map(&:full_name).join(",")
+  puts "specs_for_nope_array=" + (definition.specs_for([:nope]) == []).to_s
+  puts "requested_groups=" + definition.send(:requested_groups).map(&:to_s).join(",")
+  puts "no_resolve_needed=" + definition.no_resolve_needed?.to_s
+  puts "validate_runtime=" + definition.validate_runtime!.inspect
+  puts "ensure_equivalent=" + definition.ensure_equivalent_gemfile_and_lockfile.inspect
+  puts "resolve=" + probe_raise { definition.resolve }
+  puts "to_lock=" + probe_raise { definition.to_lock }
+  puts "resolve_caught=" + caught_as_bundler_error { definition.resolve }
+  puts "to_lock_caught=" + caught_as_bundler_error { definition.to_lock }
+  puts "definition_equal=" + Bundler.definition.equal?(definition).to_s
+  puts "unlock_true=" + probe_raise { Bundler.definition(unlock: true) }
+  puts "other_lockfile=" + probe_raise { Bundler.definition(nil, File.expand_path("other.lock")) }
+  puts "lockfile=" + File.basename(definition.lockfile.to_s)
+  puts "lockfile_class=" + definition.lockfile.class.to_s
+  puts "gemfiles=" + definition.gemfiles.map { |file| File.basename(file.to_s) }.join(",")
+  puts "gemfiles_class=" + definition.gemfiles.first.class.to_s
+  puts "sources=" + definition.sources.class.to_s
+  puts "platforms=" + definition.platforms.map(&:to_s).sort.join(",")
+  RUBY
+
+# task-523: `Definition#requested_groups` is private in reference Bundler
+# (definition.rb:1251-1255); `send` reaches it in both runtimes. Kept separate
+# because BUNDLE_WITHOUT/BUNDLE_ONLY legitimately leave the reference process
+# without a materializable gem set, which this probe never touches.
+private DEFINITION_GROUPS_PROBE = <<-RUBY
+  definition = Bundler.definition
+  puts "requested_groups=" + definition.send(:requested_groups).map(&:to_s).join(",")
+  RUBY
+
 # Scope probe (task-432): `bundle exec` and the manifest adapter must agree on
 # the lock-covered gem set and on the installed `$LOAD_PATH` entries, while the
 # gem dropped from the Gemfile stays unavailable to both. `ARGV[0]` is the
@@ -413,13 +482,16 @@ describe "M9 runtime adapter (task-420)" do
       evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
       code.should eq(0), "manifest-mode exec failed: #{evidence}"
       lines = runtime_probe_lines(stdout)
-      # task-485: the manifest path now defines the minimal `Bundler` shim, but
+      # task-523: the manifest path defines the minimal `Bundler` shim and now
+      # answers `Bundler.definition` with the manifest-backed Definition; it
       # still must not load `bundler/setup` (or any other reference Bundler
-      # feature); `definition` stays explicit rather than a fake object.
+      # feature). This assertion replaces task-485's expected NotImplementedError:
+      # implementing task-523 necessarily overturns it, and the dedicated
+      # differential example below asserts the returned object field by field.
       lines["bundler"].should eq("defined"), "the minimal Bundler shim is missing: #{evidence}"
       lines["bundler_features"].should eq("no"), "a /bundler feature was loaded: #{evidence}"
-      lines["bundler_definition"].should eq("not_implemented"),
-        "Bundler.definition did not raise NotImplementedError: #{evidence}"
+      lines["bundler_definition"].should eq("returned"),
+        "Bundler.definition did not return a Definition: #{evidence}"
       lines["loaded"].should eq("yes"), "Gem.loaded_specs lacks the manifest gem: #{evidence}"
       lines["loadpath"].should eq("yes"), "$LOAD_PATH lacks the manifest gem require_path: #{evidence}"
       lines["bundler_setup"].should eq("nil"), "BUNDLER_SETUP leaked into the manifest run: #{evidence}"
@@ -448,6 +520,203 @@ describe "M9 runtime adapter (task-420)" do
       manifest_code.should eq(0), "manifest-mode RUBYOPT probe failed: #{manifest_evidence}"
       manifest_stdout.should contain("assets/runtime/setup.rb"), "RUBYOPT lacks the adapter: #{manifest_evidence}"
       manifest_stdout.should_not contain("/bundler/setup"), "RUBYOPT still references bundler/setup: #{manifest_evidence}"
+    end
+  end
+
+  # task-523: the definition matrix from hanlin-t521, measured against the real
+  # Bundler 4.0.24 on the same staged app. Every row compares a probe line from
+  # the reference run with the adapter run; rows the adapter deliberately
+  # changes carry the registered D-def number.
+  it "matches Bundler 4.0.24's definition semantics except for the registered differences" do
+    runtime_install_app("definition") do |bin, app|
+      File.write(File.join(app, "definition_probe.rb"), DEFINITION_PROBE)
+      reference_lib = runtime_reference_lib.gsub('\\', '/')
+      reference_code, reference_stdout, reference_stderr =
+        runtime_run("ruby", ["-I#{reference_lib}", "-rbundler/setup", "definition_probe.rb"], app)
+      reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+      reference_code.should eq(0), "reference definition probe failed: #{reference_evidence}"
+      reference = runtime_probe_lines(reference_stdout)
+
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      adapter_code, adapter_stdout, adapter_stderr = runtime_run(bin, ["exec", "ruby", "definition_probe.rb"], app)
+      adapter_evidence = "status=#{adapter_code} stdout=#{adapter_stdout.inspect} stderr=#{adapter_stderr.inspect}"
+      adapter_code.should eq(0), "manifest-mode definition probe failed: #{adapter_evidence}"
+      adapter = runtime_probe_lines(adapter_stdout)
+
+      adapter["klass"].should eq("Bundler::Definition")
+      reference["klass"].should eq("Bundler::Definition")
+      adapter["dep_names"].should eq("foo")
+      reference["dep_names"].should eq(adapter["dep_names"])
+      adapter["dep_first_class"].should eq("Bundler::Dependency")
+      reference["dep_first_class"].should eq(adapter["dep_first_class"])
+      adapter["dep_requirement"].should eq("= 0.1.0") # D-def-1
+      reference["dep_requirement"].should eq(adapter["dep_requirement"])
+      adapter["dep_groups"].should eq("default")
+      reference["dep_groups"].should eq(adapter["dep_groups"])
+      adapter["dep_autorequire"].should eq("nil")
+      reference["dep_autorequire"].should eq(adapter["dep_autorequire"])
+      adapter["dep_source_nil"].should eq("true")
+      reference["dep_source_nil"].should eq("true") # same as reference for this fixture
+      adapter["dep_source_class"].should eq("nil")
+      reference["dep_source_class"].should eq("nil")
+      adapter["dep_platforms"].should eq("")
+      reference["dep_platforms"].should eq("")
+      adapter["dep_should_include"].should eq("true")
+      reference["dep_should_include"].should eq("true")
+      adapter["dep_current_env"].should eq("true")
+      reference["dep_current_env"].should eq("true")
+      adapter["dep_current_platform"].should eq("true")
+      reference["dep_current_platform"].should eq("true")
+      adapter["groups"].should eq("default")
+      reference["groups"].should eq(adapter["groups"])
+
+      bundler_spec = "bundler-#{ENV["CELERITE_REFERENCE_BUNDLER_VERSION"]}"
+      # D-def-7: reference Definition#materialize appends the running Bundler
+      # spec (definition.rb:776-777); the adapter only materializes manifest
+      # entries that `activate` already wrote to Gem.loaded_specs.
+      reference["specs"].should eq("#{bundler_spec},foo-0.1.0")
+      adapter["specs"].should eq("foo-0.1.0")
+      reference["specs_for_empty"].should eq("#{bundler_spec},foo-0.1.0")
+      adapter["specs_for_empty"].should eq("foo-0.1.0")
+      reference["specs_for_default"].should eq("#{bundler_spec},foo-0.1.0")
+      adapter["specs_for_default"].should eq("foo-0.1.0")
+      reference["specs_for_nope"].should eq(bundler_spec)
+      reference["specs_for_nope_array"].should eq("false")
+      adapter["specs_for_nope"].should eq("")
+      adapter["specs_for_nope_array"].should eq("true")
+      adapter["requested_groups"].should eq("default") # D-def-6
+      reference["requested_groups"].should eq(adapter["requested_groups"])
+      adapter["no_resolve_needed"].should eq("true") # D-def-3
+      reference["no_resolve_needed"].should eq("true")
+      adapter["validate_runtime"].should eq("nil")
+      reference["validate_runtime"].should eq("nil")
+      adapter["ensure_equivalent"].should eq("nil")
+      reference["ensure_equivalent"].should eq("nil")
+
+      # D-def-2: resolve/to_lock are not available on the runtime path.
+      reference["resolve"].should eq("no-raise")
+      adapter["resolve"].should eq("raised:Bundler::GemfileError")
+      reference["resolve_caught"].should eq("no-raise")
+      adapter["resolve_caught"].should eq("caught:Bundler::GemfileError")
+      reference["to_lock"].should eq("no-raise")
+      adapter["to_lock"].should eq("raised:Bundler::GemfileError")
+      reference["to_lock_caught"].should eq("no-raise")
+      adapter["to_lock_caught"].should eq("caught:Bundler::GemfileError")
+
+      # D-def-4: memoization matches; unlock/different lockfile fail closed.
+      adapter["definition_equal"].should eq("true")
+      reference["definition_equal"].should eq("true")
+      reference["unlock_true"].should eq("no-raise")
+      adapter["unlock_true"].should eq("raised:Bundler::InvalidOption")
+      reference["other_lockfile"].should eq("no-raise")
+      adapter["other_lockfile"].should eq("raised:Bundler::InvalidOption")
+
+      adapter["lockfile"].should eq("Gemfile.lock")
+      reference["lockfile"].should eq(adapter["lockfile"])
+      adapter["gemfiles"].should eq("Gemfile")
+      reference["gemfiles"].should eq(adapter["gemfiles"])
+      # D-def-8: reference keeps Pathname objects; the adapter exposes the
+      # absolute-path String it was given (callers that only read the filename
+      # or `to_s` see the same value).
+      reference["lockfile_class"].should eq("Pathname")
+      adapter["lockfile_class"].should eq("String")
+      reference["gemfiles_class"].should eq("Pathname")
+      adapter["gemfiles_class"].should eq("String")
+      adapter["platforms"].should eq(reference["platforms"])
+      adapter["platforms"].should_not be_empty
+      # D-def-5: the container is an Array on the adapter, a SourceList in
+      # reference Bundler; `Dependency#source` is nil on both (measured above).
+      reference["sources"].should eq("Bundler::SourceList")
+      adapter["sources"].should eq("Array")
+    end
+  end
+
+  it "derives requested_groups from BUNDLE_WITHOUT/BUNDLE_WITH/BUNDLE_ONLY like Bundler 4.0.24" do
+    runtime_install_app("definition-groups") do |bin, app|
+      File.write(File.join(app, "definition_groups_probe.rb"), DEFINITION_GROUPS_PROBE)
+      reference_lib = runtime_reference_lib.gsub('\\', '/')
+      cases = [
+        {"default", {} of String => String, "default"},
+        {"without=default", {"BUNDLE_WITHOUT" => "default"}, ""},
+        {"with=test", {"BUNDLE_WITH" => "test"}, "default,test"},
+        {"only=nope", {"BUNDLE_ONLY" => "nope"}, ""},
+        {"only=default", {"BUNDLE_ONLY" => "default"}, "default"},
+        {"without=default+with=test+only=test", {"BUNDLE_WITHOUT" => "default", "BUNDLE_WITH" => "test", "BUNDLE_ONLY" => "test"}, "test"},
+      ] of Tuple(String, Hash(String, String), String)
+
+      cases.each do |(label, env, expected)|
+        %w(BUNDLE_WITHOUT BUNDLE_WITH BUNDLE_ONLY).each { |key| ENV.delete(key) }
+        env.each { |key, value| ENV[key] = value }
+        ENV.delete("CELERITE_RUNTIME")
+
+        reference_code, reference_stdout, reference_stderr =
+          runtime_run("ruby", ["-I#{reference_lib}", "-rbundler/setup", "definition_groups_probe.rb"], app)
+        reference_evidence = "#{label}: status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+        reference_code.should eq(0), "reference groups probe failed: #{reference_evidence}"
+        reference = runtime_probe_lines(reference_stdout)["requested_groups"]
+
+        ENV["CELERITE_RUNTIME"] = "manifest"
+        adapter_code, adapter_stdout, adapter_stderr = runtime_run(bin, ["exec", "ruby", "definition_groups_probe.rb"], app)
+        adapter_evidence = "#{label}: status=#{adapter_code} stdout=#{adapter_stdout.inspect} stderr=#{adapter_stderr.inspect}"
+        adapter_code.should eq(0), "manifest-mode groups probe failed: #{adapter_evidence}"
+        adapter = runtime_probe_lines(adapter_stdout)["requested_groups"]
+
+        reference.should eq(expected), "#{label}: reference requested_groups drifted: #{reference_evidence}"
+        adapter.should eq(expected), "#{label}: adapter requested_groups differs: #{adapter_evidence}" # D-def-6
+      end
+    end
+  end
+
+  # task-523: requirement 3 of the definition slice. Reference `bundler.rb:316`
+  # reports the same message when it is invoked outside a project.
+  it "raises Bundler::GemfileNotFound outside a project, like Bundler 4.0.24" do
+    runtime_install_app("definition-no-gemfile") do |bin, app|
+      # Bundler 4 searches upwards for a Gemfile, so the probe must run outside
+      # the checkout tree; the checkout's parent has no Gemfile ancestor.
+      outside = File.expand_path("..", File.expand_path("..", __DIR__))
+      empty = File.join(outside, ".celerite-definition-no-gemfile-#{Process.pid}-#{Time.utc.to_unix_ms}")
+      Dir.mkdir(empty)
+      begin
+        probe = <<-RUBY
+          puts "cwd=" + Dir.pwd
+          puts "bundle_gemfile=" + ENV["BUNDLE_GEMFILE"].inspect
+          outcome = begin
+            Bundler.definition
+            "returned"
+          rescue Exception => error
+            "raised:" + error.class.to_s + ":" + error.message
+          end
+          puts "definition_outcome=" + outcome
+          RUBY
+
+        reference_lib = runtime_reference_lib.gsub('\\', '/')
+        ENV.delete("BUNDLE_GEMFILE")
+        reference_code, reference_stdout, reference_stderr =
+          runtime_run("ruby", ["-I#{reference_lib}", "-rbundler", "-e", probe], empty)
+        reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+        reference_code.should eq(0), "reference no-Gemfile probe failed: #{reference_evidence}"
+        reference = runtime_probe_lines(reference_stdout)
+
+        manifest = runtime_manifest_path(app)
+        ENV["CELERITE_RUNTIME_ROOT"] = File.dirname(manifest)
+        ENV["CELERITE_RUNTIME_MANIFEST"] = manifest
+        ENV["CELERITE_RUNTIME_LOCK_DIGEST"] = runtime_sha256(File.join(app, "Gemfile.lock"))
+        ENV.delete("BUNDLE_GEMFILE")
+        adapter = File.expand_path("../assets/runtime/setup.rb", __DIR__).gsub('\\', '/')
+        adapter_code, adapter_stdout, adapter_stderr =
+          runtime_run("ruby", ["-r#{adapter}", "-e", probe], empty)
+        adapter_evidence = "status=#{adapter_code} stdout=#{adapter_stdout.inspect} stderr=#{adapter_stderr.inspect}"
+        adapter_code.should eq(0), "manifest-mode no-Gemfile probe failed: #{adapter_evidence}"
+        lines = runtime_probe_lines(adapter_stdout)
+
+        reference["definition_outcome"].should eq("raised:Bundler::GemfileNotFound:Could not locate Gemfile"), "reference probe: #{reference_evidence}"
+        lines["definition_outcome"].should eq("raised:Bundler::GemfileNotFound:Could not locate Gemfile"), "manifest probe: #{adapter_evidence}"
+      ensure
+        ENV.delete("CELERITE_RUNTIME_ROOT")
+        ENV.delete("CELERITE_RUNTIME_MANIFEST")
+        ENV.delete("CELERITE_RUNTIME_LOCK_DIGEST")
+        FileUtils.rm_rf(empty)
+      end
     end
   end
 
