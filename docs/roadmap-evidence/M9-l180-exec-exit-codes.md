@@ -270,3 +270,35 @@ Windows 侧：`crystal tool format --check src spec` 退出 0；`shards build` �
 - `Process.argv0` 仍为 `-e`（参考为 bundle 路径），属既有独立差异，未修。
 - 未测信号重复投递、信号与子进程自然退出竞争、以及转发时子进程已退出（当前 `rescue` 兜住但不记录）。
 - `docs/roadmap.md` 未改，L180 未勾选；不宣称 M9 完成。
+
+## task-508 勾选裁定（hanlin-t508）
+
+- 裁定：**A（可勾）**。L180 六项（`bundler/inline`、嵌套 exec、Ruby shebang、`disable_exec_load`、信号、退出码）逐项结论均为「满足」——每项都有差分证据（裁定全文见 hanlin-t508 的复核；本文件汇总各 task 实测）。
+- 六项逐项结论：
+  - `bundler/inline`：满足（差分证据见 `spec/m9_differential_inline_spec.cr` 与对应差分夹具，参考 Bundler 4.0.24 同义委托比较，见 D2）。
+  - 嵌套 exec：满足（差分证据见 `spec/m9_differential_nested_exec_spec.cr`；RUBYLIB 同源重复条目为既有声明差异，见 D7）。
+  - Ruby shebang：满足（Windows 侧经 `.bat` wrapper 的 `Kernel.load` 路径与参考一致，C1–C3 输出相同；POSIX 侧 task-502/503 证实可执行位、load 路径与 `disable_exec_load` 行为与参考一致；Windows 不可独立观测与 POSIX 非 env-ruby 参数语义未测，见 D5/D6）。
+  - `disable_exec_load`：满足（POSIX task-502/503 证实 shebang+执行位/无执行位两形态与参考一致；Windows 侧见 task-470 差分，见 D2）。
+  - 信号：满足（POSIX INT/TERM/HUP/QUIT 转发与 `128+n` 退出码已实测，task-503/506；参考为 WIFSIGNALED + termsig，shell `$?` 一致，见 D4；Windows 信号不可定向投递、`run_with_forwarded_signals` Windows 编译期不 trap，见 D5）。
+  - 退出码：满足（无 wrapper 127、非 Ruby `.bat` 0、带/不带执行位等场景与参考对齐，task-470/503；POSIX 信号退出码为 `128+n`，见 D4）。
+- 残余差异 9 条归属：
+  1. argv0：POSIX load 路径 `Process.argv0` 为 `-e`（`$0`/ARGV/cmdline 已一致），属已声明差异（D3）。
+  2. wait status 编码：POSIX 信号等待状态为 WIFEXITED + exit_code `128+n`（130/143/129/131），参考为 WIFSIGNALED + termsig，属已声明差异（D4）。
+  3. Windows shebang 不可独立观测：C1–C3 经 `.bat` wrapper 的 `Kernel.load` 执行，首行 shebang 仅作注释；三者输出相同不代表 shebang 解释器语义已验证（D5/D6）。
+  4. Windows 信号不可达：INT/CTRL_BREAK 不可定向投递，`run_with_forwarded_signals` 的 trap 在 Windows 编译期不编译（D5）。
+  5. 未测项：POSIX 进程组/前台 Ctrl-C、macOS/BSD、Ruby 4.0.6、QUIT core dump、`BUNDLE_DISABLE_EXEC_LOAD` 下 TERM/HUP/QUIT、信号与自然退出竞争、带扩展名裸命令 126/127 归类、Windows `.com` 同名兄弟、非 env-ruby shebang 参数语义（D6）。
+  6. RUBYLIB 重复：嵌套 exec 的 RUBYLIB 同源重复条目为既有声明差异（D7）。
+  7. 证据链局限：Windows 差分 spec 硬编码 `bin/celerite.exe`；POSIX 证据仅 Docker `crystallang/crystal:1.22.1` + ruby 3.3.8 + Bundler 4.0.24；inline/嵌套 exec/`disable_exec_load`/退出码/exec-resolution 为同义委托比较（celerite 侧默认委托参考 Bundler），非原生实现证明（D1/D2）。
+  8. C-cross-001 claim 漂移：`docs/compat-claims/cross-cutting.md` 的 C-cross-001 仅提 INT 的文案已随本提交更正（D8）。
+  9. L180≠M9 完成：L180 勾选不表示 M9 完成、`:183` 未达成、L179/L181 仍未勾（D9）。
+- D1–D9 全文索引：
+  - D1 Windows 差分 spec 硬编码 `bin/celerite.exe`；POSIX 证据仅 Docker `crystallang/crystal:1.22.1` + ruby 3.3.8 + Bundler 4.0.24。
+  - D2 inline/嵌套 exec/`disable_exec_load`/退出码/exec-resolution 为同义委托比较（celerite 侧默认委托参考 Bundler），非原生实现证明。
+  - D3 POSIX `Process.argv0` 为 `-e`（`$0`/ARGV/cmdline 已一致）。
+  - D4 POSIX 信号等待状态为 WIFEXITED + exit_code `128+n`（130/143/129/131），参考为 WIFSIGNALED + termsig，shell `$?` 一致。
+  - D5 Windows 信号（INT/CTRL_BREAK）不可定向投递，`run_with_forwarded_signals` Windows 编译期不 trap。
+  - D6 未覆盖：POSIX 进程组/前台 Ctrl-C、macOS/BSD、Ruby 4.0.6、QUIT core dump、`BUNDLE_DISABLE_EXEC_LOAD` 下 TERM/HUP/QUIT、信号与自然退出竞争、带扩展名裸命令 126/127 归类、Windows `.com` 同名兄弟、非 env-ruby shebang 参数语义。
+  - D7 嵌套 exec 的 RUBYLIB 同源重复条目为既有声明差异。
+  - D8 `docs/compat-claims/cross-cutting.md` C-cross-001 文案漂移随本提交更正。
+  - D9 L180 勾选不等于 M9 完成、`:183` 未达成、L179/L181 仍未勾。
+- 本勾选不宣称 M9 完成、`:183` 未达成；L179/L181 仍未勾。

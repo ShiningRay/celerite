@@ -2,14 +2,14 @@
 
 宿主限制、M0–M6 遗留、以及跨多个 M7 子项的边界结论。
 
-## C-cross-001 `bundle exec` 的子进程在 Unix 上随父进程收到 SIGINT/SIGTERM 而终止，Windows 上共享控制台
+## C-cross-001 `bundle exec` 的子进程在 POSIX 上转发 INT/TERM/HUP/QUIT，Windows 上共享控制台不 trap
 
 - 状态：已声明差异
-- 参考行为（4.0.24）：trap 整个进程组，子进程随父进程终止
-- 我方行为：Unix 上 `Signal::INT.trap { process.signal(Signal::INT) }` 转发、结束前 `Signal::INT.reset`（`src/celerite/cli/commands_install.cr:1841`、`:1846`）；Windows 上 Crystal 的 `Signal` trap 未实现，子进程共享控制台（`src/celerite/cli/commands_install.cr:1783` 的 `trap("INT", "DEFAULT")`）
-- 判据：`crystal spec spec/m7_exec_spec.cr`
-- 边界：Windows 的信号语义不作兼容声明
-- 生效：M2–M6 期间
+- 参考行为（4.0.24）：trap 整个进程组，子进程随父进程终止（参考侧按信号终止时 wait status 为 WIFSIGNALED）
+- 我方行为：POSIX 上 `run_with_forwarded_signals` 转发 INT/TERM/HUP/QUIT（`src/celerite/cli/commands_install.cr:2628-2653`），子进程按信号终止后 celerite 以 `128 + signo` 退出（等待状态为 WIFEXITED + exit_code，shell `$?` 与参考一致）；Windows 上该 trap 在编译期排除，不转发信号，子进程共享控制台（`src/celerite/cli/commands_install.cr:2546` 的 `trap("INT", "DEFAULT")` 仅用于可加载脚本的 Ruby 适配器路径）
+- 判据：`crystal spec spec/m7_exec_spec.cr`；POSIX 差分见 `docs/roadmap-evidence/M9-l180-exec-exit-codes.md`（task-503/506）
+- 边界：Windows 的信号语义不作兼容声明；POSIX 进程组/前台 Ctrl-C、QUIT core dump、TERM/HUP/QUIT 与 `BUNDLE_DISABLE_EXEC_LOAD` 组合未覆盖
+- 生效：M2–M6 期间；task-503/506 扩展 POSIX 信号面
 - 取代：无
 
 ## C-cross-002 可直接加载的 Ruby 脚本走 `Kernel.load` 运行时适配器，`disable_exec_load` 可绕过

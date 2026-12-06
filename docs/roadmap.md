@@ -177,11 +177,11 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 - [x] 安装计划统一承载 spec 字段、依赖、executables、extensions、checksum、平台和文件操作；解包、binstub、installed-spec 和扩展构建共用计划，禁止同一 `.gem` 被多个 Ruby 调用重复读取。（task-467 终裁 A；实测与口径见 `docs/roadmap-evidence/M9-l177-metadata-handoff.md` §task-467；强制披露 D1–D8：计数仅 Ruby bridge 探针口径（D1）、0/0 非零总读取（D2）、2.7.2 仍一次载荷解包读（D3）、plain/fallback/native 仍 1/1（D4）、第三方 `source.install` 未测量（D5）、0/0 断言须在含 task-466 心跳加固的提交上引用（D6）、计划不含安装动作（D7）、平台限本机 Windows（D8）；M9 未完成，`:183` 未达成。）
 - [x] 流式 gzip/tar、逐文件路径/权限/大小检查、临时目录、原子 rename、失败清理；有界 Fiber worker 处理下载/校验/解包，扩展构建独立有序执行并传递 `build.<gem>`/target-rbconfig。
 - [ ] Crystal 生成版本化 runtime manifest；小型 Ruby 适配层仅激活 gem、设置 load path 和执行 `Kernel.require`。逐步实现 `Bundler.setup`/`require`/`definition` 所需语义，避免无条件加载完整 `bundler/setup`。
-- [ ] 为 `bundler/inline`、嵌套 exec、Ruby shebang、`disable_exec_load`、信号和退出码保留差分；公开 Ruby 对象未覆盖的部分继续使用明确的参考兼容路径。
+- [x] 为 `bundler/inline`、嵌套 exec、Ruby shebang、`disable_exec_load`、信号和退出码保留差分；公开 Ruby 对象未覆盖的部分继续使用明确的参考兼容路径。（task-470/503/506 场景证据见 `docs/roadmap-evidence/M9-l180-exec-exit-codes.md`；强制披露 D1–D9：D1 Windows 差分 spec 硬编码 `bin/celerite.exe`、POSIX 证据仅 Docker crystallang/crystal:1.22.1 + ruby 3.3.8 + Bundler 4.0.24；D2 inline/嵌套 exec/disable_exec_load/退出码/exec-resolution 为同义委托比较（celerite 侧默认委托参考 Bundler），非原生实现证明；D3 POSIX `Process.argv0` 为 `-e`（`$0`/ARGV/cmdline 已一致）；D4 POSIX 信号等待状态为 WIFEXITED + exit_code 128+n（130/143/129/131），参考为 WIFSIGNALED + termsig，shell `$?` 一致；D5 Windows 信号（INT/CTRL_BREAK）不可定向投递、`run_with_forwarded_signals` Windows 编译期不 trap；D6 未覆盖：POSIX 进程组/前台 Ctrl-C、macOS/BSD、Ruby 4.0.6、QUIT core dump、`BUNDLE_DISABLE_EXEC_LOAD` 下 TERM/HUP/QUIT、信号与自然退出竞争、带扩展名裸命令 126/127 归类、Windows `.com` 同名兄弟、非 env-ruby shebang 参数语义；D7 嵌套 exec 的 RUBYLIB 同源重复条目为既有声明差异；D8 `docs/compat-claims/cross-cutting.md` C-cross-001 文案漂移随本提交更正；D9 L180 勾选不等于 M9 完成、`:183` 未达成、L179/L181 仍未勾。）
 - [ ] 基准覆盖 `bundle exec ruby app.rb`、直接 `ruby -r.../setup`、冷/热安装、原生扩展、失败恢复及磁盘写入；不能仅用 lock 解析微基准证明安装提速。
 
 验收：常规 `.gem` 安装只需要一次元数据读取；原生扩展仍由真实 Ruby 工具链构建；目标 fixture 的 Ruby 应用无需完整 Bundler 即可加载，且安装文件内容/权限、运行结果和失败清理与参考一致。任何性能下降或兼容回归均阻止合入。
-> task-467 状态：Ruby 侧读取已收敛（plain/fallback/native 1/1、4.0.24 插件 0/0、2.7.2 插件 1/0）；L179–L181 未完成，本行不勾。
+> task-467 状态：Ruby 侧读取已收敛（plain/fallback/native 1/1、4.0.24 插件 0/0、2.7.2 插件 1/0）；L179/L181 未完成，L180 已按 task-508 裁定勾选并附 D1–D9。）
 
 ### M10：可选 Ruby 原生扩展嵌入 spike
 
