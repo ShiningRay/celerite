@@ -535,31 +535,15 @@ module BenchM9
     missing = SCENARIOS.map { |scenario| scenario[:id] } - ids
     raise AssertionError, "missing scenarios: #{missing.join(", ")}" unless missing.empty?
 
-    # The report must not relabel a declared known gap as a pass, drop one, or
-    # invent a known_gap to hide a red pass assertion.
-    mismatches = []
-    scenarios.each do |scenario|
-      declared = SCENARIO_BY_ID[scenario["id"]]
-      next unless declared
-
-      reported = scenario["assertions"].to_a
-      declared_gaps = Array(declared[:known_gaps])
-      declared_gaps.each do |assertion_id|
-        entry = reported.find { |assertion| assertion["id"] == assertion_id }
-        if entry.nil?
-          mismatches << "missing known_gap assertion: #{assertion_id}"
-        elsif expectation_of(entry) != "known_gap"
-          mismatches << "expectation mismatch: #{assertion_id} must be known_gap"
-        end
-      end
-      reported.each do |assertion|
-        next unless expectation_of(assertion) == "known_gap"
-        next if declared_gaps.include?(assertion["id"])
-
-        mismatches << "undeclared known_gap assertion: #{assertion["id"]}"
-      end
-    end
+    # The report must not relabel a declared assertion, drop one, or invent one
+    # to hide a red pass assertion or a green known gap.
+    mismatches = assertion_matrix_violations(scenarios)
     raise AssertionError, mismatches.join("; ") unless mismatches.empty?
+
+    # task-517: recompute the summary from the assertions and reject a report
+    # whose own summary block disagrees with it.
+    summary = summary_violations(report, scenarios)
+    raise AssertionError, summary.join("; ") unless summary.empty?
 
     violations = contract_violations(report)
     raise AssertionError, violations.join("; ") unless violations.empty?
@@ -1546,6 +1530,94 @@ module BenchM9
       )
       lines.join("\n")
     end
+  end
+
+  # task-517: --evaluate must walk SCENARIOS assertion by assertion. Before this
+  # check, deleting a green pass assertion (for example S5.exit_zero) still
+  # exited 0 because only declared known_gap assertions were verified.
+  def self.assertion_matrix_violations(scenarios)
+    violations = []
+    scenarios.each do |scenario|
+      declared = SCENARIO_BY_ID[scenario["id"]]
+      next unless declared
+
+      declared_ids = declared[:assertions]
+      reported = scenario["assertions"].is_a?(Array) ? scenario["assertions"] : []
+      declared_ids.each do |assertion_id|
+        entry = reported.find { |assertion| assertion["id"] == assertion_id }
+        expected = declared_expectation(scenario["id"], assertion_id)
+        if entry.nil?
+          message = expected == "known_gap" ? "missing known_gap assertion" : "missing assertion"
+          violations << "#{message}: #{assertion_id}"
+        elsif expectation_of(entry) != expected
+          violations << "expectation mismatch: #{assertion_id} must be #{expected}"
+        end
+      end
+      reported.each do |assertion|
+        next if declared_ids.include?(assertion["id"])
+
+        violations << "undeclared assertion: #{assertion["id"]}"
+      end
+    end
+    violations
+  end
+
+  # task-517: the report's own summary block must agree with a recomputation
+  # from its assertions. Before this check, editing assertions.passed to 999,
+  # known_gaps to [], or passed to true still exited 0.
+  def self.summary_violations(report, scenarios)
+    assertions = scenarios.flat_map { |scenario| scenario["assertions"].to_a }
+    recomputed = assertion_counts(assertions)
+    recomputed_gaps = scenarios.flat_map do |scenario|
+      scenario["assertions"].to_a
+              .select { |assertion| expectation_of(assertion) == "known_gap" }
+              .map { |assertion| [scenario["id"], assertion["id"], assertion["pass"] == true] }
+    end
+    recomputed_unmeasured = scenarios.sum { |scenario| Array(scenario["unmeasured"]).size }
+    recomputed_passed = recomputed["failed"].zero? &&
+                        recomputed["unexpected_pass"].zero? &&
+                        recomputed_unmeasured.zero?
+
+    reported = report["assertions"]
+    unless reported.is_a?(Hash)
+      return ["report summary mismatch: assertions=missing recomputed=#{recomputed.inspect}"]
+    end
+
+    violations = []
+    recomputed.each do |key, value|
+      next if reported[key] == value
+
+      violations << "report summary mismatch: #{key}=#{reported[key].inspect} recomputed=#{value}"
+    end
+
+    reported_gaps =
+      if report["known_gaps"].is_a?(Array)
+        report["known_gaps"].map { |gap| [gap["scenario"], gap["name"], gap["pass"] == true] }
+      end
+    if reported_gaps != recomputed_gaps
+      violations << "report summary mismatch: known_gaps=#{reported_gaps ? reported_gaps.size : "missing"} " \
+                    "recomputed=#{recomputed_gaps.size}"
+    end
+
+    reported_unmeasured = report["unmeasured"].is_a?(Array) ? report["unmeasured"].size : nil
+    if reported_unmeasured != recomputed_unmeasured
+      violations << "report summary mismatch: unmeasured=#{reported_unmeasured.inspect} " \
+                    "recomputed=#{recomputed_unmeasured}"
+    end
+
+    %w[passed overall].each do |key|
+      next if key == "overall" && !report.key?("overall")
+      next if report[key] == recomputed_passed
+
+      violations << "report summary mismatch: #{key}=#{report[key].inspect} recomputed=#{recomputed_passed}"
+    end
+
+    if report["contract"].is_a?(Hash) && report["contract"]["satisfied"] != recomputed_passed
+      violations << "report summary mismatch: contract.satisfied=" \
+                    "#{report["contract"]["satisfied"].inspect} recomputed=#{recomputed_passed}"
+    end
+
+    violations
   end
 
   def self.run_cli(argv)

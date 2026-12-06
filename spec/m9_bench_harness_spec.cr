@@ -2,9 +2,11 @@ require "./spec_helper"
 require "file_utils"
 require "json"
 
-# task-480/task-513: the L181 benchmark harness must declare the complete
-# scenario matrix, never fabricate a zero for an unavailable metric, and fail
-# its gate when a pass assertion is false or a known_gap assertion turns green.
+# task-480/task-513/task-517: the L181 benchmark harness must declare the
+# complete scenario matrix, never fabricate a zero for an unavailable metric,
+# and fail its gate when a pass assertion is false, a known_gap assertion turns
+# green, an assertion is missing or invented, or the report's own summary block
+# disagrees with a recomputation from the assertions.
 # These examples only exercise the harness CLI; no gem is installed and no
 # benchmark scenario is run.
 
@@ -53,24 +55,52 @@ end
 
 # Builds a full ten-scenario report. By default every pass assertion is green
 # and both S5d known_gap assertions are red. Knobs inject one breach at a time.
+# The top-level summary block is recomputed from the same assertions, so a knob
+# that only edits the summary (summary_passed / top_passed / drop_known_gaps)
+# proves that --evaluate cross-checks the report against its own assertions.
 private def contract_report(name : String,
                             failing_pass : String? = nil,
                             green_known_gap : Bool = false,
-                            unmeasured : Bool = false) : String
+                            unmeasured : Bool = false,
+                            drop_assertion : String? = nil,
+                            extra_pass : String? = nil,
+                            summary_passed : Int32? = nil,
+                            top_passed : Bool? = nil,
+                            drop_known_gaps : Bool = false) : String
+  passed = 0
+  known_gap = 0
+  failed = 0
+  unexpected_pass = 0
+  gaps = [] of String
   scenarios = scenario_assertions.map do |scenario_id, assertion_ids|
-    entries = assertion_ids.map do |assertion_id|
-      known_gap = known_gap_id?(assertion_id)
-      pass = known_gap ? green_known_gap : assertion_id != failing_pass
-      expectation = known_gap ? "known_gap" : "pass"
-      %({"id":"#{assertion_id}","expectation":"#{expectation}","pass":#{pass},"detail":"injected"})
+    entries = assertion_ids.reject { |assertion_id| assertion_id == drop_assertion }.map do |assertion_id|
+      gap = known_gap_id?(assertion_id)
+      green = gap ? green_known_gap : assertion_id != failing_pass
+      if gap
+        known_gap += 1 unless green
+        unexpected_pass += 1 if green
+        unless drop_known_gaps
+          gaps << %({"scenario":"#{scenario_id}","name":"#{assertion_id}","pass":#{green},"detail":"injected"})
+        end
+      elsif green
+        passed += 1
+      else
+        failed += 1
+      end
+      %({"id":"#{assertion_id}","expectation":"#{gap ? "known_gap" : "pass"}","pass":#{green},"detail":"injected"})
+    end
+    if extra_pass && scenario_id == "S5"
+      entries << %({"id":"#{extra_pass}","expectation":"pass","pass":true,"detail":"injected"})
     end
     extra = unmeasured && scenario_id == "S7" ? %(,"unmeasured":[{"metric":"S7.io","reason":"injected"}]) : ""
     %({"id":"#{scenario_id}","assertions":[#{entries.join(",")}]#{extra}})
   end
-  top_unmeasured = unmeasured ? %(,"unmeasured":[{"metric":"S7.io","reason":"injected"}]) : ""
+  unmeasured_json = unmeasured ? %([{"metric":"S7.io","reason":"injected"}]) : "[]"
+  overall = failed.zero? && unexpected_pass.zero? && !unmeasured
+  reported_top = top_passed.nil? ? overall : top_passed
   path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
   FileUtils.mkdir_p(File.dirname(path))
-  File.write(path, %({"format":"celerite.bench-m9/1","scenarios":[#{scenarios.join(",")}]#{top_unmeasured}}))
+  File.write(path, %({"format":"celerite.bench-m9/1","scenarios":[#{scenarios.join(",")}],"assertions":{"passed":#{summary_passed || passed},"known_gap":#{known_gap},"failed":#{failed},"unexpected_pass":#{unexpected_pass}},"known_gaps":[#{gaps.join(",")}],"unmeasured":#{unmeasured_json},"passed":#{reported_top}}))
   path
 end
 
@@ -187,5 +217,61 @@ describe "M9 L181 benchmark harness" do
     status, _output, error = run_benchmark(["--evaluate", path])
     status.success?.should be_false
     error.includes?("scenario matrix incomplete").should be_true
+  end
+
+  # task-517: a report that drops any declared assertion must be rejected, even
+  # when every remaining assertion is green and the summary still says 35.
+  it "exits non-zero when a pass assertion is missing" do
+    path = contract_report("report-missing-pass", drop_assertion: "S5.exit_zero")
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("missing assertion: S5.exit_zero").should be_true
+  end
+
+  it "exits non-zero when a known_gap assertion is missing" do
+    path = contract_report("report-missing-gap", drop_assertion: "S5d.zero_rpc")
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("missing known_gap assertion: S5d.zero_rpc").should be_true
+  end
+
+  # task-517: editing the report's own summary block must not buy a pass.
+  it "exits non-zero when the summary block overstates passed" do
+    path = contract_report("report-summary-lie", summary_passed: 999)
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("report summary mismatch").should be_true
+    error.includes?("passed=999 recomputed=35").should be_true
+  end
+
+  it "exits non-zero when the top-level passed flag lies about a red assertion" do
+    path = contract_report("report-top-pass-lie", failing_pass: "S7.checksum_rejected", top_passed: true)
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("report summary mismatch").should be_true
+    error.includes?("passed=true recomputed=false").should be_true
+  end
+
+  it "exits non-zero when the top-level known_gaps array is dropped" do
+    path = contract_report("report-gaps-dropped", drop_known_gaps: true)
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("report summary mismatch").should be_true
+    error.includes?("known_gaps=0 recomputed=2").should be_true
+  end
+
+  # task-517: an assertion that the matrix never declared must be rejected, even
+  # though it is green and the summary is consistent with the declared ones.
+  it "exits non-zero when an undeclared assertion appears" do
+    path = contract_report("report-extra-assertion", extra_pass: "S5.invented")
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    status.exit_code.should eq(1)
+    error.includes?("undeclared assertion: S5.invented").should be_true
   end
 end

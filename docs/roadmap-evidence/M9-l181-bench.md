@@ -565,7 +565,7 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 
 - **S5（`script/bench_m9.rb:87-93`）**：只保留 `S5.exit_zero`、`S5.no_install_output`、`S5.install_root_unchanged` 三条硬断言；`run_s5`（`:1222`）仍采集样本里的 `bridge.rpc` 与 `ruby_process_count`，报告继续写出，供 L168 后续裁定使用。
 - **S5d（`:94-101`，新增）**：与 S5 相同的默认环境与安装形态，断言仅 `S5d.zero_rpc`、`S5d.zero_ruby_processes`（`procs==0 && rpc==0`），两条均声明 `known_gaps:` 且落 `expectation: "known_gap"`；`run_s5d`（`:1255`）每轮都重新 seed 再测，未把 S5 的样本改绿或删掉。当前产品默认为 `1/9`，本轮 S5d 是 **KNOWN_GAP**，不是 PASS。
-- **S5f（`:102-109`）**：保持 opt-in 快路径原样（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1`），`run_s5_fastpath`（`:1278`）5/5 绿；它证明「开关开启后可归零」，不代表默认路径归零。
+- **S5f（`:102-108`）**：保持 opt-in 快路径原样（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1`），`run_s5_fastpath`（`:1278`）5/5 绿；它证明「开关开启后可归零」，不代表默认路径归零。
 - **expectation 语义**：`assertion`（`:943`）写出 `expectation`（缺省 `pass`）；`assertion_counts`（`:482-489`）把断言分为 `passed` / `known_gap` / `failed` / `unexpected_pass`；`known_gap` 不计入 `passed`，但 `known_gaps`（report 顶层数组）逐条带 `scenario` / `name` / `pass` / `detail`，同时保留在场景断言里供报告展示。
 - **`--evaluate` 双向校验**：`evaluate_report!`（`:527`）+ `contract_violations`（`:501-525`）在三条路径退出 1：`pass` 断言为红（`assertion failed`）、`known_gap` 断言实际为绿（`known gap unexpectedly passed`）、出现 `unmeasured`（`unmeasured metrics present`）。退出码 0 仅表示契约满足：`pass` 全绿且 `known_gap` 全红。`scenario_matrix`（`:570`）在 `--list-scenarios` 中列出 S5d 及每条断言的 `expectation`。
 - **报告汇总**：`build_report`（`:1450`）与 `render_table`（`:1505`）区分 `passed` / `known_gap` / `failed` / `unexpected_pass`，`unmeasured` 单独计数；`report["passed"]` 现在来自契约判定，不再等于「全部断言为真」。
@@ -601,3 +601,42 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 - **S5f 是 opt-in 快路径**：仅在 `CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1` 时 5/5 绿，不能外推为默认路径；默认路径的 L168 判据由 S5d 承担。
 - **L168 未达成**（默认路径 1 Ruby / 9 RPC）；**L181 未勾选**。本任务只让 L181 的基准契约可满足（35 pass + 2 known_gap，0 fail，0 unmeasured），L181 是否可勾选需后续独立裁定，本节不宣布。
 - 未验证：未在 Linux/CI 复跑；未重跑 task-492/495/498/499 的历史样本；C:\Temp artifact 路径的失败已定位为环境访问策略，不是 bench 逻辑，但未进一步确认策略来源。
+
+## task-517 --evaluate 完整性校验
+
+### 独立核验暴露的两个缺口（task-513 @ `7004aab`）
+
+- **缺口①**：`--evaluate` 只检查报告里**已有**断言的真假与 `expectation`，不检查断言是否存在。删掉一条 `pass` 断言（如 `S5.exit_zero`）后，报告仍满足旧契约，`--evaluate` exit 0 且 `passed=34`——缺失的 `pass` 断言不被发现。
+- **缺口②**：报告顶层的汇总块（`assertions` / `known_gaps` / `unmeasured` / `passed` / `contract`）完全不被校验。把 `assertions.passed` 改成 `999`、`known_gaps` 清空、`passed=true`，`--evaluate` 仍 exit 0，而按断言重算实为 35。
+- 附带：上一节 S5f 断言行号写作 `:102-109`，实体止于 `:102-108`（`:109` 是 S6 的 `{`），本任务订正。
+
+### 修法（只改 `script/bench_m9.rb` 的 `--evaluate` 路径）
+
+- `evaluate_report!`（`script/bench_m9.rb:527`）在既有 `contract_violations`（`:501`）之前新增两道校验，任一条命中即 `AssertionError`、退出 1：
+  - `assertion_matrix_violations`（`:1538`）以 `SCENARIOS` 矩阵为准逐场景逐断言核对：缺 `pass` → `missing assertion: <id>`；缺 `known_gap` → `missing known_gap assertion: <id>`（保留 task-513 的既有措辞）；`expectation` 与矩阵不符 → `expectation mismatch: <id> must be <expected>`；出现矩阵外断言 → `undeclared assertion: <id>`。
+  - `summary_violations`（`:1568`）由场景断言重算 `passed` / `known_gap` / `failed` / `unexpected_pass`、`known_gaps`（`scenario`/`name`/`pass` 三元组）、`unmeasured` 条数，以及 `passed`（= 无 `failed`、无 `unexpected_pass`、无 `unmeasured`），与报告顶层逐项比对；顶层 `passed` 与 `contract.satisfied` 不符同样违约。消息形如 `report summary mismatch: passed=999 recomputed=35`、`known_gaps=0 recomputed=2`、`passed=true recomputed=false`。
+- 退出码语义不变：0 = 契约满足；1 = 契约破坏（含上述新违约）。`--list-scenarios`、`--runs` 与正常跑路径未改。
+- **未改任何场景的断言集合或 `expectation`**，未改 `src/**`；这是装具收紧，不是产品变化。
+
+### 篡改实验（`--runs 1` 报告副本，Python 改 JSON，UTF-8 无 BOM）
+
+- 基线：`ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t517/bench-r1` exit 0；报告 `bench_m9_20261206T200618Z.json`；`--evaluate` 原报告 exit 0，输出 `evaluate: PASS (...; passed=35 known_gap=2 failed=0 unexpected_pass=0 unmeasured=0)`。
+- 篡改①（删 `S5.exit_zero`）：`ruby script/bench_m9.rb --evaluate C:\Temp\t517\tamper-missing.json` **exit 1**，消息 `evaluate: FAIL missing assertion: S5.exit_zero`。
+- 篡改②（顶层 `assertions.passed=999`）：`ruby script/bench_m9.rb --evaluate C:\Temp\t517\tamper-summary.json` **exit 1**，消息 `evaluate: FAIL report summary mismatch: passed=999 recomputed=35`。
+
+### spec（`spec/m9_bench_harness_spec.cr`，15 examples 全绿）
+
+- 新增 6 例，全部注入 JSON、不真跑场景：缺 `pass` 断言（`:224`，消息 `missing assertion: S5.exit_zero`）、缺 `known_gap` 断言（`:232`，`missing known_gap assertion: S5d.zero_rpc`）、汇总 `passed=999`（`:241`，`report summary mismatch`）、顶层 `passed=true` 但重算为红（`:250`）、`known_gaps` 被清空（`:259`，`known_gaps=0 recomputed=2`）、矩阵外多一条 `pass` 断言（`:270`，`undeclared assertion: S5.invented`）。既有 9 例保持绿。
+- helper `contract_report`（`:61`）默认写出自洽汇总块，各用例只注入一处违约，保证每个新用例能独立证明对应违约。
+
+### 实跑计数（HEAD `36c320c` + 本任务改动）
+
+- `ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t517/bench-r1`：exit 0；S1/S2/S3/S4/S5/S5f/S6/S7/S8 全 PASS，S5d `KNOWN_GAP`（`procs=1 rpc=9`）；汇总 `35 passed / 2 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。
+- 该报告 `--evaluate` exit 0（输出见上）。
+- 门禁（本任务改动后实跑）：`crystal tool format --check src spec` exit 0；`shards build` exit 0（仅既有 deprecation）；`crystal spec spec/m9_bench_harness_spec.cr` 15 examples / 0 failures；`ruby script/compat-claims-index --check` = `compat-claims: 304 claims, index up to date`；`git diff --check` 空。
+
+### 定位与结论
+
+- 这是装具收紧：`--evaluate` 从「只验已有断言真假」变为「先验断言集合完整、再验汇总自洽、最后验断言真假」；缺断言、多断言、`expectation` 漂移、汇总撒谎都退出 1。
+- **不改变任何场景断言与 `expectation`，不改变 L168 / L181 结论**：默认路径仍 1 Ruby / 9 RPC，S5d 仍是 known_gap，`35 / 2 / 0` 计数不变；L181 是否可勾选仍需独立裁定。
+- 未验证：未在 Linux/CI 复跑；未重跑历史样本；篡改实验只在 Windows x64-mingw-ucrt、Ruby 4.0.6 上做。
