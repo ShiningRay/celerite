@@ -344,21 +344,18 @@ end
 # environment variables directly; D-def-7: no running-Bundler spec row;
 # D-def-8: `lockfile`/`gemfiles` are Strings, not Pathnames).
 module Bundler
-  unless defined?(GemRequireError)
-    class GemRequireError < StandardError
-      attr_reader :orig_exception
-
-      def initialize(orig_exception, message)
-        super(message)
-        @orig_exception = orig_exception
-      end
-    end
-  end
-
   # Reference `errors.rb:4-20`: keep the status codes and the
   # `rescue Bundler::BundlerError` hierarchy so callers that only rescue the
   # generic class keep working. The adapter never loads reference Bundler, but
   # these constants may already exist if user code required it first.
+  #
+  # task-527: the declaration order here is load-bearing. `GemRequireError`
+  # used to be declared `< StandardError` above `BundlerError`, so loading the
+  # real Bundler afterwards (host or script calling `require "bundler"` with
+  # 4.0.24 on the load path) raised
+  # `superclass mismatch for class GemRequireError` (TypeError) while
+  # reopening `errors.rb:130`. Every subclass below must name the exact
+  # reference superclass, otherwise the reopen fails instead of working.
   unless defined?(BundlerError)
     class BundlerError < StandardError
       def self.status_code(code)
@@ -382,6 +379,28 @@ module Bundler
   unless defined?(InvalidOption)
     class InvalidOption < BundlerError
       status_code(15)
+    end
+  end
+
+  # Reference `errors.rb:130-143`: `GemRequireError` subclasses `BundlerError`,
+  # so callers that only rescue `Bundler::BundlerError` keep seeing it. The
+  # constructor keeps the `(orig_exception, msg)` signature the adapter already
+  # used; matching the reference superclass is what lets a later
+  # `require "bundler"` reopen this class instead of raising
+  # `superclass mismatch`. The pinned 4.0.24 also declares `status_code(24)`
+  # (`errors.rb:142`), so the adapter declares it too: without it the adapter
+  # and the reference disagree for the whole window before user code loads the
+  # real Bundler.
+  unless defined?(GemRequireError)
+    class GemRequireError < BundlerError
+      attr_reader :orig_exception
+
+      def initialize(orig_exception, message)
+        super(message)
+        @orig_exception = orig_exception
+      end
+
+      status_code(24)
     end
   end
 

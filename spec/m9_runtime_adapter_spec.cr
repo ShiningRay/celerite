@@ -159,6 +159,65 @@ private RUNTIME_LOADPATH_PROBE = <<-RUBY
   puts "bar=\#{Gem.loaded_specs.key?("bar") ? "yes" : "no"}"
   RUBY
 
+# task-527: the adapter used to declare `GemRequireError < StandardError` above
+# `BundlerError`, so any host or script that loaded the real Bundler afterwards
+# died while reopening `bundler/errors.rb`:
+#   superclass mismatch for class GemRequireError (TypeError)
+# The probe loads the reference Bundler 4.0.24 explicitly, then asserts the
+# reopened hierarchy and the status codes. It exits 1 on the TypeError instead
+# of reporting a half-loaded Bundler as success.
+private RUNTIME_ERROR_CHAIN_REQUIRE_PROBE = <<-RUBY
+  puts "adapter_loaded=\#{defined?(CeleriteRuntime) ? "yes" : "no"}"
+  puts "bundler_before=\#{defined?(Bundler) ? "defined" : "nil"}"
+  begin
+    require "bundler"
+  rescue TypeError => error
+    puts "bundler_loaded=no"
+    puts "typeerror=\#{error.message}"
+    exit 1
+  end
+  puts "bundler_loaded=yes"
+  # The reference constructor dereferences the original exception, so the probe
+  # must pass a real raised exception rather than nil.
+  inner = begin
+    raise "inner"
+  rescue => error
+    error
+  end
+  chain = Bundler::GemRequireError.ancestors.include?(Bundler::BundlerError)
+  codes = [Bundler::GemfileError, Bundler::GemfileNotFound, Bundler::InvalidOption].map { |klass| klass.new.status_code }
+  gem_require_code = begin
+    Bundler::GemRequireError.new(inner, "outer").status_code
+  rescue NoMethodError
+    "none"
+  end
+  ok = chain && codes == [4, 10, 15] && gem_require_code == 24
+  puts "errors_ok=\#{ok ? "yes" : "no"}"
+  puts "codes=\#{codes.join(",")}"
+  puts "gem_require_error_status=\#{gem_require_code}"
+  puts "ancestors=\#{Bundler::GemRequireError.ancestors.take(3).join(",")}"
+  RUBY
+
+# The same facts without the reference Bundler: this is what the adapter alone
+# must already provide, and what the red control below must fail to provide.
+private RUNTIME_ERROR_CHAIN_ADAPTER_PROBE = <<-RUBY
+  puts "adapter_loaded=" + (defined?(CeleriteRuntime) ? "yes" : "no")
+  puts "bundler_before=" + (defined?(Bundler) ? "defined" : "nil")
+  inner = begin
+    raise "inner"
+  rescue => error
+    error
+  end
+  gem_require = Bundler::GemRequireError.new(inner, "outer")
+  puts "gem_require_error_superclass=" + Bundler::GemRequireError.superclass.to_s
+  puts "ancestors=" + Bundler::GemRequireError.ancestors.take(3).join(",")
+  puts "gemfile_error_status=" + Bundler::GemfileError.new.status_code.to_s
+  puts "gemfile_not_found_status=" + Bundler::GemfileNotFound.new.status_code.to_s
+  puts "invalid_option_status=" + Bundler::InvalidOption.new.status_code.to_s
+  puts "gem_require_error_status=" + gem_require.status_code.to_s
+  puts "gem_require_error_orig=" + gem_require.orig_exception.message
+  RUBY
+
 private def runtime_bin : String?
   candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
   File.file?(candidate) ? candidate : nil
@@ -301,6 +360,27 @@ private def runtime_run(bin : String, args : Array(String), app : String) : {Int
   errors = IO::Memory.new
   status = Process.run(bin, args, chdir: app, output: output, error: errors)
   {status.exit_code, output.to_s, errors.to_s}
+end
+
+# task-527: materialises a committed `assets/runtime/setup.rb` inside the staged
+# app so the red control can drive `celerite exec` with the pre-fix adapter
+# through `CELERITE_RUNTIME_ADAPTER`. `git show` keeps the control independent of
+# a second checkout, a stash, or an old binary build.
+private def runtime_parent_adapter_file(rev : String, app : String) : String
+  output = IO::Memory.new
+  errors = IO::Memory.new
+  status = Process.run(
+    "git",
+    ["-C", __DIR__, "show", "#{rev}:assets/runtime/setup.rb"],
+    output: output,
+    error: errors,
+  )
+  unless status.success?
+    fail("git show #{rev}:assets/runtime/setup.rb failed: exit=#{status.exit_code} stderr=#{errors.to_s.inspect}")
+  end
+  path = File.join(app, "parent-adapter.rb")
+  File.write(path, output.to_s)
+  path
 end
 
 # Isolates every variable the CLI or Bundler could inherit from the developer
@@ -1059,6 +1139,87 @@ describe "M9 runtime adapter (task-420)" do
       lines = runtime_probe_lines(stdout)
       lines["bundler"].should eq("defined"), "the parent-commit binary already avoided Bundler (stale control binary?): #{evidence}"
       lines["bundler_features"].should eq("yes"), "the parent-commit binary loaded no /bundler feature: #{evidence}"
+    end
+  end
+
+  # task-527: live in this file rather than in a new
+  # `spec/m9_runtime_error_chain_spec.cr` because every helper the examples need
+  # (`runtime_install_app`, `runtime_with_environment`, `runtime_run`,
+  # `runtime_reference_lib`, `adapter_require_prerequisites!`) is file-private
+  # here; a second file would duplicate the gating and drift from it.
+  #
+  # E2: adapter alone. The hierarchy and the status codes must already match
+  # `errors.rb` before the reference Bundler ever shows up.
+  it "declares the reference error hierarchy and status codes (task-527)" do
+    runtime_install_app("error-chain-adapter") do |bin, app|
+      File.write(File.join(app, "error_chain_probe.rb"), RUNTIME_ERROR_CHAIN_ADAPTER_PROBE)
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "error_chain_probe.rb"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "adapter error-chain probe failed: #{evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["adapter_loaded"].should eq("yes"), "the adapter did not load: #{evidence}"
+      lines["gem_require_error_superclass"].should eq("Bundler::BundlerError"),
+        "GemRequireError does not inherit BundlerError: #{evidence}"
+      lines["ancestors"].should eq("Bundler::GemRequireError,Bundler::BundlerError,StandardError"),
+        "the adapter hierarchy differs from the reference: #{evidence}"
+      lines["gemfile_error_status"].should eq("4"), "GemfileError status_code changed: #{evidence}"
+      lines["gemfile_not_found_status"].should eq("10"), "GemfileNotFound status_code changed: #{evidence}"
+      lines["invalid_option_status"].should eq("15"), "InvalidOption status_code changed: #{evidence}"
+      # The pinned 4.0.24 does declare `status_code(24)` (errors.rb:142), so the
+      # adapter mirrors it instead of leaving the code absent.
+      lines["gem_require_error_status"].should eq("24"), "GemRequireError status_code is not 24: #{evidence}"
+      lines["gem_require_error_orig"].should eq("inner"),
+        "GemRequireError lost its (orig_exception, msg) constructor contract: #{evidence}"
+    end
+  end
+
+  # E1: the defect itself. After the adapter is loaded, requiring the real
+  # Bundler 4.0.24 must reopen the classes instead of raising TypeError.
+  it "lets Bundler 4.0.24 reopen the adapter's error classes (task-527)" do
+    runtime_install_app("error-chain-require") do |bin, app|
+      File.write(File.join(app, "error_chain_require_probe.rb"), RUNTIME_ERROR_CHAIN_REQUIRE_PROBE)
+      reference_lib = runtime_reference_lib.gsub('\\', '/')
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "-I#{reference_lib}", "error_chain_require_probe.rb"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should eq(0), "requiring the reference Bundler after the adapter failed: #{evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["adapter_loaded"].should eq("yes"), "the adapter did not load: #{evidence}"
+      lines["bundler_before"].should eq("defined"), "the adapter did not define Bundler first: #{evidence}"
+      lines["bundler_loaded"].should eq("yes"), "require \"bundler\" aborted: #{evidence}"
+      lines["errors_ok"].should eq("yes"), "the reopened error classes are inconsistent: #{evidence}"
+      lines["codes"].should eq("4,10,15"), "status codes changed across the reopen: #{evidence}"
+      lines["gem_require_error_status"].should eq("24"),
+        "GemRequireError.status_code changed across the reopen: #{evidence}"
+      lines["ancestors"].should eq("Bundler::GemRequireError,Bundler::BundlerError,StandardError"),
+        "the reopened hierarchy differs from the reference: #{evidence}"
+      (stdout + stderr).should_not contain("superclass mismatch"),
+        "the superclass mismatch survived: #{evidence}"
+    end
+  end
+
+  # E3: red control. `b7948e2` is the commit this task starts from and its
+  # adapter still declared `GemRequireError < StandardError`. If
+  # `CELERITE_RUNTIME_ADAPTER` were ignored, this example would run the fixed
+  # in-tree adapter and pass; going red proves the pre-fix file was executed.
+  it "turns red on the parent adapter's GemRequireError superclass (task-527)" do
+    runtime_install_app("error-chain-parent") do |bin, app|
+      parent_adapter = runtime_parent_adapter_file("b7948e2", app)
+      File.write(File.join(app, "error_chain_require_probe.rb"), RUNTIME_ERROR_CHAIN_REQUIRE_PROBE)
+      reference_lib = runtime_reference_lib.gsub('\\', '/')
+      ENV["CELERITE_RUNTIME"] = "manifest"
+      ENV["CELERITE_RUNTIME_ADAPTER"] = parent_adapter
+      code, stdout, stderr = runtime_run(bin, ["exec", "ruby", "-I#{reference_lib}", "error_chain_require_probe.rb"], app)
+      evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
+      code.should_not eq(0), "the parent adapter already survived the reopen: #{evidence}"
+      lines = runtime_probe_lines(stdout)
+      lines["adapter_loaded"].should eq("yes"), "the parent adapter did not load: #{evidence}"
+      lines["bundler_loaded"].should eq("no"), "require \"bundler\" did not abort: #{evidence}"
+      lines["typeerror"].should eq("superclass mismatch for class GemRequireError"),
+        "the parent adapter failed for another reason: #{evidence}"
+      (stdout + stderr).should contain("superclass mismatch for class GemRequireError"),
+        "the failure does not name the mismatch: #{evidence}"
     end
   end
 end
