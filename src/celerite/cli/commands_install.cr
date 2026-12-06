@@ -1302,6 +1302,9 @@ module Celerite
         if fingerprint && evaluation
           InstallFastPath.remember_after_install(definition, config, fingerprint.digest,
             evaluation.not_nil!, fingerprint.not_nil!, plugin_names)
+        elsif LockFastPath.debug? && LockFastPath.enabled?
+          reason = !evaluation ? "no-evaluation" : "no-fingerprint"
+          stderr.puts "fast-path: install record miss (#{reason})"
         end
 
         0

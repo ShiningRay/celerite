@@ -99,6 +99,15 @@ module Celerite
     # unlocked attempt and the caller's ProcessLock. Production never sets it.
     @@after_attempt : Proc(Definition, Config, Nil)? = nil
 
+    private def self.mint_debug(message : String) : Nil
+      STDERR.puts message if LockFastPath.debug?
+    end
+
+    private def self.mint_miss(reason : String) : Bool
+      mint_debug("fast-path: install record miss (#{reason})")
+      false
+    end
+
     def self.after_attempt=(callback : Proc(Definition, Config, Nil)?)
       @@after_attempt = callback
     end
@@ -178,6 +187,11 @@ module Celerite
       return {nil, nil} unless LockFastPath.enabled?
       # Only a bare `bundle install` has a byte-stable no-op transcript. Any
       # flag can change filtering, paths, output, or filesystem side effects.
+      # `--local` is the one exception: it only forbids network fetches, and a
+      # hit is emitted only after `trusted_attempt` proves every locked spec is
+      # already installed (a miss therefore keeps the ordinary Ruby path, which
+      # still fetches nothing). `--local` never changes the no-op transcript.
+      rest = rest.reject { |flag| flag == "--local" }
       return {nil, "switches"} unless rest.empty?
       return {nil, "switches"} unless summary && show_resolving && !no_reuse &&
                                       !no_install && cli_arguments && refresh_cache
@@ -295,10 +309,10 @@ module Celerite
       eval_snapshot : String? = nil
       plugin_phase : Bool? = nil
       eval_phase : Bool? = nil
-      return false unless LockFastPath.enabled?
-      return false unless digest.matches?(EvalCacheStore::DIGEST)
-      return false unless fingerprint.digest == digest
-      return false unless fingerprint.state == EvalFingerprint::State::Deterministic
+      return mint_miss("switches") unless LockFastPath.enabled?
+      return mint_miss("digest") unless digest.matches?(EvalCacheStore::DIGEST)
+      return mint_miss("fingerprint-digest") unless fingerprint.digest == digest
+      return mint_miss("fingerprint-#{fingerprint.state}") unless fingerprint.state == EvalFingerprint::State::Deterministic
 
       stored = EvalCacheStore.read_all.find do |entry|
         entry.digest == digest && entry.format == EvalCacheStore::FORMAT &&
@@ -306,32 +320,45 @@ module Celerite
           entry.json["evaluation"]?.try(&.as_h?).try { |value| value["gemfile"]? }
             .try(&.as_s?).try { |path| File.expand_path(path) == File.expand_path(definition.gemfile_path) }
       end
-      return false if stored.nil?
+      return mint_miss("entry") if stored.nil?
       document = EvalFingerprint::Document.parse(fingerprint.text, fingerprint.digest, fingerprint.verify)
-      return false if document.nil? || document.integrity_reason
+      return mint_miss("document") if document.nil?
+      return mint_miss("document-integrity:#{document.integrity_reason}") if document.integrity_reason
       runtime = runtime_from_document(document)
-      return false if runtime.nil? || runtime.abi.nil?
+      return mint_miss("runtime") if runtime.nil?
+      return mint_miss("runtime-abi") if runtime.abi.nil?
       base = File.dirname(File.expand_path(definition.gemfile_path))
-      return false if document.verify(base, runtime)
+      if reason = document.verify(base, runtime)
+        return mint_miss("verify:#{reason}")
+      end
 
       facts = RuntimeFacts.detect
-      return false if facts.nil?
+      return mint_miss("facts") if facts.nil?
       identity = facts.ruby_identity
-      return false unless identity.known?
-      return false unless facts.default_gem_dir.known?
+      return mint_miss("ruby-identity") unless identity.known?
+      return mint_miss("default-gem-dir") unless facts.default_gem_dir.known?
       default_gem_dir = facts.default_gem_dir.value.not_nil!
       abi = runtime.abi.not_nil!
       install_root = InstallPaths.gem_root(config, default_gem_dir, abi.ruby_api_version)
       lock_identity = LockFastPath.detect_lock_identity(definition)
-      return false if lock_identity.nil?
+      return mint_miss("lock-identity") if lock_identity.nil?
       lockfile = definition.lockfile!
-      plan_digest_value = plan_digest(lockfile, install_root, abi.ruby_api_version, evaluation)
-      return false if plan_digest_value.nil?
+      plan_digest_value, plan_reason = plan_evidence(lockfile, install_root,
+        abi.ruby_api_version, evaluation)
+      return mint_miss("plan:#{plan_reason}") if plan_reason
 
       plugins_enabled = PluginHooks.enabled?(config)
+      effective_plugin_names = plugin_names
       if plugins_enabled
-        return false if plugin_names.nil? || !plugin_names.empty? || !evaluation.warnings.empty?
-        return false unless plugin_trees_empty?(definition)
+        if effective_plugin_names.nil?
+          # No plugin-gemfile preflight ran; safe only when both plugin trees are
+          # provably empty (same evidence the hot path requires).
+          return mint_miss("plugin-names-unknown") unless plugin_trees_empty?(definition)
+          effective_plugin_names = [] of String
+        end
+        return mint_miss("plugin-names") unless effective_plugin_names.empty?
+        return mint_miss("warnings") unless evaluation.warnings.empty?
+        return mint_miss("plugin-trees") unless plugin_trees_empty?(definition)
       end
 
       nonce = Random::Secure.hex(16)
@@ -345,20 +372,22 @@ module Celerite
         Celerite::Profile.bundler_version, identity.identity_digest.not_nil!, lock_identity.not_nil!,
         plugin, CacheIdentity::InstallCertificate.new(plan_digest_value.not_nil!))
       eval_path = EvalCacheStore.entry_path(digest)
-      return false if eval_path.nil? || !File.file?(eval_path)
+      return mint_miss("eval-entry-path") if eval_path.nil? || !File.file?(eval_path)
       eval_snapshot = File.read(eval_path)
       plugin_snapshot = plugins_enabled ? PluginGemfileCache.snapshot(digest) : nil
-      return false unless EvalCacheStore.put_certificate(digest, nonce, certificate)
+      unless EvalCacheStore.put_certificate(digest, nonce, certificate)
+        return mint_miss("put-certificate")
+      end
       eval_phase = true
 
       plugin_written = false
       if plugins_enabled
         plugin_phase = true
-        plugin_written = PluginGemfileCache.remember(definition.gemfile_path, plugin_names,
+        plugin_written = PluginGemfileCache.remember(definition.gemfile_path, effective_plugin_names,
           evaluation, fingerprint, nonce)
         unless plugin_written
           rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
-          return false
+          return mint_miss("plugin-write")
         end
       end
 
@@ -366,30 +395,40 @@ module Celerite
         Time.utc, identity, digest, nonce)
       if record.nil?
         rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
-        return false
+        return mint_miss("record")
       end
 
       current_lock = LockFastPath.detect_lock_identity(definition)
       current_plan = plan_digest(definition.lockfile!, install_root, abi.ruby_api_version, evaluation)
       unchanged = current_lock.try(&.same?(lock_identity.not_nil!)) && current_plan == plan_digest_value
-      unchanged &&= document.verify(base, runtime).nil?
-      if plugins_enabled
-        unchanged &&= plugin_trees_empty?(definition) &&
-                      PluginGemfileCache.trusted?(digest, nonce)
-      end
       unless unchanged
         rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
-        return false
+        return mint_miss("lock-or-plan-changed")
+      end
+      if reason = document.verify(base, runtime)
+        rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
+        return mint_miss("verify-after:#{reason}")
+      end
+      if plugins_enabled
+        unless plugin_trees_empty?(definition)
+          rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
+          return mint_miss("plugin-trees-changed")
+        end
+        unless PluginGemfileCache.trusted?(digest, nonce)
+          rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
+          return mint_miss("plugin-untrusted")
+        end
       end
 
       unless FastPathStore.store(record.not_nil!)
         rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
-        return false
+        return mint_miss("record-store")
       end
+      mint_debug("fast-path: install record (digest=#{digest[0, 12]} nonce=#{nonce[0, 8]})")
       true
-    rescue
+    rescue ex
       rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
-      false
+      mint_miss("exception:#{ex.class}")
     end
 
     # A hot install rotates the commit nonce without starting Ruby. The caller
