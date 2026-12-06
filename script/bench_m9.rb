@@ -5,7 +5,9 @@
 #
 # The harness measures the installation and execution paths that L181 names:
 #   S1 bundle exec reference, S2 direct runtime adapter, S3 celerite default exec,
-#   S4 cold install, S5 no-change install, S6 native extension install + load,
+#   S4 cold install, S5 no-change install (default shape observation),
+#   S5d default-path L168 gate (0 Ruby / 0 RPC, registered as a known gap),
+#   S5f opt-in fast-path L168 gate, S6 native extension install + load,
 #   S7 failed install cleanup + retry, S8 install-root disk writes.
 #
 # Collector contract: when the host cannot sample a metric the value is nil and
@@ -13,8 +15,15 @@
 # process tree through Win32_Process at 50 ms and reports a lower bound. Linux
 # delegates to script/bench_m8_collector.rb. Other hosts use the null collector.
 #
-# Exit code: 0 only when every scenario assertion passes. Unmeasured metrics do
-# not pass their assertion. Fixture/preparation failures exit 2.
+# task-513: S5 observes the default no-change install shape and keeps only the
+# L181 assertions (exit 0, no Installing output, install root untouched). The
+# L168 "0 Ruby / 0 RPC" gate lives in S5d (default shape, known_gap) and S5f
+# (opt-in fast path, pass). Every assertion carries expectation "pass"
+# (default) or "known_gap"; a known_gap assertion must be red and is not counted
+# as a pass. Exit code 0 means the contract holds: every pass assertion is
+# green, every known_gap assertion is still red, and no metric is unmeasured.
+# A known_gap that turns green, a pass assertion that turns red, or any
+# unmeasured metric exits 1. Fixture/preparation failures exit 2.
 
 require "digest"
 require "fileutils"
@@ -78,8 +87,16 @@ module BenchM9
     {
       id: "S5",
       name: "no-change install",
-      definition: "second celerite install --local after a completed install; expect 0 Ruby procs, 0 RPC, no install-root rewrite",
-      assertions: %w[S5.exit_zero S5.zero_rpc S5.zero_ruby_processes S5.no_install_output S5.install_root_unchanged],
+      definition: "second celerite install --local after a completed install; default shape, observes exit 0, no Installing output and an untouched install root. The L168 0 Ruby / 0 RPC gate is S5d, not this scenario (task-513)",
+      assertions: %w[S5.exit_zero S5.no_install_output S5.install_root_unchanged],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5d",
+      name: "default-path L168 gate (known gap)",
+      definition: "the same default-off no-change install shape as S5, measured against L168: 0 Ruby processes and 0 bridge RPC. The current product default is 1 Ruby / 9 RPC, so both assertions are registered as known_gap, not pass",
+      assertions: %w[S5d.zero_rpc S5d.zero_ruby_processes],
+      known_gaps: %w[S5d.zero_rpc S5d.zero_ruby_processes],
       n: DEFAULT_RUNS,
     },
     {
@@ -457,6 +474,56 @@ module BenchM9
     NullCollector.new(reason: "collector initialisation failed: #{error.class}: #{error.message}")
   end
 
+  def self.expectation_of(assertion)
+    value = assertion["expectation"]
+    value.nil? ? "pass" : value
+  end
+
+  def self.assertion_counts(assertions)
+    {
+      "passed" => assertions.count { |entry| expectation_of(entry) == "pass" && entry["pass"] == true },
+      "known_gap" => assertions.count { |entry| expectation_of(entry) == "known_gap" && entry["pass"] != true },
+      "failed" => assertions.count { |entry| expectation_of(entry) == "pass" && entry["pass"] != true },
+      "unexpected_pass" => assertions.count { |entry| expectation_of(entry) == "known_gap" && entry["pass"] == true },
+    }
+  end
+
+  def self.declared_expectation(scenario_id, assertion_id)
+    scenario = SCENARIO_BY_ID[scenario_id]
+    return "pass" unless scenario
+
+    Array(scenario[:known_gaps]).include?(assertion_id) ? "known_gap" : "pass"
+  end
+
+  # task-513: one contract for the runner and --evaluate. A known_gap assertion
+  # is expected to be red; if it turns green the product fixed the gap and the
+  # harness must fail until the expectation is promoted to "pass".
+  def self.contract_violations(report)
+    scenarios = report["scenarios"].is_a?(Array) ? report["scenarios"] : []
+    assertions = scenarios.flat_map { |scenario| scenario["assertions"].to_a }
+    violations = []
+
+    failed = assertions.select { |assertion| expectation_of(assertion) == "pass" && assertion["pass"] != true }
+    unless failed.empty?
+      details = failed.map { |assertion| "#{assertion["id"]}: #{assertion["detail"]}" }.join("; ")
+      violations << "assertion failed: #{details}"
+    end
+
+    unexpected = assertions.select { |assertion| expectation_of(assertion) == "known_gap" && assertion["pass"] == true }
+    unless unexpected.empty?
+      details = unexpected.map { |assertion| "#{assertion["id"]}: #{assertion["detail"]}" }.join("; ")
+      violations << "known gap unexpectedly passed: #{details}"
+    end
+
+    unmeasured = []
+    unmeasured.concat(report["unmeasured"]) if report["unmeasured"].is_a?(Array)
+    scenarios.each { |scenario| unmeasured.concat(Array(scenario["unmeasured"])) }
+    unmeasured = unmeasured.uniq
+    violations << "unmeasured metrics present: #{unmeasured.size}" unless unmeasured.empty?
+
+    violations
+  end
+
   def self.evaluate_report!(report)
     raise AssertionError, "not a #{FORMAT} report" unless report.is_a?(Hash)
 
@@ -468,16 +535,34 @@ module BenchM9
     missing = SCENARIOS.map { |scenario| scenario[:id] } - ids
     raise AssertionError, "missing scenarios: #{missing.join(", ")}" unless missing.empty?
 
-    failed = scenarios.flat_map { |scenario| scenario["assertions"].to_a }.reject { |assertion| assertion["pass"] == true }
-    unless failed.empty?
-      details = failed.map { |assertion| "#{assertion["id"]}: #{assertion["detail"]}" }.join("; ")
-      raise AssertionError, "assertion failed: #{details}"
-    end
+    # The report must not relabel a declared known gap as a pass, drop one, or
+    # invent a known_gap to hide a red pass assertion.
+    mismatches = []
+    scenarios.each do |scenario|
+      declared = SCENARIO_BY_ID[scenario["id"]]
+      next unless declared
 
-    unmeasured = report["unmeasured"]
-    if unmeasured.is_a?(Array) && !unmeasured.empty?
-      raise AssertionError, "unmeasured metrics present: #{unmeasured.size}"
+      reported = scenario["assertions"].to_a
+      declared_gaps = Array(declared[:known_gaps])
+      declared_gaps.each do |assertion_id|
+        entry = reported.find { |assertion| assertion["id"] == assertion_id }
+        if entry.nil?
+          mismatches << "missing known_gap assertion: #{assertion_id}"
+        elsif expectation_of(entry) != "known_gap"
+          mismatches << "expectation mismatch: #{assertion_id} must be known_gap"
+        end
+      end
+      reported.each do |assertion|
+        next unless expectation_of(assertion) == "known_gap"
+        next if declared_gaps.include?(assertion["id"])
+
+        mismatches << "undeclared known_gap assertion: #{assertion["id"]}"
+      end
     end
+    raise AssertionError, mismatches.join("; ") unless mismatches.empty?
+
+    violations = contract_violations(report)
+    raise AssertionError, violations.join("; ") unless violations.empty?
 
     true
   end
@@ -488,7 +573,12 @@ module BenchM9
         "id" => scenario[:id],
         "name" => scenario[:name],
         "definition" => scenario[:definition],
-        "assertions" => scenario[:assertions],
+        "assertions" => scenario[:assertions].map do |assertion_id|
+          {
+            "id" => assertion_id,
+            "expectation" => declared_expectation(scenario[:id], assertion_id),
+          }
+        end,
         "n" => scenario[:n],
       }
     end
@@ -850,9 +940,16 @@ module BenchM9
       )
     end
 
-    def assertion(id, description, pass, detail)
-      @assertions << { "id" => id, "description" => description, "pass" => pass, "detail" => detail }
-      { "id" => id, "description" => description, "pass" => pass, "detail" => detail }
+    def assertion(id, description, pass, detail, expectation: "pass")
+      entry = {
+        "id" => id,
+        "description" => description,
+        "expectation" => expectation,
+        "pass" => pass,
+        "detail" => detail,
+      }
+      @assertions << entry
+      entry
     end
 
     def add_unmeasured(metric, reason, scenario: nil)
@@ -990,6 +1087,7 @@ module BenchM9
       when "S3" then run_s3(scenario)
       when "S4" then run_s4(scenario)
       when "S5" then run_s5(scenario)
+      when "S5d" then run_s5d(scenario)
       when "S5f" then run_s5_fastpath(scenario)
       when "S6" then run_s6(scenario)
       when "S7" then run_s7(scenario)
@@ -1002,6 +1100,16 @@ module BenchM9
       measured = samples.any? { |sample| sample["wall_s"].is_a?(Numeric) }
       sample_unmeasured = samples.flat_map { |sample| sample["unmeasured"].to_a }
       unmeasured = (unmeasured + sample_unmeasured).uniq
+      failed = assertions.count { |entry| entry["expectation"] == "pass" && entry["pass"] != true }
+      unexpected = assertions.count { |entry| entry["expectation"] == "known_gap" && entry["pass"] == true }
+      known_gap = assertions.count { |entry| entry["expectation"] == "known_gap" && entry["pass"] != true }
+      status = if failed.positive? || unexpected.positive? || !unmeasured.empty?
+                 "FAIL"
+               elsif known_gap.positive?
+                 "KNOWN_GAP"
+               else
+                 "PASS"
+               end
       {
         "id" => scenario[:id],
         "name" => scenario[:name],
@@ -1009,13 +1117,14 @@ module BenchM9
         "command" => samples.first&.fetch("command", nil),
         "n" => @runs,
         "measured" => measured,
+        "status" => status,
         "unmeasured" => unmeasured,
         "notes" => notes,
         "samples" => samples,
         "values" => values,
         "stats" => values.transform_values { |series| stats(series) },
         "assertions" => assertions,
-        "pass" => assertions.all? { |entry| entry["pass"] == true } && unmeasured.empty?,
+        "pass" => failed.zero? && unexpected.zero? && unmeasured.empty?,
       }
     end
 
@@ -1127,15 +1236,36 @@ module BenchM9
         samples << sample
         digests << sample["install_root_unchanged"]
       end
-      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
-      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
       no_install = samples.all? { |sample| !sample["stdout"].include?("Installing ") }
+      # task-513: bridge RPC and ruby_process_count stay in the samples for the
+      # report and for the S5d L168 gate, but they are not L181 assertions here.
       assertions = [
         assertion("S5.exit_zero", "no-change install exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
-        assertion("S5.zero_rpc", "no-change install performs 0 bridge RPC", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect),
-        assertion("S5.zero_ruby_processes", "no-change install spawns 0 Ruby processes", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
         assertion("S5.no_install_output", "no-change install prints no Installing step", no_install, samples.map { |sample| sample["stdout"].include?("Installing ") }.inspect),
         assertion("S5.install_root_unchanged", "install root content and mtimes are unchanged", digests.all?, samples.map { |sample| sample["changed_paths"] }.inspect),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    # task-513: S5d carries the L168 default-path gate that S5 used to carry by
+    # mistake. The default shape is currently 1 Ruby / 9 RPC, so both assertions
+    # are known_gap: they are expected to be red and are reported, not hidden.
+    # When the product default reaches 0/0 they turn green and --evaluate fails
+    # with "known gap unexpectedly passed" until the expectation is promoted.
+    def run_s5d(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5d-%02d", index + 1))
+        capture(install_command, chdir: dir, env: install_env(dir), label: "S5d seed #{index + 1}")
+        sample = measure("S5d", index, install_command, chdir: dir, env: install_env(dir))
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        samples << sample
+      end
+      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      assertions = [
+        assertion("S5d.zero_rpc", "default-path no-change install performs 0 bridge RPC (L168)", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect, expectation: "known_gap"),
+        assertion("S5d.zero_ruby_processes", "default-path no-change install spawns 0 Ruby processes (L168)", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect, expectation: "known_gap"),
       ]
       scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
     end
@@ -1321,8 +1451,18 @@ module BenchM9
       @s1_wall_samples = results.find { |result| result["id"] == "S1" }&.fetch("samples", [])&.map { |sample| sample["wall_s"] } || []
       assertions = results.flat_map { |result| result["assertions"] }
       unmeasured = results.flat_map { |result| result["unmeasured"] }
-      passed = assertions.all? { |entry| entry["pass"] == true } && unmeasured.empty?
-      {
+      counts = BenchM9.assertion_counts(assertions)
+      known_gaps = results.flat_map do |result|
+        result["assertions"].select { |entry| entry["expectation"] == "known_gap" }.map do |entry|
+          {
+            "scenario" => result["id"],
+            "name" => entry["id"],
+            "pass" => entry["pass"],
+            "detail" => entry["detail"],
+          }
+        end
+      end
+      report = {
         "format" => FORMAT,
         "generated_at" => Time.now.utc.iso8601,
         "host" => {
@@ -1337,15 +1477,16 @@ module BenchM9
           "git_head" => git_head,
         },
         "scenarios" => results,
-        "assertions" => {
-          "pass" => assertions.count { |entry| entry["pass"] == true },
-          "fail" => assertions.count { |entry| entry["pass"] != true },
-          "items" => assertions,
-        },
+        "assertions" => counts.merge("items" => assertions),
+        "known_gaps" => known_gaps,
         "measured" => results.select { |result| result["measured"] }.map { |result| result["id"] },
         "unmeasured" => unmeasured,
-        "passed" => passed && unmeasured.empty?,
+        "passed" => false,
       }
+      violations = BenchM9.contract_violations(report)
+      report["passed"] = violations.empty?
+      report["contract"] = { "satisfied" => violations.empty?, "violations" => violations }
+      report
     end
 
     def git_head
@@ -1363,23 +1504,33 @@ module BenchM9
 
     def render_table(report)
       lines = []
-      lines << format("%-3s %-32s %5s %10s %10s %10s %s", "id", "scenario", "n", "median_s", "ratio/S1", "pass", "assertions")
-      lines << ("-" * 96)
+      lines << format("%-3s %-32s %5s %10s %10s %10s %s", "id", "scenario", "n", "median_s", "ratio/S1", "verdict", "assertions")
+      lines << ("-" * 110)
       report["scenarios"].each do |scenario|
         median = scenario.dig("stats", "wall_s", "median")
         ratio = scenario.dig("values", "wall_ratio_vs_s1")&.first
-        passed = scenario["assertions"].count { |entry| entry["pass"] == true }
-        total = scenario["assertions"].size
+        passed = scenario["assertions"].count { |entry| entry["expectation"] == "pass" && entry["pass"] == true }
+        expected = scenario["assertions"].count { |entry| entry["expectation"] == "pass" }
+        known_gap = scenario["assertions"].count { |entry| entry["expectation"] == "known_gap" && entry["pass"] != true }
+        counter = known_gap.positive? ? "#{passed}/#{expected} +#{known_gap} known_gap" : "#{passed}/#{expected}"
         lines << format(
           "%-3s %-32s %5d %10s %10s %10s %s",
           scenario["id"], scenario["name"], scenario["n"],
           median ? format("%.4f", median) : "null",
           ratio ? format("%.4f", ratio) : "-",
-          scenario["pass"] ? "PASS" : "FAIL",
-          "#{passed}/#{total}"
+          scenario["status"] || (scenario["pass"] ? "PASS" : "FAIL"),
+          counter
         )
-        scenario["assertions"].reject { |entry| entry["pass"] == true }.each do |entry|
-          lines << "    FAIL #{entry["id"]}: #{entry["detail"]}"
+        scenario["assertions"].each do |entry|
+          if entry["expectation"] == "known_gap"
+            if entry["pass"] == true
+              lines << "    UNEXPECTED PASS #{entry["id"]}: #{entry["detail"]}"
+            else
+              lines << "    KNOWN GAP #{entry["id"]}: #{entry["detail"]}"
+            end
+          elsif entry["pass"] != true
+            lines << "    FAIL #{entry["id"]}: #{entry["detail"]}"
+          end
         end
         scenario["unmeasured"].each do |entry|
           lines << "    unmeasured #{entry["metric"]}: #{entry["reason"]}"
@@ -1387,7 +1538,12 @@ module BenchM9
       end
       lines << ""
       lines << "collector: #{report["host"]["collector"]} (#{report["host"]["collector_coverage"]})"
-      lines << format("assertions: %d pass / %d fail; unmeasured: %d; overall: %s", report["assertions"]["pass"], report["assertions"]["fail"], report["unmeasured"].size, report["passed"] ? "PASS" : "FAIL")
+      counts = report["assertions"]
+      lines << format(
+        "assertions: %d passed / %d known_gap / %d failed / %d unexpected_pass; unmeasured: %d; overall: %s",
+        counts["passed"], counts["known_gap"], counts["failed"], counts["unexpected_pass"],
+        report["unmeasured"].size, report["passed"] ? "PASS" : "FAIL"
+      )
       lines.join("\n")
     end
   end
@@ -1411,7 +1567,9 @@ module BenchM9
         path = argv.shift
         report = JSON.parse(File.read(path))
         evaluate_report!(report)
-        puts "evaluate: PASS (#{path})"
+        assertions = report["scenarios"].flat_map { |scenario| scenario["assertions"].to_a }
+        counts = assertion_counts(assertions)
+        puts "evaluate: PASS (#{path}; passed=#{counts["passed"]} known_gap=#{counts["known_gap"]} failed=#{counts["failed"]} unexpected_pass=#{counts["unexpected_pass"]} unmeasured=#{Array(report["unmeasured"]).size})"
         return 0
       when "--selftest-collector"
         return selftest_collector(options)

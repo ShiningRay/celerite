@@ -552,3 +552,52 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 
 - 未在 Linux 或 CI 复跑；未重跑 task-495/task-492 的历史样本，历史数字按原文档引用。
 - 未验证「默认形态开启快路径」之外的其它归零路线：`S5` 三开关全关，是刻意保留的默认语义。
+
+## task-513 断言语义拆分（S5 / S5d / known_gap）
+
+### 改前为什么永远是 35 PASS / 2 FAIL
+
+- 改前 `script/bench_m9.rb` 的 S5（场景声明 `:78-84`、执行 `:1113-1141`）带五条硬断言，其中 `S5.zero_rpc`、`S5.zero_ruby_processes` 要求默认路径 `rpc==0 && procs==0`；这两条由 `evaluate_report!`（`:460-483`）计入 `passed`。
+- 默认安装形态实测稳定为 `procs=1`、`rpc=9`（本文件前几节多轮一致）。因此 S5 固定 3/5，整份报告固定 35 PASS / 2 FAIL，L181 的基准矩阵无法被判为满足。
+- 这两条判据的归属是 `docs/roadmap.md:168`（L168「零 Ruby 启动」），不是 `docs/roadmap.md:181`（L181 只要求基准覆盖 `bundle exec ruby app.rb`、直接 `ruby -r.../setup`、冷热安装、原生扩展、失败恢复、磁盘写入）。装具把 L168 的判据塞进 L181 的 S5，导致 L181 被一个不属于它的目标长期拖红。
+
+### 改后结构
+
+- **S5（`script/bench_m9.rb:87-93`）**：只保留 `S5.exit_zero`、`S5.no_install_output`、`S5.install_root_unchanged` 三条硬断言；`run_s5`（`:1222`）仍采集样本里的 `bridge.rpc` 与 `ruby_process_count`，报告继续写出，供 L168 后续裁定使用。
+- **S5d（`:94-101`，新增）**：与 S5 相同的默认环境与安装形态，断言仅 `S5d.zero_rpc`、`S5d.zero_ruby_processes`（`procs==0 && rpc==0`），两条均声明 `known_gaps:` 且落 `expectation: "known_gap"`；`run_s5d`（`:1255`）每轮都重新 seed 再测，未把 S5 的样本改绿或删掉。当前产品默认为 `1/9`，本轮 S5d 是 **KNOWN_GAP**，不是 PASS。
+- **S5f（`:102-109`）**：保持 opt-in 快路径原样（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1`），`run_s5_fastpath`（`:1278`）5/5 绿；它证明「开关开启后可归零」，不代表默认路径归零。
+- **expectation 语义**：`assertion`（`:943`）写出 `expectation`（缺省 `pass`）；`assertion_counts`（`:482-489`）把断言分为 `passed` / `known_gap` / `failed` / `unexpected_pass`；`known_gap` 不计入 `passed`，但 `known_gaps`（report 顶层数组）逐条带 `scenario` / `name` / `pass` / `detail`，同时保留在场景断言里供报告展示。
+- **`--evaluate` 双向校验**：`evaluate_report!`（`:527`）+ `contract_violations`（`:501-525`）在三条路径退出 1：`pass` 断言为红（`assertion failed`）、`known_gap` 断言实际为绿（`known gap unexpectedly passed`）、出现 `unmeasured`（`unmeasured metrics present`）。退出码 0 仅表示契约满足：`pass` 全绿且 `known_gap` 全红。`scenario_matrix`（`:570`）在 `--list-scenarios` 中列出 S5d 及每条断言的 `expectation`。
+- **报告汇总**：`build_report`（`:1450`）与 `render_table`（`:1505`）区分 `passed` / `known_gap` / `failed` / `unexpected_pass`，`unmeasured` 单独计数；`report["passed"]` 现在来自契约判定，不再等于「全部断言为真」。
+
+### 实跑计数（HEAD `f8c0efc` + 本任务改动）
+
+- `ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t513/bench-r1`：exit 0；S1/S2/S3/S4/S5/S5f/S6/S7/S8 全 PASS，S5 3/3、S5f 5/5，S5d **KNOWN_GAP**（`procs=1 rpc=9`）；汇总 `35 passed / 2 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。
+- `ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-t513/bench-r3`：exit 0；三次 S5d 样本均为 `{"procs"=>1,"rpc"=>9}` 与 `1`，汇总同为 `35 / 2 / 0 / 0; unmeasured: 0`；报告 `.tmp-t513/bench-r3/bench_m9_20261206T183136Z.json`（未提交）。
+- `ruby script/bench_m9.rb --evaluate .tmp-t513/bench-r3/bench_m9_20261206T183136Z.json`：exit 0，输出 `evaluate: PASS (...; passed=35 known_gap=2 failed=0 unexpected_pass=0 unmeasured=0)`。
+- 环境：Windows x64-mingw-ucrt，Ruby 4.0.6，Bundler 4.0.24，窗口 50 ms；报告 `host.git_head=f8c0efccecdf8fce38ece04fe9b59343a2715ff5`。C:\Temp 下的 artifact 目录会被本机文件访问策略拒绝（`celerite internal error: Unable to create directory ... vendor\bundle: 拒绝访问`），故两次正式跑改在仓库内 `.tmp-t513/`，跑完删除，不入库。
+
+### spec 覆盖（`spec/m9_bench_harness_spec.cr`，9 examples 全绿）
+
+1. 十场景矩阵（S1-S8 + S5d + S5f）且 N=5、断言带 expectation（`:78`）。
+2. S5 不含 `zero_rpc` / `zero_ruby_processes`（`:98`）。
+3. S5d 存在，断言为两条 zero 且 `expectation=known_gap`（`:110-124`）。
+4. `known_gap` 不计数为 `passed`：契约满足报告汇总为 `passed=35 known_gap=2 failed=0`（`:162`）。
+5. `known_gap` 变绿 → 退出 1，错误含 `known gap unexpectedly passed` 与断言 id（`:153`）。
+6. 任一 `pass` 断言为红 → 退出 1（`:144`）。
+7. 出现 `unmeasured` → 退出 1（`:175`）；另覆盖 collector 无数据返回 null（`:128`）与残缺矩阵拒绝（`:183`）。
+- 全部用注入 JSON 驱动，不真跑场景。`git grep "S5\.zero_rpc\|S5\.zero_ruby_processes"` 在 `script/` 与 `spec/` 已无命中；`zero_rpc` 仅存在于 S5d/S5f 的合法断言与历史证据节。
+
+### 门禁（本任务改动后实跑）
+
+- `crystal tool format --check src spec` exit 0。
+- `shards build` exit 0，仅既有 2 条 `File.executable?` deprecation warning（`src/celerite/cli/commands_install.cr:2574` 等）。
+- `crystal spec spec/m9_bench_harness_spec.cr`：9 examples, 0 failures；`spec/m9_differential_nested_exec_spec.cr`：2 examples, 0 failures；`spec/m9_runtime_auto_spec.cr`：4 examples, 0 failures。
+- `ruby script/compat-claims-index --check`：`compat-claims: 304 claims, index up to date`；`git diff --check` 空。
+
+### 定位与结论
+
+- **S5d 的两条 `known_gap` 是已知缺口登记，不是通过。** 它把「默认路径未归零」显式留在报告里，既不删除也不伪装成绿；产品默认仍为 1 Ruby / 9 RPC。
+- **S5f 是 opt-in 快路径**：仅在 `CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1` 时 5/5 绿，不能外推为默认路径；默认路径的 L168 判据由 S5d 承担。
+- **L168 未达成**（默认路径 1 Ruby / 9 RPC）；**L181 未勾选**。本任务只让 L181 的基准契约可满足（35 pass + 2 known_gap，0 fail，0 unmeasured），L181 是否可勾选需后续独立裁定，本节不宣布。
+- 未验证：未在 Linux/CI 复跑；未重跑 task-492/495/498/499 的历史样本；C:\Temp artifact 路径的失败已定位为环境访问策略，不是 bench 逻辑，但未进一步确认策略来源。
