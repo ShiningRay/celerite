@@ -83,3 +83,58 @@ task-475 于 2026-12-06 复跑：干净 worktree 以 `2190940` 构建父二进�
 - 回归 `spec/m9_differential_{exit_code,inline,nested_exec,disable_exec_load}_spec.cr` → 8 examples, 0 failures
 - `ruby script/compat-claims-index --check` → `compat-claims: 304 claims, index up to date`
 - `git diff --check` → exit 0
+
+## POSIX 差分（Docker，task-502）
+
+- 执行：工部尚书 gongbu-t502；基线 `HEAD=origin/main=970561e`；日期 2026-12-06（Asia/Shanghai）。
+- 目的：补 `docs/roadmap.md:180` 的 POSIX 侧 Ruby shebang、`disable_exec_load` 与信号/退出码实测。只记录证据，不改产品代码，不勾 roadmap。
+- 环境：Docker `29.8.2`；镜像 `crystallang/crystal:1.22.1`（Ubuntu 26.04，Crystal 1.22.1）；容器内 `apt-get install ruby` → `ruby 3.3.8`；`gem install bundler -v 4.0.24` 装入 `/tmp/t502gems`（celerite bridge 需要 bundler gem；参考侧仍用源码）。参考 Bundler 固定为 `.upstream-specs/v4.0.24/bundler`（4.0.24 源码，`exe/bundle`）。
+- 构建：`git archive 970561e` → 容器内 `shards build` exit 0（仅两条既有 `File.executable?` 弃用警告），二进制 `/work/src/bin/celerite`。
+- 夹具：`spec/fixtures/differential/exit-code-app`（path source，离线）加容器内临时 `bin/` 脚本。`exec-resolution-app` 在 970561e 的 worktree/归档中不存在（task-470 spec 引用它，但其未被跟踪），故本次未复用该夹具，改用 `exit-code-app` 派生。
+- 限制：容器 Ruby 3.3.8 与宿主 Ruby 4.0.6 不同；参考树由 Windows 工作区 tar 打包，测试前对 `/work/ref/bundler` 去除 CRLF（否则 `exe/bundle` shebang 行尾的 `\r` 会触发 Ruby warning，属打包伪影）。celerite 侧 `GEM_PATH` 额外含 `/tmp/t502gems`，参考侧只用源码。以下均为一次性容器实测，未自动化。
+
+### 1. Ruby shebang 与 `disable_exec_load`（exit/stdout/stderr）
+
+命令形态（同目录、同一 PATH 前置夹具 `bin`）：
+- 参考：`ruby /work/ref/bundler/exe/bundle exec <cmd> ...`
+- celerite：`/work/src/bin/celerite exec <cmd> ...`
+
+| 用例 | 侧 | exit | stdout 摘要 | stderr |
+| --- | --- | --- | --- | --- |
+| A shebang + 可执行位（load 路径） | 参考 | 0 | `SHEB_RAN` / `DOLLAR0=<APP>/bin/shebprobe` / `ARGV=["alpha", "beta"]` / `ARGV0=/work/ref/bundler/exe/bundle` / `CMDLINE=<APP>/bin/shebprobe alpha beta` | 空 |
+| A 同上 | celerite | 0 | 同上，仅 `ARGV0=-e` | 空 |
+| B shebang、无执行位 | 参考 | 127 | （空） | `bundler: command not found: noxprobe` + `Install missing gem executables with \`bundle install\`` |
+| B 同上 | celerite | 0 | `SHEB_RAN` / `DOLLAR0=<APP>/bin/noxprobe` / `ARGV=[]` | 空 |
+| C 无 shebang、可执行位（`#!/bin/sh`） | 参考 / celerite | 0 / 0 | 均为 `PLAIN_RAN` | 空 |
+| D 无 shebang、无执行位（`dlprobe`） | 参考 | 127 | （空） | `bundler: command not found: dlprobe` + install 提示 |
+| D 同上 | celerite | 126 | （空） | `bundler: not executable: dlprobe` |
+| E `BUNDLE_DISABLE_EXEC_LOAD=true` + shebang + 可执行位 | 参考 | 0 | `SHEB_RAN` / `$0=<APP>/bin/shebprobe` / `ARGV=["alpha", "beta"]` / `ARGV0=<APP>/bin/shebprobe` / `CMDLINE=ruby\|<APP>/bin/shebprobe\|alpha\|beta` | 空 |
+| E 同上 | celerite | 0 | 与参考逐项相同（含 `ARGV0`、`CMDLINE`） | 空 |
+| F `BUNDLE_DISABLE_EXEC_LOAD=true` + shebang、无执行位 | 参考 | 127 | （空） | 同 B 的 not-found 两行 |
+| F 同上 | celerite | 0 | `SHEB_RAN` / `$0=<APP>/bin/noxprobe` / `ARGV0=<APP>/bin/noxprobe` / `CMDLINE=ruby\|<APP>/bin/noxprobe` | 空 |
+
+- 结论 1（跟随）：`#!/usr/bin/env ruby` 脚本在 POSIX 的 load 路径与 `disable_exec_load` 的 exec 路径上，可执行位存在时两侧 exit、stdout（`$0`、`ARGV`、进程 `cmdline`）一致。参考在 `cli/exec.rb:22-24` 走 `kernel_load`，celerite 在 `src/celerite/cli/commands_install.cr:2536-2558` 用 `ruby -e` loader 做 `Kernel.load`；`$0`/ARGV 已对齐。
+- 结论 2（候选差异，exec 位）：参考 `Bundler.which` 要求 `File.file? && File.executable?`（`.upstream-specs/v4.0.24/bundler/lib/bundler.rb:477-497`，判断在 `:491-497`），无执行位时 `which` 返回 nil，落到 `kernel_exec` 的 ENOENT 分支退出 127（`cli/exec.rb:43-52`）。celerite 的 `find_executable` 只检查 `File.file?`（`src/celerite/cli/commands_install.cr:2794-2806`），`ruby_shebang?` 也不检查模式（`:2686-2704`、`:2706-2716`），因此 B/F 会把无执行位的 Ruby 脚本加载执行（0），D 则落入 `File.executable?` 的 126 分支（`:2574-2579`）。这是 POSIX 侧新发现的差异，未修产品，登记为「已声明差异」候选。
+- 结论 3（观测差异，argv0）：load 路径下 `Process.argv0` 参考为 `<bundler>/exe/bundle`，celerite 为 `-e`；`$0`、`ARGV` 与重写后的 `cmdline` 相同。是否要求 `Process.argv0` 也一致，需后续裁定，暂列候选。
+
+### 2. SIGINT 与退出码
+
+驱动：Ruby `Process.spawn` 启动被测命令，1 秒后 `Process.kill("INT", pid)` 只打顶层 pid，记录 `exitstatus`/`termsig`、stdout/stderr，并检查遗留子进程。
+
+| 用例 | 侧 | exitstatus | termsig | 顶层进程遗留子进程 | stderr 关键行 |
+| --- | --- | --- | --- | --- | --- |
+| A `exec ruby sleeper.rb`（非 load） | 参考 | nil | 2 | 无 | Ruby `sleeper.rb:3:in \`sleep': Interrupt` traceback |
+| A 同上 | celerite | 1 | nil | 无 | 同一 Interrupt traceback + `celerite internal error: Abnormal exit has no exit code` |
+| B shebang load 路径 `exec longprobe` | 参考 | nil | 2 | 无 | Interrupt traceback，帧含 `bundler/cli/exec.rb:61:in 'load'` |
+| B 同上 | celerite | 1 | nil | 无 | Interrupt traceback，帧含 `-e:7:in 'load'` + `celerite internal error: Abnormal exit has no exit code` |
+| C `disable_exec_load=true` 的 shebang exec 路径 | 参考 | nil | 2 | 无 | Interrupt traceback（`<main>`） |
+| C 同上 | celerite | 1 | nil | 无 | Interrupt traceback（`<main>`）+ `celerite internal error: Abnormal exit has no exit code` |
+
+- 结论 4（候选差异，信号退出码）：celerite 的 INT trap 确实把 SIGINT 转发给了子进程（三种用例的子进程都打印了 Ruby `Interrupt` traceback，说明信号到达）；但子进程按信号终止后，`run_with_forwarded_signals` 在 `process.wait.exit_code` 处无法取得退出码，打印 `celerite internal error: Abnormal exit has no exit code` 并以 1 退出（`src/celerite/cli/commands_install.cr:2592`、`:2617-2629`）。参考侧顶层进程被 `Kernel.exec` 替换或被同一进程 `Kernel.load`，SIGINT 直接终止该进程，父 shell 观察为 130（`termsig=2`），无额外内部错误行。该差异未修产品，登记为「已声明差异」候选；`:2615-2616` 的注释「so `bundle exec` behaves like the same-process Kernel.load path」在 POSIX 信号退出路径上不成立。
+- 结论 5（未覆盖）：只测了 SIGINT，未测 TERM/HUP/QUIT；只对顶层 pid 投递，未测进程组/前台终端 Ctrl-C（celerite 会多一个转发层）；未验证其它 shebang 解释器（`#!/bin/sh` 已测 C，但非 Ruby 解释器参数如 `-w` 未测）；未测 macOS/BSD 与 Ruby 4.0.6；未测 `Process.argv0` 之外的 `ps` 可见进程名语义。
+
+### 3. 结论与状态
+
+- 本轮补上了 POSIX 侧 shebang load、`disable_exec_load`、SIGINT 的实测；其中 shebang/load 路径与参考一致，信号退出码与执行位解析存在三处已声明差异候选（exec 位、SIGINT 退出、`Process.argv0`）。
+- 未新增 spec：证据为一次性容器实测，未自动化（`spec/m9_posix_exec_differential_spec.cr` 未创建，避免提交只能在 Docker 内跑、宿主必红的夹具）。
+- `docs/roadmap.md` 未改，L180 仍未完成；本次不宣称 M9 完成。
