@@ -28,20 +28,27 @@ require "file_utils"
     end
   end
 {% else %}
-  private POSIX_EXEC_FIXTURE       = File.expand_path("../fixtures/differential/exit-code-app", __DIR__)
   private POSIX_EXEC_REFERENCE_VER = "4.0.24"
   private POSIX_EXEC_SHEBANG_BODY  = "#!/usr/bin/env ruby\n$stdout.sync = true\nputs \"SHEB_RAN\"\n"
   private POSIX_EXEC_PLAIN_BODY    = "#!/bin/sh\necho PLAIN_RAN\n"
   private POSIX_EXEC_SLEEPER_BODY  = "$stdout.sync = true\nputs \"sleep=start\"\nsleep 30\n"
 
+  private def posix_exec_fixture : String
+    spec_relative = File.expand_path("fixtures/differential/exit-code-app", __DIR__)
+    return spec_relative if File.directory?(spec_relative)
+    repo_relative = File.expand_path("../spec/fixtures/differential/exit-code-app", __DIR__)
+    return repo_relative if File.directory?(repo_relative)
+    spec_relative
+  end
+
   private def posix_exec_reference_lib : String
     candidate = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]?
     return candidate if candidate && File.directory?(candidate)
     fallback = File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
-    unless File.directory?(fallback)
-      raise "reference Bundler #{POSIX_EXEC_REFERENCE_VER} is missing at #{fallback}; run script/upstream-specs to fetch it"
-    end
-    fallback
+    return fallback if File.directory?(fallback)
+    repo_fallback = File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
+    return repo_fallback if File.directory?(repo_fallback)
+    raise "reference Bundler #{POSIX_EXEC_REFERENCE_VER} is missing at #{fallback}; run script/upstream-specs to fetch it"
   end
 
   private def posix_exec_reference_exe : String
@@ -74,8 +81,9 @@ require "file_utils"
     root = File.expand_path("../.tmp-m9-posix-exec-#{Process.pid}-#{label}-#{Random.rand(1_000_000)}", __DIR__)
     FileUtils.rm_rf(root)
     Dir.mkdir_p(root)
-    Dir.children(POSIX_EXEC_FIXTURE).each do |entry|
-      FileUtils.cp_r(File.join(POSIX_EXEC_FIXTURE, entry), File.join(root, entry))
+    fixture = posix_exec_fixture
+    Dir.children(fixture).each do |entry|
+      FileUtils.cp_r(File.join(fixture, entry), File.join(root, entry))
     end
     Dir.mkdir_p(File.join(root, "bin"))
     %w[home gem_home tmp].each { |dir| Dir.mkdir_p(File.join(root, dir)) }
@@ -88,7 +96,7 @@ require "file_utils"
     File.chmod(path, executable ? 0o755 : 0o644)
   end
 
-  private def posix_exec_with_environment(app : String, disable_exec_load : Bool = false, &)
+  private def posix_exec_with_environment(app : String, reference_lib : String, disable_exec_load : Bool = false, &)
     saved = {} of String => String?
     (POSIX_EXEC_ISOLATED_KEYS + ["PATH"]).each do |key|
       saved[key] = ENV[key]?
@@ -107,7 +115,7 @@ require "file_utils"
     ENV["TMP"] = File.join(app, "tmp")
     ENV["TEMP"] = File.join(app, "tmp")
     ENV["BUNDLE_DISABLE_EXEC_LOAD"] = disable_exec_load ? "true" : "false"
-    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = posix_exec_reference_lib
+    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = reference_lib
     ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = POSIX_EXEC_REFERENCE_VER
 
     begin
@@ -124,12 +132,14 @@ require "file_utils"
   end
 
   private def posix_exec_run(app : String, reference : Bool, command : String,
+                             reference_lib : String = posix_exec_reference_lib,
+                             reference_exe : String = posix_exec_reference_exe,
                              disable_exec_load : Bool = false) : {Int32, String, String}
     stdout = IO::Memory.new
     stderr = IO::Memory.new
-    status = posix_exec_with_environment(app, disable_exec_load) do
+    status = posix_exec_with_environment(app, reference_lib, disable_exec_load) do
       if reference
-        Process.run("ruby", [posix_exec_reference_exe, "exec", command],
+        Process.run("ruby", [reference_exe, "exec", command],
           chdir: app, output: stdout, error: stderr)
       else
         Process.run(posix_exec_binary, ["exec", command],
@@ -232,15 +242,17 @@ require "file_utils"
     end
 
     it "F: translates SIGINT child termination to exit 130 without an internal error" do
+      reference_lib = posix_exec_reference_lib
+      reference_exe = posix_exec_reference_exe
       app = posix_exec_stage("sig")
       begin
         File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
 
         ref_status : Process::Status? = nil
-        posix_exec_with_environment(app) do
+        posix_exec_with_environment(app, reference_lib) do
           stdout_io = IO::Memory.new
           stderr_io = IO::Memory.new
-          process = Process.new("ruby", [posix_exec_reference_exe, "exec", "ruby", "sleeper.rb"],
+          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
             chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
           sleep 1.5
           process.signal(Signal::INT)
@@ -251,7 +263,7 @@ require "file_utils"
 
         cel_status : Process::Status? = nil
         cel_err_text = ""
-        posix_exec_with_environment(app) do
+        posix_exec_with_environment(app, reference_lib) do
           stdout_io = IO::Memory.new
           stderr_io = IO::Memory.new
           process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],

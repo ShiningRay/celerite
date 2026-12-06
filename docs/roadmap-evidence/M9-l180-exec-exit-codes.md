@@ -138,3 +138,63 @@ task-475 于 2026-12-06 复跑：干净 worktree 以 `2190940` 构建父二进�
 - 本轮补上了 POSIX 侧 shebang load、`disable_exec_load`、SIGINT 的实测；其中 shebang/load 路径与参考一致，信号退出码与执行位解析存在三处已声明差异候选（exec 位、SIGINT 退出、`Process.argv0`）。
 - 未新增 spec：证据为一次性容器实测，未自动化（`spec/m9_posix_exec_differential_spec.cr` 未创建，避免提交只能在 Docker 内跑、宿主必红的夹具）。
 - `docs/roadmap.md` 未改，L180 仍未完成；本次不宣称 M9 完成。
+
+## POSIX 差异修复（task-503）
+
+环境与 task-502 相同：Docker `crystallang/crystal:1.22.1`（Ubuntu 26.04.1，Crystal 1.22.1，ruby 3.3.8）；参考实现为 `.upstream-specs/v4.0.24/bundler`，容器内以 `ruby /work/ref/exe/bundle` 运行；celerite 分别由父提交 `2b8bad7`（修前）与含修复的工作树（修后）在容器内 `shards build` 构建；fixture 为 `spec/fixtures/differential/exit-code-app` 加临时 `bin/` 脚本（`shebprobe`/`noxprobe` 带 `#!/usr/bin/env ruby`，`plainprobe` 带 `#!/bin/sh`，`dlprobe` 无 shebang，`longprobe` 带 shebang 且 `sleep 30`）。所有脚本 CRLF 已去除。
+
+修复点：
+- exec 位：`find_executable` 的 POSIX 分支改为 `File.file?(candidate) && File.executable?(candidate)`（`src/celerite/cli/commands_install.cr:2813-2817`），Windows 分支保持只查 `File.file?`。
+- SIGINT：`run_with_forwarded_signals` 在 `process.wait` 之后用 `status.signal_exit?` 判定，按信号终止时返回 `128 + status.exit_signal.value`（`src/celerite/cli/commands_install.cr:2629-2634`），不再走会抛异常的 `exit_code`；INT trap 转发用 `begin/rescue` 兜住目标已退出。
+
+### 确定性用例（A–F，参考 4.0.24 vs celerite）
+
+| 用例 | 命令要点 | 参考 exit | 修前 celerite | 修后 celerite | 修后 stdout/stderr |
+| --- | --- | --- | --- | --- | --- |
+| A | shebang + 执行位，`exec shebprobe alpha beta` | 0 | 0 | 0 | 与参考同（`SHEB_RAN`、ARGV、CMD 一致）；仅 `ARGV0` 仍为 `-e`（参考为参考 bundle 路径，独立差异） |
+| B | shebang、无执行位，`exec noxprobe` | 127 | 0（`SHEB_RAN`） | 127 | 两行：`bundler: command not found: noxprobe` / ``Install missing gem executables with `bundle install` ``，与参考逐字相同 |
+| C | 非 Ruby 脚本、无执行位，`exec plainprobe` | 127 | 126（`bundler: not executable: plainprobe`） | 127 | 同 B 的两行 not found |
+| D | 非 Ruby 脚本、有执行位，`exec dlprobe` | 0 | 0 | 0 | `DL_RAN`，与参考一致 |
+| E | `BUNDLE_DISABLE_EXEC_LOAD=true`、shebang + 执行位 | 0 | 0 | 0 | 与参考逐字相同（含 `ARGV0=/work/app/bin/shebprobe`） |
+| F | `BUNDLE_DISABLE_EXEC_LOAD=true`、shebang、无执行位 | 127 | 0（`SHEB_RAN`） | 127 | 两行 not found，与参考逐字相同 |
+
+结论：A 的 exec 位与非 exec 位判定在修后与参考一致；B/D/F 由 0/126/0 收敛到参考的 127；C 与 E 不回归。剩余差异仅 A 的 `Process.argv0`（`-e` vs 参考 bundle 路径），属既有独立差异，未在本任务处理。
+
+### SIGINT 用例（父进程为 Ruby 驱动，1.2s 后仅向顶层 pid 发 INT）
+
+| 用例 | 参考 | 修前 celerite | 修后 celerite |
+| --- | --- | --- | --- |
+| S1 `exec ruby sleeper.rb` | `exitstatus=nil termsig=2`，Interrupt traceback | `exitstatus=1`，同 traceback 后有 `celerite internal error: Abnormal exit has no exit code` | `exitstatus=130 termsig=nil`，traceback 后无内部错误行 |
+| S2 shebang load 路径 `exec longprobe` | `exitstatus=nil termsig=2`，帧含 `bundler/cli/exec.rb:61:in 'load'` | `exitstatus=1` + 内部错误行，帧为 `-e:7:in 'load'` | `exitstatus=130 termsig=nil`，无内部错误行 |
+| S3 `BUNDLE_DISABLE_EXEC_LOAD=true` + shebang exec | `exitstatus=nil termsig=2` | `exitstatus=1` + 内部错误行 | `exitstatus=130 termsig=nil`，无内部错误行 |
+
+结论：celerite 不再打印内部错误并以 130 退出；参考进程则是被 INT 直接杀死（`termsig=2`）。父 shell 的 `$?` 两侧同为 130，但 wait status 编码不同（参考 WIFSIGNALED，celerite WIFEXITED）。此差异如实登记，未强行改为「自杀于信号」。
+
+### 红/绿
+
+容器内（工作树 celerite）：
+```
+cd /work/src && CELERITE_REFERENCE_BUNDLER_LIB=/work/ref/lib CELERITE_BRIDGE_SERVER=/work/src/assets/bridge/server.rb crystal spec spec/m9_posix_exec_mode_spec.cr
+6 examples, 0 failures, 0 errors, 0 pending
+task-503 A executable shebang: exit ref=0 cel=0
+task-503 B shebang no exec bit: exit ref=127 cel=127 (not found)
+task-503 C non-Ruby no exec bit: exit ref=127 cel=127 (not found)
+task-503 D executable non-Ruby script: exit ref=0 cel=0
+task-503 E disable_exec_load no exec bit: exit ref=127 cel=127
+task-503 F SIGINT: reference termsig=2 celerite exit=130
+```
+同一 spec 对父提交二进制（`CELERITE_RUNTIME_TEST_BINARY=/work/parent/bin/celerite`）：`6 examples, 4 failures`（B、C、E、F 红；A、D 本就正确），红色可复现于修前行为。
+
+Windows 侧：
+```
+crystal spec spec/m9_differential_exec_resolution_spec.cr spec/m9_posix_exec_mode_spec.cr
+5 examples, 0 failures, 0 errors, 1 pending
+Pending: M9 POSIX exec-bit resolution and SIGINT exit runs on POSIX hosts only
+```
+（仓库无 `spec/m9_exec_*.cr`；既有 Windows 差分 spec 全绿，新 spec 在 Windows 落一条 pending。）
+
+### 未验证项与状态
+
+- `Process.argv0` 仍为 `-e`（参考为 bundle 路径），属既有独立差异，未修。
+- 仅测 SIGINT；TERM/HUP/QUIT、进程组 Ctrl-C、macOS/BSD、Ruby 4.0.6 未测。
+- `docs/roadmap.md` 未改，L180 未勾选；不宣称 M9 完成。
