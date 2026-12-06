@@ -203,3 +203,183 @@ Not claimed complete. This run supplies measured coverage for the required
 scenario classes (`bundle exec`, direct adapter load, cold/hot install, native
 extension, failure recovery, disk writes), but S5, S7 and S8 fail their
 assertions and the product gaps above remain open.
+
+## task-487 复跑（HEAD 146d404）
+
+Re-ran the same harness at `146d404` (task-487) to find out which of the
+task-480 failures the two later product fixes actually closed. The sections
+above are the task-480 record at `02d842c` and are left untouched; this section
+is a new time point, not a replacement.
+
+Two product changes landed between the two runs:
+
+- `306b833` (task-483) verifies lockfile checksums for local vendor-cache
+  installs — the S7 gap;
+- `146d404` (task-487) makes a no-change install skip the runtime-manifest
+  rewrite — the S5/S8 gap.
+
+### Command and cost
+
+```
+$env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-t492-artifacts
+```
+
+| item | value |
+| --- | --- |
+| runs per scenario | 3 |
+| total harness wall time | 95.3 s |
+| exit code | 1 (3 failed assertions) |
+| report | `.tmp-t492-artifacts/bench_m9_20261206T051556Z.json` |
+| report `host.git_head` | `146d404efedcbed2a0befccfb11f3c77a060b240` |
+| report `host` | `x64-mingw-ucrt`, Ruby 4.0.6, sample interval 50 ms |
+| totals | 29 pass / 3 fail / 0 unmeasured |
+
+`--runs 3` stayed well inside the 8-minute budget, so the run was not reduced to
+`--runs 1`. The harness has no single-scenario filter (`--help` lists only
+`--runs`, `--sample-ms`, `--artifact-dir`, `--list-scenarios`, `--evaluate`,
+`--selftest-collector`), so all eight scenarios ran. The artifact directory is
+not committed.
+
+### Scenario matrix at 146d404
+
+| ID | Scenario | N | median wall (s) | ratio vs S1 | assertions | verdict |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| S1 | `bundle exec ruby app.rb` (reference) | 3 | 0.9937791 | 1.0000000 | 3/3 | PASS |
+| S2 | `ruby -r<adapter>/setup.rb app.rb` | 3 | 0.2546745 | 0.2563 | 3/4 | **FAIL** |
+| S3 | `celerite exec ruby app.rb` (default path) | 3 | 1.0525183 | 1.0591 | 4/4 | PASS |
+| S4 | cold install (empty bundle path) | 3 | 1.6336395 | — | 3/3 | PASS |
+| S5 | no-change install | 3 | 1.3117992 | — | 3/5 | **FAIL** |
+| S6 | native extension build + install + manifest load | 3 | 4.4348812 | — | 4/4 | PASS |
+| S7 | failure recovery (checksum / corrupt archive) | 3 | 1.3491586 | — | 5/5 | PASS |
+| S8 | disk writes (install root + write bytes) | 3 | 2.1003632 | — | 4/4 | PASS |
+
+Every median above is higher than the corresponding task-480 median (S1
+0.7256 → 0.9938, S4 1.0669 → 1.6336). The two runs have different N (5 vs 3) and
+were taken on a host doing other work, so the two tables are not a like-for-like
+wall-time comparison; only the assertion verdicts are being compared below.
+
+### The three assertion lines called out by the task
+
+`script/bench_m9.rb:1049` — `S5.install_root_unchanged`:
+
+```
+assertion("S5.install_root_unchanged", "install root content and mtimes are unchanged",
+          digests.all?, samples.map { |sample| sample["changed_paths"] }.inspect),
+```
+
+Measured: PASS. Three samples, `changed_paths` = `[[], [], []]`, i.e. no path
+under `vendor/bundle` changed content or mtime across the no-change install.
+
+`script/bench_m9.rb:1129` — `S7.checksum_rejected`:
+
+```
+assertion("S7.checksum_rejected", "a checksum-tampered vendor/cache gem is rejected non-zero",
+          checksum_exits.all? { |code| code && code != 0 }, checksum_exits.inspect),
+```
+
+Measured: PASS. `checksum_exits` = `[37, 37, 37]` — the tampered gem is now
+rejected with exit 37 on 3/3 runs, where task-480 measured `exit 0` on 5/5.
+
+`script/bench_m9.rb:1167` — `S8.nochange_no_rewrite`:
+
+```
+assertion("S8.nochange_no_rewrite", "no-change install leaves install-root content and mtimes unchanged",
+          samples.all? { |sample| sample["unchanged"] }, samples.map { |sample| sample["changed_paths"] }.inspect),
+```
+
+Measured: PASS. `changed_paths` = `[[], [], []]`.
+
+For completeness, the two assertions that still fail:
+
+- `script/bench_m9.rb:1046` `S5.zero_rpc` — `[{"procs"=>1,"rpc"=>9},
+  {"procs"=>1,"rpc"=>9}, {"procs"=>1,"rpc"=>9}]`, identical to task-480;
+- `script/bench_m9.rb:1047` `S5.zero_ruby_processes` — `[1, 1, 1]`, identical to
+  task-480.
+
+### Difference against the task-480 table, assertion by assertion
+
+| assertion | task-480 @ `02d842c` | this run @ `146d404` | cause |
+| --- | --- | --- | --- |
+| `S5.install_root_unchanged` | FAIL | **PASS** | fixed by `146d404` (task-487) |
+| `S5.zero_rpc` | FAIL (`rpc=9`) | FAIL (`rpc=9`) | not fixed |
+| `S5.zero_ruby_processes` | FAIL (`1`) | FAIL (`1`) | not fixed |
+| `S5.exit_zero`, `S5.no_install_output` | PASS | PASS | — |
+| `S7.checksum_rejected` | FAIL (exit 0) | **PASS** (exit 37) | fixed by `306b833` (task-483) |
+| `S7.corrupt_rejected`, `S7.failure_cleanup`, `S7.retry_succeeds`, `S7.retry_content` | PASS | PASS | — |
+| `S8.nochange_no_rewrite` | FAIL | **PASS** | fixed by `146d404` (task-487) |
+| `S8.cold_install_wrote_root`, `S8.nochange_write_lower_bound`, `S8.io_measured` | PASS | PASS | — |
+| `S2.adapter_no_bundler` | PASS | **FAIL** | assertion went stale at `e96551f` (task-485), see below |
+| S1, S3, S4, S6 (all assertions) | PASS | PASS | — |
+
+Per-scenario verdict changes: S7 4/5 → 5/5, S8 3/4 → 4/4, S5 2/5 → 3/5, S2
+4/4 → 3/4. Totals 27/5 → 29/3.
+
+Where this table contradicts the task-480 record, the old number is not being
+overwritten: task-480's `S7` and `S8`/`S5.root` rows are what the harness
+measured against the `02d842c` source tree, before the checksum fix (`306b833`)
+and the manifest no-op change (`146d404`). Both are correct for their own time
+point and those assertions are now green at `146d404`.
+
+### Why S2 regressed (assertion staleness, not a product defect)
+
+`S2.adapter_no_bundler` (declared at `script/bench_m9.rb:61`, asserted at
+`script/bench_m9.rb:983`) requires the adapter probe to print both
+`loaded=false` **and** `bundler=0`:
+
+```
+assertion("S2.adapter_no_bundler", "adapter path does not load bundler/setup",
+          probes.all? { |probe| probe[:stdout].include?("loaded=false") && probe[:stdout].include?("bundler=0") },
+          probes.map { |probe| probe[:stdout].strip }.inspect),
+```
+
+Measured: `["loaded=false\nbundler=1", "loaded=false\nbundler=1",
+"loaded=false\nbundler=1"]`.
+
+- `loaded=false` still holds — `bundler/setup` is not in `$LOADED_FEATURES`.
+- `bundler=1` is now expected behaviour: `e96551f` (task-485, 2026-12-06
+  10:57:45 +0800) added an in-file `module Bundler` shim at
+  `assets/runtime/setup.rb:339-394` so gems calling `Bundler.setup` /
+  `Bundler.require` keep working on the manifest path. `defined?(Bundler)` is
+  therefore truthy by design.
+
+The probe is `probe.rb:2`, `puts "bundler=#{defined?(Bundler) ? 1 : 0}"`, so the
+assertion's `bundler=0` half can no longer be satisfied while the shim exists.
+task-480's statement "The adapter did **not** load `bundler/setup` and `Bundler`
+was undefined" was true against the `02d842c` source tree (the harness commit
+`0e97a8b` adds only `script/bench_m9.rb`, its parent is `02d842c`) and is
+superseded by `e96551f`. Nothing in `src/**` regressed on the adapter path: `S2.exit_zero` and
+`S2.stdout_byte_parity` still pass (24 B both sides), and `Bundler.definition`
+still raises `NotImplementedError` on purpose. Fixing this requires relaxing
+`S2.adapter_no_bundler` to `loaded=false` only; the harness was outside
+task-492's write scope, so it was left as measured and is reported here.
+
+### Still failing, and L181 status
+
+The two remaining failures are both the L168 zero-work criterion for a no-change
+install: every one of the three samples still starts one Ruby process and
+performs nine bridge RPCs (`CELERITE_BRIDGE_STATS=1` → `procs=1 rpc=9`) even
+though the install root is now byte- and mtime-identical. S5's median wall
+(1.3118 s) is still close to the cold-install median (1.6336 s), consistent with
+the process/RPC work still happening.
+
+**S5 的 `zero_rpc` / `zero_ruby_processes` 未修，L168 未达成。** S8's write
+counter tells the same story: cold-install median `WriteTransferCount`
+301484 bytes vs no-change 297156 bytes (4328 B, about 1.4% less) even with a
+clean install root, because the counter covers the whole sampled process tree,
+including the one Ruby process that is still spawned.
+
+S7 and S8 now pass every assertion, and S5 passes three of five, but L181 is
+**not** claimed complete on this run: one scenario still fails two assertions,
+and one assertion (S2) is stale rather than green.
+
+### Not verified in this re-run
+
+- The Linux `/proc` collector path and any Linux run of the matrix.
+- Reproducibility on another Windows host, or under a different Ruby patch level
+  or Bundler version; no CI run, and no CI threshold is claimed.
+- Whether the S2 assertion will be relaxed, and whether the L168 zero-process /
+  zero-RPC path exists in any branch; this evidence is anchored at `146d404`
+  only.
+- Wall-time comparisons between the 2026-12-06 runs: different N and different
+  host load, so the medians are reported but not compared as a speed claim.
