@@ -402,7 +402,7 @@ def bridge_serialize_evaluation(gemfile, builder, contents, warnings)
     # same string `ruby_environment` and the fingerprint's `platform` record use
     # (`bridge_platform_string`), so a reader needs no second RPC to learn it.
     "platform" => bridge_platform_string,
-    "gemfile_sha256" => Digest::SHA256.hexdigest(contents),
+    "gemfile_sha256" => bridge_gemfile_sha256(contents),
     # Warnings raised while evaluating this Gemfile (repeated `gem`
     # declarations, `dsl.rb:307-323`). They are returned instead of printed so
     # the native side can emit each distinct message once per command: one
@@ -446,6 +446,15 @@ def bridge_fingerprint_relative(path, base)
   prefix = bridge_fingerprint_path(base)
   prefix = "#{prefix}/" unless prefix.end_with?("/")
   absolute.start_with?(prefix) ? absolute[prefix.length..] : absolute
+end
+
+# The Gemfile digest is defined over LF text, exactly as the DSL consumed it:
+# `File.read` already converts CRLF on Windows and leaves the bytes untouched
+# on POSIX, so normalising here keeps one digest for one Gemfile regardless of
+# the checkout's line endings (task-496). The eval chain and gemspec hashes
+# stay byte-exact because the reference reads those files as bytes.
+def bridge_gemfile_sha256(contents)
+  Digest::SHA256.hexdigest(contents.gsub("\r\n", "\n"))
 end
 
 def bridge_fingerprint_file_sha256(path)
@@ -832,7 +841,7 @@ def bridge_fingerprint(builder, gemfile, contents)
   base = File.dirname(main_path)
   chain = bridge_fingerprint_eval_chain(builder, gemfile)
   gemspecs = bridge_fingerprint_gemspecs(builder)
-  gemfile_digest = Digest::SHA256.hexdigest(contents)
+  gemfile_digest = bridge_gemfile_sha256(contents)
 
   records = []
   records << ["fp.format", "1"]

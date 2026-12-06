@@ -38,6 +38,19 @@ module Celerite
 
     ROLES = %w(gemfile evalchain gemspec)
 
+    # A Gemfile is hashed by the bridge over the LF text the DSL evaluated
+    # (`assets/bridge/server.rb` `bridge_gemfile_sha256`): on Windows `File.read`
+    # already folds CRLF, so the recorded digest is line-ending independent.
+    # Verify must normalize the same way for `role: "gemfile"`, otherwise a
+    # CRLF checkout can never match its own record. Eval-chain files and
+    # gemspecs keep byte-exact hashes because the bridge hashes those with
+    # `Digest::SHA256.file`. Only a CRLF pair is folded; Ruby evaluates both
+    # spellings of a line break identically, so a Gemfile that differs solely
+    # in line endings declares the same dependencies.
+    def self.normalize_line_endings(text : String) : String
+      text.gsub("\r\n", "\n")
+    end
+
     # The three cacheability verdicts the bridge decides (roadmap L162, slice
     # F3) — only the bridge may pick one, because only it knows what the DSL
     # actually executed. `EvaluationCache` consumes the verdict and never
@@ -235,6 +248,7 @@ module Celerite
           rescue
             return "missing:#{file.role}:#{file.path}"
           end
+          bytes = EvalFingerprint.normalize_line_endings(bytes) if file.role == "gemfile"
           unless Digest::SHA256.hexdigest(bytes) == file.sha256
             return "sha256:#{file.role}:#{file.path}"
           end

@@ -114,6 +114,56 @@ describe "install fast-path mint" do
     end
   end
 
+  it "mints and hits when the Gemfile is CRLF" do
+    mint_pending! unless File.file?(mint_bin)
+    project, cache = mint_project
+    begin
+      gemfile = File.join(project, "Gemfile")
+      File.write(gemfile, File.read(gemfile).gsub("\n", "\r\n"))
+      env = mint_env(project, cache, switches: true)
+
+      first, _, _ = mint_run(project, ["install"], env)
+      first.should eq(0)
+      mint_records(cache).should_not be_empty
+
+      second, out2, err2 = mint_run(project, ["install", "--local"], env)
+      second.should eq(0)
+      err2.should contain("fast-path: install hit (digest=")
+      err2.should contain("bridge: procs=0")
+      out2.should contain("Bundle complete!")
+    ensure
+      FileUtils.rm_rf(project)
+    end
+  end
+
+  it "hits when vendor/cache holds every locked package with its locked digest" do
+    mint_pending! unless File.file?(mint_bin)
+    project, cache = mint_project
+    begin
+      env = mint_env(project, cache, switches: true)
+      first, _, _ = mint_run(project, ["install"], env)
+      first.should eq(0)
+      mint_records(cache).should_not be_empty
+
+      index = MINT_INDEX.sub("file:///", "")
+      gems = mint_glob(File.join(index, "gems"), "/*.gem").sort
+      gems.should_not be_empty
+      vendored = File.join(project, "vendor", "cache")
+      FileUtils.mkdir_p(vendored)
+      gems.each { |gem| FileUtils.cp(gem, File.join(vendored, File.basename(gem))) }
+
+      # task-496: a complete, checksum-matching vendor cache no longer forces
+      # `miss (app-cache)`; the no-op install hits without starting Ruby.
+      second, out2, err2 = mint_run(project, ["install", "--local"], env)
+      second.should eq(0)
+      err2.should contain("fast-path: install hit (digest=")
+      err2.should contain("bridge: procs=0")
+      out2.should contain("Bundle complete!")
+    ensure
+      FileUtils.rm_rf(project)
+    end
+  end
+
   it "does not mask a tampered vendor/cache package" do
     mint_pending! unless File.file?(mint_bin)
     project, cache = mint_project
@@ -134,8 +184,12 @@ describe "install fast-path mint" do
       FileUtils.rm_rf(File.join(project, "bundle"))
 
       status, _, err = mint_run(project, ["install", "--local"], env)
-      status.should_not eq(0)
+      # The cache guard refuses the hit by name, then the Ruby path still runs
+      # the task-483 checksum gate and exits 37 instead of installing.
+      status.should eq(37)
+      err.should contain("fast-path: install miss (app-cache:sha256:")
       err.should_not contain("fast-path: install hit (digest=")
+      err.should contain("Bundler found mismatched checksums")
     ensure
       FileUtils.rm_rf(project)
     end

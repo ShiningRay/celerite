@@ -1301,7 +1301,8 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
         _status, _output, errors, stats = ifp_hot(project)
         stats[0].should be >= 1
         ifp_lines(errors, IFP_HIT).should be_empty
-        ifp_lines(errors, IFP_MISS).should contain("app-cache")
+        # A custom cache path is never trusted: the guard refuses it explicitly.
+        ifp_lines(errors, IFP_MISS).should contain("app-cache:cache-path")
       ensure
         FileUtils.rm_rf(warm)
       end
@@ -1429,14 +1430,41 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
     end
   end
 
+  # `--local` deliberately no longer appears here: task-493 filtered it out of
+  # the switch gate because it only forbids network fetches, and a hit is only
+  # emitted after `trusted_attempt` proves every locked spec is installed and
+  # the vendor cache (when present) matches the lock. Other flags still miss.
   it "falls back for flags that can change install behavior" do
     with_project({} of String => String) do |project|
       ifp_ready(project)
-      status, _output, errors, stats = ifp_hot(project, ["install", "--local"])
+      status, _output, errors, stats = ifp_hot(project, ["install", "--quiet"])
       status.should eq(0)
       stats[0].should be >= 1
       ifp_lines(errors, IFP_HIT).should be_empty
       ifp_lines(errors, IFP_MISS).should contain("switches")
+    end
+  end
+
+  # task-493/task-496 contract for `--local`: the switch is allowed because
+  # `trusted_attempt` proves every locked spec is already installed and the
+  # local cache guard proves vendor/cache still matches the lock, so a hit
+  # cannot mask a fetch. With the switch off the same command still spawns
+  # Ruby, which is what keeps the opt-in boundary honest.
+  it "hits for --local once every locked spec is installed, and falls back with the fast path off" do
+    with_project({} of String => String) do |project|
+      ifp_ready(project)
+
+      status, _output, errors, stats = ifp_hot(project, ["install", "--local"])
+      status.should eq(0)
+      stats.should eq({0, 0, 0, 0})
+      ifp_lines(errors, IFP_HIT).size.should eq(1)
+      ifp_lines(errors, IFP_MISS).should be_empty
+
+      status, _output, errors, stats = ifp_hot(project, ["install", "--local"],
+        {"CELERITE_FAST_PATH" => "0"})
+      status.should eq(0)
+      stats[0].should be >= 1
+      ifp_lines(errors, IFP_HIT).should be_empty
     end
   end
 
@@ -1751,7 +1779,9 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
     with_project({} of String => String) do |project|
       ifp_ready(project)
       env = {"CELERITE_PLAN_CACHE" => "1"}
-      status, _output, errors, stats = ifp_hot(project, ["install", "--local"], env)
+      # `--quiet` is a semantic flag (it changes the transcript), so it must
+      # keep the plan cache out of the picture; `--local` would now be allowed.
+      status, _output, errors, stats = ifp_hot(project, ["install", "--quiet"], env)
       status.should eq(0)
       stats[0].should be >= 1
       errors.should_not contain("[plan-cache] status=hit")

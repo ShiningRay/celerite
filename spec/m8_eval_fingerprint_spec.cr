@@ -12,7 +12,9 @@ require "./spec_helper"
 # * V9  `gemfile.sha256` equality does not imply digest equality (a changed
 #       gemspec is invisible to the main-file hash);
 # * V11 a directory timestamp is not an input;
-# * V12 line endings are hashed as bytes, not normalised.
+# * V12 line endings of an eval-chain file or gemspec are hashed as bytes;
+# * V13 a CRLF rewrite of the Gemfile keeps `gemfile.sha256` and re-verifies,
+#       because the bridge hashes the LF text the DSL evaluated (task-496).
 #
 # Each case drives the real server over stdin/stdout in one process, and asks
 # for the section through the documented batch envelope.
@@ -276,6 +278,36 @@ describe "M8 task-233 evaluation fingerprint" do
 
       crlf["gemfile_sha256"].as_s.should eq(lf["gemfile_sha256"].as_s)
       fingerprint_digest(crlf).should_not eq(fingerprint_digest(lf))
+    end
+  end
+
+  it "V13: a CRLF Gemfile keeps gemfile.sha256 and still verifies against its LF record" do
+    pending! "ruby not available" unless ruby_available?
+    with_fingerprint_project({"Gemfile" => FINGERPRINT_GEMFILE, "fingerprint_fixture.gemspec" => FINGERPRINT_GEMSPEC}) do |project|
+      gemfile = fingerprint_fixture(project)
+      lf = fingerprint_exchange([fingerprint_request(1, gemfile)])[0]
+
+      File.write(gemfile, FINGERPRINT_GEMFILE.gsub("\n", "\r\n"))
+      crlf = fingerprint_exchange([fingerprint_request(2, gemfile)])[0]
+
+      # Record side: the bridge hashes the LF text the DSL evaluated, so a
+      # line-ending-only rewrite must not move `gemfile.sha256` or the digest.
+      expected = Digest::SHA256.hexdigest(FINGERPRINT_GEMFILE)
+      lf["gemfile_sha256"].as_s.should eq(expected)
+      crlf["gemfile_sha256"].as_s.should eq(expected)
+      fingerprint_digest(crlf).should eq(fingerprint_digest(lf))
+      gemfile_file = fingerprint_section(crlf)["verify"]["files"].as_a.find do |file|
+        file["role"].as_s == "gemfile"
+      end.not_nil!
+      gemfile_file["sha256"].as_s.should eq(expected)
+
+      # Verify side: the record taken while the file was LF must still verify
+      # after the checkout was rewritten to CRLF. Before task-496 the client
+      # re-hashed raw bytes and returned `sha256:gemfile:Gemfile`.
+      section = fingerprint_section(lf)
+      document = Celerite::EvalFingerprint::Document.parse(
+        section["text"].as_s, section["digest"].as_s, section["verify"]).not_nil!
+      document.verify(project, nil).should be_nil
     end
   end
 

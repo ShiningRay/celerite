@@ -5,6 +5,7 @@ require "set"
 require "./lock_fast_path"
 require "./installed_index"
 require "./glob"
+require "./checksum"
 require "./plugin_gemfile_cache"
 
 module Celerite
@@ -220,7 +221,11 @@ module Celerite
       return {nil, "force-ruby-platform"} if config_bool?(config["force_ruby_platform"])
       return {nil, "clean"} if config_bool?(config["clean"])
       return {nil, "cooldown"} unless config["cooldown"].nil?
-      return {nil, "app-cache"} if app_cache_exists?(definition, config, config.frozen?)
+      if app_cache_exists?(definition, config, config.frozen?)
+        if reason = app_cache_incomplete_reason(definition, config)
+          return {nil, reason}
+        end
+      end
 
       default_gem_dir = facts.default_gem_dir.value
       return {nil, "default-gem-dir"} unless facts.default_gem_dir.known? && default_gem_dir
@@ -550,6 +555,52 @@ module Celerite
       label = config["cache_path"].as?(String)
       label = "vendor/cache" if label.nil? || label.not_nil!.empty?
       Dir.exists?(File.expand_path(label.not_nil!, File.dirname(definition.gemfile_path)))
+    end
+
+    # A `vendor/cache` used to force a miss because the reference refreshes the
+    # cache and the fast path cannot reproduce that transcript. Since task-496
+    # the no-op is allowed only when the cache is provably complete: a
+    # configured non-default `cache_path` keeps falling back (the RuntimeRecord
+    # does not record it, so it cannot be proven unchanged), and every GEM spec
+    # in the lock must have its `.gem` present with a SHA-256 matching the
+    # lockfile CHECKSUMS. The digest uses the same `Checksum.file_sha256_hex`
+    # as the task-483 installer gate, so a tampered or missing package can
+    # never be masked by a hit (that gate still raises exit 37 on the Ruby
+    # path). Reasons keep the `app-cache:` prefix the install spec matches.
+    private def self.app_cache_incomplete_reason(definition : Definition, config : Config) : String?
+      label = config["cache_path"].as?(String)
+      return "app-cache:cache-path" unless label.nil? || label.not_nil!.empty?
+
+      lockfile = definition.lockfile!
+      cache_dir = File.expand_path("vendor/cache", File.dirname(definition.gemfile_path))
+      lockfile.sources.each do |source|
+        next unless source.type == "GEM"
+
+        source.specs.each do |spec|
+          entry = lockfile.checksums.find do |candidate|
+            next false unless candidate.name == spec.name && candidate.version == spec.version
+
+            entry_platform = candidate.platform.nil? || candidate.platform == "ruby" ? nil : candidate.platform
+            spec_platform = spec.platform.nil? || spec.platform == "ruby" ? nil : spec.platform
+            entry_platform == spec_platform
+          end
+          return "app-cache:checksum:#{spec.full_name}" if entry.nil?
+
+          digests = entry.checksums.compact_map { |raw| Checksum.normalize_hex(raw) }
+          return "app-cache:checksum:#{spec.full_name}" if digests.empty?
+
+          package = File.join(cache_dir, "#{spec.full_name}.gem")
+          return "app-cache:missing:#{spec.full_name}" unless File.file?(package)
+
+          actual = begin
+            Checksum.file_sha256_hex(package)
+          rescue
+            return "app-cache:unreadable:#{spec.full_name}"
+          end
+          return "app-cache:sha256:#{spec.full_name}" unless digests.includes?(actual)
+        end
+      end
+      nil
     end
 
     private def self.funding_possible?(definition : Definition, config : Config,
