@@ -105,6 +105,14 @@ module Celerite
     # `source/git.rb:202` in the reference.
     property no_install : Bool = false
 
+    # task-485: direct Gemfile dependencies from the evaluation that drove this
+    # install. `write_runtime_manifest` copies `groups`/`autorequire` from the
+    # matching entry so `Bundler.require` on the manifest path can honour the
+    # Gemfile's `group:`, `require: false` and `require: "feature"` options.
+    # Gems not listed here (transitive dependencies) and fallback-metadata
+    # entries get no groups and stay out of `Bundler.require`.
+    property gemfile_dependencies : Array(Bridge::EvaluatedDependency) = [] of Bridge::EvaluatedDependency
+
     # `install_root` is the gem root: `<base>/ruby/<abi>`, or `Gem.dir` itself
     # for `path.system` (see InstallPaths.gem_root).
     # `manifest_log` carries the observable runtime-manifest signals
@@ -807,8 +815,13 @@ module Celerite
 
       gem =
         if plan = staged.plan
-          planned_runtime_gem(staged, plan, final_gem_dir, final_spec, extension_dir, has_extensions)
+          groups, autorequire = runtime_require_metadata(plan.name)
+          planned_runtime_gem(staged, plan, final_gem_dir, final_spec, extension_dir, has_extensions,
+            groups, autorequire)
         else
+          # task-485: a fallback entry has no trustworthy dependency metadata
+          # (the dynamic-gemspec parse failed), so it must never be selected by
+          # `Bundler.require`; both fields stay empty rather than guessing.
           fallback_runtime_gem(staged, final_gem_dir, final_spec, extension_dir, has_extensions)
         end
 
@@ -828,10 +841,22 @@ module Celerite
       end
     end
 
+    # task-485: manifest-side dependency metadata. Only a direct Gemfile
+    # dependency carries its declared groups and `:require` option; everything
+    # else (transitive gems, or an install driven without an evaluation) is
+    # explicitly excluded from `Bundler.require`.
+    private def runtime_require_metadata(name : String) : {Array(String), Array(String)?}
+      dependency = @gemfile_dependencies.find { |candidate| candidate.name == name }
+      return {[] of String, nil} unless dependency
+      {dependency.groups, dependency.autorequire}
+    end
+
     private def planned_runtime_gem(staged : StagedInstall, plan : InstallPlan,
                                     final_gem_dir : String, final_spec : String,
                                     extension_dir : String,
-                                    has_extensions : Bool) : RuntimeManifest::RuntimeGem
+                                    has_extensions : Bool,
+                                    groups : Array(String),
+                                    autorequire : Array(String)?) : RuntimeManifest::RuntimeGem
       dependencies = plan.dependencies.map do |dependency|
         RuntimeManifest::RuntimeGem::Dependency.new(
           dependency.name, dependency.type, dependency.requirements
@@ -855,6 +880,8 @@ module Celerite
         original_platform: plan.original_platform,
         extension_dir: has_extensions ? relative_publish_path(extension_dir) : nil,
         metadata_source: "plan",
+        groups: groups,
+        autorequire: autorequire,
       )
     end
 
@@ -895,6 +922,8 @@ module Celerite
         checksum: staged.checksum,
         extension_dir: has_extensions ? relative_publish_path(extension_dir) : nil,
         metadata_source: "fallback",
+        groups: [] of String,
+        autorequire: nil,
       )
     end
 

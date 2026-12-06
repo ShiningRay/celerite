@@ -404,7 +404,7 @@ describe "task-416 runtime manifest (S1)" do
       dir = m9rm_tempdir
       begin
         manifest, root = m9rm_fixture(dir)
-        mutated = m9rm_mutated(manifest) { |hash| hash["schema_version"] = JSON::Any.new(2_i64) }
+        mutated = m9rm_mutated(manifest) { |hash| hash["schema_version"] = JSON::Any.new(3_i64) }
         ok, reason = m9rm_validate(mutated, root)
         ok.should be_false
         reason.should contain("schema version mismatch")
@@ -916,7 +916,13 @@ describe "task-417 cumulative runtime manifest" do
     begin
       server = m9rm_write_bridge(dir)
       install_root = File.join(dir, "install")
-      second_checksum = "b" * 64
+
+      # task-483 validates a caller-provided checksum against the package, so
+      # use the real digest here: this example proves manifest replacement, not
+      # a checksum bypass.
+      gem_file = File.join(dir, "toolgem-1.0.0.gem")
+      m9rm_write_gem(gem_file, "toolgem") unless File.file?(gem_file)
+      second_checksum = Celerite::Checksum.file_sha256_hex(gem_file)
 
       m9rm_with_client(server) do |client|
         installer = m9rm_installer(install_root, client, dir)
@@ -1217,7 +1223,7 @@ describe "task-419 per-entry runtime manifest pruning" do
         dir, server, install_root, "toolgem", "othergem",
         ->(text : String) do
           hash = JSON.parse(text).as_h
-          hash["schema_version"] = JSON::Any.new(2_i64)
+          hash["schema_version"] = JSON::Any.new(3_i64)
           hash.to_json
         end
       )

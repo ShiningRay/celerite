@@ -238,6 +238,27 @@ module Celerite
           end
         end
 
+        # task-485: `autorequire` is the one requirement field whose nil has a
+        # distinct meaning ("no :require option" → the reference requires the
+        # gem name). It may also carry Bundler's `[true]` for `require: true`;
+        # normalize that to the dependency name, matching
+        # `Array(dep.autorequire || dep.name)` + `file = dep.name if file == true`.
+        def nullable_autorequire_array(value : JSON::Any, path : String, name : String) : Array(String)?
+          return nil if value.raw.nil?
+
+          values = array(value, path).map_with_index do |item, index|
+            if item.as_s?
+              string(item, "#{path}[#{index}]", true, 200)
+            elsif item.as_bool?
+              name
+            else
+              raise ValidationError.new("#{path}[#{index}] must be a string or true")
+            end
+          end
+          raise ValidationError.new("#{path} has duplicate items") unless values.uniq.size == values.size
+          values
+        end
+
         def string_array(value : JSON::Any, path : String, min : Int32 = 0, max : Int32? = nil) : Array(String)
           values = array(value, path).map_with_index do |item, index|
             string(item, "#{path}[#{index}]", true, max)
@@ -770,7 +791,7 @@ module Celerite
           raise ValidationError.new("#{path}.source_id is unknown") if source_id && !source_ids.includes?(source_id)
           groups = Validation.string_array(raw["groups"], "#{path}.groups", 0, 200)
           platforms = Validation.string_array(raw["platforms"], "#{path}.platforms", 0, 100)
-          autorequire = Validation.string_array(raw["autorequire"], "#{path}.autorequire", 0, 200)
+          autorequire = Validation.nullable_autorequire_array(raw["autorequire"], "#{path}.autorequire", name)
           force_ruby_platform = Validation.boolean(raw["force_ruby_platform"], "#{path}.force_ruby_platform")
           gemspec_dev_dep = Validation.boolean(raw["gemspec_dev_dep"], "#{path}.gemspec_dev_dep")
           direct = Validation.boolean(raw["direct"], "#{path}.direct")
@@ -778,7 +799,7 @@ module Celerite
             "name" => JSON::Any.new(name), "requirements" => JSON::Any.new(requirements.map { |item| JSON::Any.new(item) }),
             "source_id" => JSON::Any.new(source_id), "groups" => JSON::Any.new(groups.map { |item| JSON::Any.new(item) }),
             "platforms" => JSON::Any.new(platforms.map { |item| JSON::Any.new(item) }),
-            "autorequire" => JSON::Any.new(autorequire.map { |item| JSON::Any.new(item) }),
+            "autorequire" => autorequire.nil? ? JSON::Any.new(nil) : JSON::Any.new(autorequire.map { |item| JSON::Any.new(item) }),
             "force_ruby_platform" => JSON::Any.new(force_ruby_platform), "gemspec_dev_dep" => JSON::Any.new(gemspec_dev_dep),
             "direct" => JSON::Any.new(direct),
           })

@@ -17,6 +17,7 @@ private RUNTIME_FIXTURE   = File.expand_path("../fixtures/differential/runtime-m
 private RUNTIME_PROBE = <<-RUBY
   puts "bundler=\#{defined?(Bundler) ? "defined" : "nil"}"
   puts "bundler_features=\#{$LOADED_FEATURES.any? { |f| f.tr("\\\\", "/").include?("/bundler") } ? "yes" : "no"}"
+  puts "bundler_definition=\#{begin; Bundler.definition; "returned"; rescue NotImplementedError; "not_implemented"; rescue StandardError; "error"; end}"
   puts "loaded=\#{Gem.loaded_specs.key?("foo") ? "yes" : "no"}"
   puts "loadpath=\#{$LOAD_PATH.any? { |p| p.tr("\\\\", "/").end_with?("/gems/foo-0.1.0/lib") } ? "yes" : "no"}"
   puts "bundler_setup=\#{ENV["BUNDLER_SETUP"] ? "set" : "nil"}"
@@ -412,8 +413,13 @@ describe "M9 runtime adapter (task-420)" do
       evidence = "status=#{code} stdout=#{stdout.inspect} stderr=#{stderr.inspect}"
       code.should eq(0), "manifest-mode exec failed: #{evidence}"
       lines = runtime_probe_lines(stdout)
-      lines["bundler"].should eq("nil"), "Bundler was defined under CELERITE_RUNTIME=manifest: #{evidence}"
+      # task-485: the manifest path now defines the minimal `Bundler` shim, but
+      # still must not load `bundler/setup` (or any other reference Bundler
+      # feature); `definition` stays explicit rather than a fake object.
+      lines["bundler"].should eq("defined"), "the minimal Bundler shim is missing: #{evidence}"
       lines["bundler_features"].should eq("no"), "a /bundler feature was loaded: #{evidence}"
+      lines["bundler_definition"].should eq("not_implemented"),
+        "Bundler.definition did not raise NotImplementedError: #{evidence}"
       lines["loaded"].should eq("yes"), "Gem.loaded_specs lacks the manifest gem: #{evidence}"
       lines["loadpath"].should eq("yes"), "$LOAD_PATH lacks the manifest gem require_path: #{evidence}"
       lines["bundler_setup"].should eq("nil"), "BUNDLER_SETUP leaked into the manifest run: #{evidence}"

@@ -667,7 +667,31 @@ module Celerite
       # (`Array(options["require"] || [])`, bundler/dependency.rb#autorequire
       # in 2.2/2.7/4.0) and leaves it nil when absent; symbols serialize as
       # JSON strings, `false`/empty become `[]`.
-      getter autorequire : Array(String) | Nil
+      #
+      # task-485: `require: true` is the one member Bundler does not serialize
+      # as a string (`[true]`). The reference substitutes the dependency name at
+      # require time (`Bundler::Runtime#require`: `file = dep.name if file ==
+      # true`), so normalize it here instead of failing the typed
+      # deserialization. The raw wire field stays separate: nil still means
+      # "no :require option" and `[]` still means `require: false`.
+      @[JSON::Field(key: "autorequire")]
+      getter autorequire_wire : Array(JSON::Any)? = nil
+
+      def autorequire : Array(String)?
+        values = @autorequire_wire
+        return nil if values.nil?
+
+        values.map do |value|
+          if string = value.as_s?
+            string
+          elsif value.as_bool?
+            name
+          else
+            raise JSON::ParseException.new("autorequire entries must be strings or true", 1, 1)
+          end
+        end
+      end
+
       getter force_ruby_platform : Bool?
       getter gemspec_dev_dep : Bool
       getter source : EvaluatedSource?

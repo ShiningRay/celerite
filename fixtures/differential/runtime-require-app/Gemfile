@@ -1,0 +1,15 @@
+source "file:///__INDEX__"
+
+gem "plain", "0.1.0"
+gem "mapped", "0.1.0", require: "mapped/deep"
+gem "off", "0.1.0", require: false
+gem "bool", "0.1.0", require: true
+gem "foo-bar", "0.1.0"
+
+group :test do
+  gem "testonly", "0.1.0"
+end
+
+group :broken do
+  gem "broken", "0.1.0", require: "broken/missing"
+end

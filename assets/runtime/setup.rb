@@ -49,7 +49,9 @@ require "set"
 
 module CeleriteRuntime
   FORMAT          = "celerite-runtime-manifest/1"
-  SCHEMA_VERSION  = 1
+  # task-485: v2 adds the per-gem `groups`/`autorequire` fields used by the
+  # minimal `Bundler.setup`/`Bundler.require` shim below.
+  SCHEMA_VERSION  = 2
   SCOPE_ENV       = "CELERITE_RUNTIME_SCOPE"
   LOCK_DIGEST_ENV = "CELERITE_RUNTIME_LOCK_DIGEST"
 
@@ -86,6 +88,24 @@ module CeleriteRuntime
 
   def debug(message)
     warn "celerite-runtime: #{message}" if ENV["CELERITE_RUNTIME_DEBUG"] == "1"
+  end
+
+  # task-485: keep the loaded manifest reachable from the minimal Bundler shim.
+  def remember_manifest(root, gems)
+    @root = root
+    @gems = gems
+  end
+
+  def manifest_gems
+    @gems || []
+  end
+
+  # `Bundler.setup(*groups)` semantics: the no-argument call is idempotent and
+  # caches its state, a group-qualified call does not. Activation itself already
+  # happened once at the bottom of this file, so setup only validates/records
+  # the call here; `Bundler.require` performs the group-filtered requires.
+  def setup_groups(groups)
+    debug("setup groups: #{groups.map(&:to_s).join(",")}") unless groups.empty?
   end
 
   def load_manifest(path, root)
@@ -181,6 +201,8 @@ module CeleriteRuntime
   end
 
   def activate(root, gems, scope)
+    return if @activated
+
     gems.each_with_index do |gem, index|
       context = "gems[#{index}]"
       fail!("#{context} must be an object") unless gem.is_a?(Hash)
@@ -232,6 +254,67 @@ module CeleriteRuntime
       Gem.loaded_specs[spec.name] ||= spec
       debug("activated: #{spec.name}-#{spec.version}")
     end
+    @activated = true
+  end
+
+  # task-485: minimal `Bundler.require` semantics for the manifest path.
+  #
+  # - `nil` autorequire (no :require option) requires the gem name, retrying
+  #   once with `-` replaced by `/` when the name contains a hyphen;
+  # - `[]` (`require: false`) requires nothing;
+  # - an array requires each listed feature.
+  #
+  # Failures raise `Bundler::GemRequireError` unless the feature is already in
+  # `$LOADED_FEATURES`, matching the reference message.
+  def require_gem(gem)
+    name = gem["name"]
+    autorequire = gem["autorequire"]
+    files =
+      if autorequire.nil?
+        [name]
+      elsif autorequire.is_a?(Array)
+        autorequire
+      else
+        fail!("gems[].autorequire must be an array or null for #{name}")
+      end
+
+    files.each { |file| require_one(gem, file) }
+  end
+
+  def require_one(gem, file)
+    return if feature_loaded?(file)
+
+    required = file
+    retried = false
+    begin
+      Kernel.require(required)
+    rescue LoadError => error
+      if !retried && gem["autorequire"].nil? && error.respond_to?(:path) &&
+         error.path == required && required.include?("-")
+        retried = true
+        required = required.tr("-", "/")
+        retry
+      end
+      raise_gem_require_error(error, file)
+    rescue StandardError => error
+      raise_gem_require_error(error, file)
+    end
+  end
+
+  def feature_loaded?(file)
+    $LOADED_FEATURES.any? do |loaded|
+      normalized = loaded.tr("\\", "/")
+      normalized == file ||
+        normalized.end_with?("/#{file}.rb") ||
+        normalized.end_with?("/#{file}.so")
+    end
+  end
+
+  def raise_gem_require_error(error, file)
+    raise Bundler::GemRequireError.new(
+      error,
+      "There was an error while trying to load the gem '#{file}'."
+    )
   end
 
   def require_features
@@ -248,12 +331,75 @@ module CeleriteRuntime
   end
 end
 
+# task-485: minimal Bundler surface on the manifest path. `celerite exec` swaps
+# the reference `bundler/setup` for this file, so gems that call
+# `Bundler.setup`/`Bundler.require` keep working without the full Bundler
+# definition. `Bundler.definition` is deliberately explicit: S8 registers that
+# as a known difference rather than returning a fake definition.
+module Bundler
+  unless defined?(GemRequireError)
+    class GemRequireError < StandardError
+      attr_reader :orig_exception
+
+      def initialize(orig_exception, message)
+        super(message)
+        @orig_exception = orig_exception
+      end
+    end
+  end
+
+  class << self
+    # Reference `bundler.rb:153-168`: only the no-argument call caches @setup;
+    # a group-qualified call returns self without caching new state. Activation
+    # already ran when this file was required, so setup must not repeat it.
+    def setup(*groups)
+      return self if defined?(@setup) && @setup
+
+      CeleriteRuntime.setup_groups(groups)
+      @setup = true if groups.empty?
+      self
+    end
+
+    # Reference `runtime.rb:40-80`: no arguments means exactly `[:default]`
+    # (never every group). Only direct dependencies recorded with
+    # `metadata_source: "plan"` and activated by the current scope participate.
+    def require(*groups)
+      groups = groups.map(&:to_sym)
+      groups = [:default] if groups.empty?
+
+      selected = []
+      CeleriteRuntime.manifest_gems.each do |gem|
+        next unless gem.is_a?(Hash)
+        next if gem["metadata_source"] == "fallback"
+
+        name = gem["name"]
+        next unless name.is_a?(String)
+        next unless Gem.loaded_specs.key?(name)
+
+        declared = Array(gem["groups"]).map(&:to_sym)
+        next if (declared & groups).empty?
+
+        CeleriteRuntime.require_gem(gem)
+        selected << gem
+      end
+      selected
+    end
+
+    def definition
+      raise NotImplementedError,
+            "Bundler.definition is not implemented on the celerite runtime manifest path " \
+            "(task-485; registered for S8)"
+    end
+  end
+end
+
 root = CeleriteRuntime.env_value("CELERITE_RUNTIME_ROOT")
 manifest = CeleriteRuntime.env_value("CELERITE_RUNTIME_MANIFEST")
 
 CeleriteRuntime.fail!("rubygems is not available") unless defined?(Gem::Specification)
 
 gems = CeleriteRuntime.load_manifest(manifest, root)
+CeleriteRuntime.remember_manifest(root, gems)
 scope = CeleriteRuntime.activation_scope
 CeleriteRuntime.check_scope!(scope, gems) if scope
 CeleriteRuntime.activate(root, gems, scope)

@@ -41,7 +41,7 @@ module Celerite
   # through Ruby rather than trusting those fields.
   struct RuntimeManifest
     FORMAT         = "celerite-runtime-manifest/1"
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
     FILENAME       = ".celerite-runtime-manifest.json"
     LOCK_FILENAME  = ".celerite-runtime-manifest.lock"
 
@@ -62,8 +62,8 @@ module Celerite
     ]
     GEM_KEYS = %w[
       name version platform full_name checksum original_platform metadata_source
-      require_paths extensions executables bindir gem_dir spec_path
-      extension_dir build_complete dependencies
+      groups autorequire require_paths extensions executables bindir gem_dir
+      spec_path extension_dir build_complete dependencies
     ]
     DEPENDENCY_KEYS = %w[name type requirements]
 
@@ -123,6 +123,16 @@ module Celerite
       # empty and `extensions` is always `[]` there), and nil for manifests
       # written before task-417.
       getter metadata_source : String?
+      # task-485: the group names the Gemfile declared for this dependency.
+      # Only direct dependencies of the Gemfile carry their declared groups;
+      # transitive gems and fallback-metadata entries stay out of
+      # `Bundler.require` with an empty array.
+      getter groups : Array(String)
+      # task-485: `nil` means "no :require option" (the reference then requires
+      # the gem name); `[]` means `require: false` (skip); a non-empty array is
+      # the declared feature list, with `require: true` already normalized to
+      # the gem name by the bridge client.
+      getter autorequire : Array(String)?
       getter bindir : String
       getter gem_dir : String
       getter spec_path : String
@@ -162,7 +172,11 @@ module Celerite
         @original_platform : String? = nil,
         @extension_dir : String? = nil,
         @metadata_source : String? = nil,
+        groups : Array(String) = ["default"],
+        autorequire : Array(String)? = nil,
       )
+        @groups = groups.dup
+        @autorequire = autorequire.try(&.dup)
         @require_paths = require_paths.dup
         @extensions = extensions.dup
         @executables = executables.dup
@@ -180,6 +194,8 @@ module Celerite
           json.field "checksum", @checksum
           json.field "original_platform", @original_platform
           json.field "metadata_source", @metadata_source
+          json.field "groups", @groups
+          json.field "autorequire", @autorequire
           json.field "require_paths", @require_paths
           json.field "extensions", @extensions
           json.field "executables", @executables
@@ -784,6 +800,8 @@ module Celerite
         checksum: nullable_string_at(hash, "checksum", context),
         original_platform: nullable_string_at(hash, "original_platform", context),
         metadata_source: nullable_string_at(hash, "metadata_source", context),
+        groups: string_array_at(hash, "groups", context),
+        autorequire: nullable_string_array_at(hash, "autorequire", context),
         require_paths: string_array_at(hash, "require_paths", context),
         extensions: string_array_at(hash, "extensions", context),
         executables: string_array_at(hash, "executables", context),
@@ -851,6 +869,16 @@ module Celerite
         raise ParseError.new("#{context}: #{key} must be a boolean")
       end
       boolean
+    end
+
+    private def self.nullable_string_array_at(hash : Hash(String, JSON::Any), key : String,
+                                              context : String) : Array(String)?
+      value = hash[key]?
+      return nil if value.nil? || value.raw.nil?
+      array = value.as_a? || raise ParseError.new("#{context}: #{key} must be an array or null")
+      array.map_with_index do |item, index|
+        item.as_s? || raise ParseError.new("#{context}: #{key}[#{index}] must be a string")
+      end
     end
 
     private def self.string_array_at(hash : Hash(String, JSON::Any), key : String,

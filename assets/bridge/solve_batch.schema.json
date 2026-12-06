@@ -113,7 +113,7 @@
           "source_id": {"type": ["string", "null"], "maxLength": 200},
           "groups": {"type": "array", "items": {"type": "string", "maxLength": 200}, "uniqueItems": true},
           "platforms": {"type": "array", "items": {"type": "string", "maxLength": 100}, "uniqueItems": true},
-          "autorequire": {"type": "array", "items": {"type": "string", "maxLength": 200}, "uniqueItems": true},
+          "autorequire": {"type": ["array", "null"], "items": {"type": ["string", "boolean"], "maxLength": 200}, "uniqueItems": true},
           "force_ruby_platform": {"type": "boolean"},
           "gemspec_dev_dep": {"type": "boolean"},
           "direct": {"type": "boolean"}

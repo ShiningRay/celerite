@@ -508,6 +508,7 @@ module Celerite
         gem_root = install_root
         downloader = Downloader.new(resolution.primary_remote, downloader_cache_root, Commands.retry_count(config), Celerite::Mirror.resolve(config, resolution.primary_remote), Commands.ssl_option(config, "ssl_ca_cert"), Commands.ssl_option(config, "ssl_client_cert"), Commands.ssl_option(config, "ssl_verify_mode"), config.credentials_for(resolution.primary_remote), timeout: Commands.timeout_seconds(config), proxy: Celerite::Proxy.resolve(config), warning_io: stderr, notice: flush_early_fetch)
         installer = Installer.new(gem_root, abi, bridge, downloader, stdout)
+        installer.gemfile_dependencies = gemfile_dependencies || [] of Bridge::EvaluatedDependency
         installer.config = config
         installer.no_install = no_install
         installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }
@@ -820,6 +821,7 @@ module Celerite
             spec_downloader = remote == resolution.primary_remote ? downloader : (installers_by_remote[remote]?.try(&.downloader) || Downloader.new(remote, downloader_cache_root, Commands.retry_count(config), Celerite::Mirror.resolve(config, remote), Commands.ssl_option(config, "ssl_ca_cert"), Commands.ssl_option(config, "ssl_client_cert"), Commands.ssl_option(config, "ssl_verify_mode"), config.credentials_for(remote), timeout: Commands.timeout_seconds(config), proxy: Celerite::Proxy.resolve(config), warning_io: stderr, notice: flush_early_fetch))
             spec_installer = installers_by_remote[remote]? || begin
               next_installer = Installer.new(gem_root, abi, bridge, spec_downloader, stdout)
+              next_installer.gemfile_dependencies = gemfile_dependencies || [] of Bridge::EvaluatedDependency
               next_installer.config = config
               next_installer.no_install = no_install
               next_installer.dependency_tree = ->(gem_name : String) { resolution.dependency_tree_for(gem_name) }

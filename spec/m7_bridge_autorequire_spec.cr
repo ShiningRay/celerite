@@ -39,6 +39,15 @@ describe Celerite::Bridge::EvaluatedDependency do
     dep.autorequire.should be_nil
   end
 
+  # task-485: `require: true` reaches the wire as `[true]` (Bundler's
+  # `Array(options["require"])`). The reference replaces true with the
+  # dependency name at require time (`file = dep.name if file == true`), so the
+  # bridge client normalizes it here instead of failing typed deserialization.
+  it "normalizes a true autorequire to the gem name" do
+    dep = Celerite::Bridge::EvaluatedDependency.from_json(dep_json(%([true])))
+    dep.autorequire.should eq(["myrack-obama"])
+  end
+
   it "parses the full dependency shape sent by assets/bridge/server.rb" do
     dep = Celerite::Bridge::EvaluatedDependency.from_json(%({
       "name": "rails",

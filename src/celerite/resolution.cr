@@ -1641,14 +1641,19 @@ module Celerite
                       return nil unless payload
                       payload["source_id"].as_s
                     end
-        autorequire = dependency.autorequire.try { |values| values.map { |value| JSON::Any.new(value) } } || [] of JSON::Any
+        # task-485: keep nil ("no :require option") distinct from `[]`
+        # (`require: false`) on the solve_batch wire. The previous `|| []`
+        # collapse silently changed the default-autorequire contract; the
+        # runtime manifest reads the same `EvaluatedDependency` directly, so the
+        # distinction also survives into `Bundler.require`.
+        autorequire = dependency.autorequire
         requirements << JSON::Any.new({
           "name"                => JSON::Any.new(dependency.name),
           "requirements"        => JSON::Any.new(dependency.requirements.map { |value| JSON::Any.new(value) }),
           "source_id"           => JSON::Any.new(source_id),
           "groups"              => JSON::Any.new(dependency.groups.map { |value| JSON::Any.new(value) }),
           "platforms"           => JSON::Any.new(dependency.platforms.map { |value| JSON::Any.new(value) }),
-          "autorequire"         => JSON::Any.new(autorequire),
+          "autorequire"         => autorequire.nil? ? JSON::Any.new(nil) : JSON::Any.new(autorequire.map { |value| JSON::Any.new(value) }),
           "force_ruby_platform" => JSON::Any.new(dependency.force_ruby_platform || false),
           "gemspec_dev_dep"     => JSON::Any.new(false),
           "direct"              => JSON::Any.new(true),
