@@ -2620,28 +2620,63 @@ module Celerite
     # reports 128+signo, matching the shell-observed `$?` (the wait-status
     # encoding differs: WIFEXITED here vs the reference's WIFSIGNALED — the same
     # accepted tradeoff as SIGINT/task-503).
+    #
+    # task-511: the traps are installed *before* the spawn. Previously a signal
+    # delivered between `Process.new` and `Signal#trap` hit the default
+    # disposition, killed celerite outright and left the just-spawned child as
+    # a ppid=1 orphan. A signal that arrives before the child exists is now
+    # recorded in `pending` and forwarded as soon as the child is published, so
+    # the window no longer leaks a child.
     private def self.run_with_forwarded_signals(executable : String, args : Array(String),
                                                 env : Hash(String, String), via_shell : Bool) : Int32
-      process = Process.new(executable, args, env: env,
-        input: :inherit, output: :inherit, error: :inherit, shell: via_shell)
-      {% unless flag?(:windows) %}
+      {% if flag?(:windows) %}
+        process = Process.new(executable, args, env: env,
+          input: :inherit, output: :inherit, error: :inherit, shell: via_shell)
+        status = process.wait
+        status.exit_code
+      {% else %}
+        # `Signal#trap` handlers run in a dedicated signal-safe fiber, so `child`
+        # and `pending` are shared between that fiber and this one. Crystal's
+        # default scheduler is cooperative and single-threaded, so the handler
+        # can only observe `child` before the spawn (it records `pending`) or
+        # after the assignment (it forwards directly) — never a torn value — and
+        # both branches are consumed below, so no signal is lost and none is
+        # forwarded twice. A `-Dpreview_mt` build would need an atomic holder
+        # here; this project does not build with `preview_mt`.
+        child : Process? = nil
+        pending : Signal? = nil
         forwarded = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]
         forwarded.each do |sig|
           sig.trap do
             begin
-              process.signal(sig)
+              if target = child
+                target.signal(sig)
+              else
+                pending = sig
+              end
             rescue
             end
           end
         end
-      {% end %}
-      status = process.wait
-      {% unless flag?(:windows) %}
+        spawned = Process.new(executable, args, env: env,
+          input: :inherit, output: :inherit, error: :inherit, shell: via_shell)
+        child = spawned
+        if early = pending
+          pending = nil
+          begin
+            spawned.signal(early)
+          rescue
+          end
+        end
+        status = spawned.wait
+        # Drop the reference before `ensure` resets the traps: a signal that
+        # lands after the reap must not `kill` a recycled pid.
+        child = nil
         if status.signal_exit?
           return 128 + status.exit_signal.value
         end
+        status.exit_code
       {% end %}
-      status.exit_code
     ensure
       {% unless flag?(:windows) %}
         [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT].each do |sig|
