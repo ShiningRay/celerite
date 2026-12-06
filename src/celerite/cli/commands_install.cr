@@ -2619,9 +2619,20 @@ module Celerite
       process = Process.new(executable, args, env: env,
         input: :inherit, output: :inherit, error: :inherit, shell: via_shell)
       {% unless flag?(:windows) %}
-        Signal::INT.trap { process.signal(Signal::INT) }
+        Signal::INT.trap do
+          begin
+            process.signal(Signal::INT)
+          rescue
+          end
+        end
       {% end %}
-      process.wait.exit_code
+      status = process.wait
+      {% unless flag?(:windows) %}
+        if status.signal_exit?
+          return 128 + status.exit_signal.value
+        end
+      {% end %}
+      status.exit_code
     ensure
       {% unless flag?(:windows) %}
         Signal::INT.reset
@@ -2799,7 +2810,11 @@ module Celerite
         next if dir.empty?
         suffixes.each do |suffix|
           candidate = File.join(dir, command + suffix)
-          return candidate if File.file?(candidate)
+          {% if flag?(:windows) %}
+            return candidate if File.file?(candidate)
+          {% else %}
+            return candidate if File.file?(candidate) && File.executable?(candidate)
+          {% end %}
         end
       end
       nil
