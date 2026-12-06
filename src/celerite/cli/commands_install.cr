@@ -2156,6 +2156,70 @@ module Celerite
       source_relative
     end
 
+    # task-500: decides whether `CELERITE_RUNTIME=auto` may take the manifest
+    # path. `nil` means "provably safe"; any other value is the fallback reason
+    # reported under CELERITE_RUNTIME_DEBUG=1.
+    #
+    # The gate is deliberately stricter than the forced mode: a forced
+    # `manifest` run reports its own failures (exit 1/5), but auto must either
+    # activate the same runtime as `manifest` or leave the historical
+    # environment completely untouched. Every check below is therefore a veto,
+    # including conditions the adapter would otherwise discover too late.
+    private def self.runtime_auto_fallback_reason(definition : Definition?,
+                                                  env : Bridge::RubyEnvironment,
+                                                  abi : String) : String?
+      unless d = definition
+        return "no Gemfile/definition"
+      end
+      unless d.lockfile_exists?
+        return "no Gemfile.lock"
+      end
+      lockfile = begin
+        d.lockfile!
+      rescue ex : Exception
+        return "unreadable Gemfile.lock: #{ex.message}"
+      end
+      # The manifest adapter only activates GEM trees. PATH/GIT/PLUGIN
+      # sections have no packaged `.gem` to install, so their runtime cannot be
+      # represented by the manifest and auto must not pretend otherwise.
+      if source = lockfile.sources.find { |section| section.type != "GEM" }
+        return "non-GEM source: #{source.type}"
+      end
+      install_root = InstallPaths.gem_root(d.config, env.default_gem_dir, abi)
+      manifest_path = RuntimeManifest.path_for(install_root)
+      manifest, load_reason = RuntimeManifest.load(manifest_path)
+      unless manifest
+        return "cannot read runtime manifest: #{load_reason || manifest_path}"
+      end
+      lock_digest = RuntimeManifest.digest_file(d.lockfile_path)
+      unless lock_digest
+        return "cannot hash Gemfile.lock"
+      end
+      unless manifest.lockfile_digest == lock_digest
+        return "lockfile digest mismatch"
+      end
+      # Covers every manifest entry, not just the locked ones: a stale or
+      # damaged entry (missing gem_dir/spec_path/extension_dir or an unbuilt
+      # native extension) makes the whole activation unsafe.
+      valid, reason = RuntimeManifest.validate_file(
+        manifest_path, install_root, abi, Gem::Platform.local.to_s, lock_digest
+      )
+      return "invalid runtime manifest: #{reason}" unless valid
+      # The same scope computation the forced path uses; nil means the lock
+      # cannot be resolved to a stable list of loaded specs.
+      scope = runtime_scope_full_names(d, manifest)
+      return "runtime scope unavailable" unless scope
+      entries = manifest.gems.to_h { |gem| {gem.full_name, gem} }
+      scope.each do |full_name|
+        entry = entries[full_name]?
+        return "manifest entry missing: #{full_name}" unless entry
+        if entry.metadata_source == "fallback"
+          return "fallback manifest entry: #{full_name}"
+        end
+      end
+      nil
+    end
+
     private def self.exec_in_bundle(stdout : IO, stderr : IO, rest : Array(String)) : Int32
       # Thor hands `exec` a splat, so the reference accepts its own switches
       # (`--gemfile`, `--keep-file-descriptors`) plus the class switches before
@@ -2239,11 +2303,46 @@ module Celerite
                     ""
                   end
 
-        process_env = ENV.to_h
         # `CELERITE_RUNTIME=manifest` swaps the injected `bundler/setup` for the
         # small adapter (`assets/runtime/setup.rb`); every other value keeps the
         # historical environment byte for byte.
-        manifest_runtime = ENV["CELERITE_RUNTIME"]? == "manifest"
+        #
+        # task-500: `auto` is a fail-closed gate in front of the manifest path.
+        # It only switches when every prerequisite the adapter relies on can be
+        # proven from the current install tree; otherwise it keeps the default
+        # environment and (under CELERITE_RUNTIME_DEBUG=1) reports the reason.
+        runtime_setting = ENV["CELERITE_RUNTIME"]?
+        manifest_runtime = runtime_setting == "manifest"
+        auto_runtime = runtime_setting == "auto"
+        auto_fallback_reason : String? = nil
+        if auto_runtime
+          previous_sink = Definition.default_warning_sink
+          Definition.default_warning_sink = IO::Memory.new
+          begin
+            auto_fallback_reason = runtime_auto_fallback_reason(definition, env, abi)
+          ensure
+            Definition.default_warning_sink = previous_sink
+          end
+          manifest_runtime = auto_fallback_reason.nil?
+        end
+        if reason = auto_fallback_reason
+          if ENV["CELERITE_RUNTIME_DEBUG"]? == "1"
+            stderr.puts "celerite-runtime: auto fallback (#{reason})"
+          end
+        end
+
+        process_env = ENV.to_h
+        # The child observes the mode that is actually active, not the request:
+        # auto-enabled is byte-identical to forced `manifest` (the adapter really
+        # is active), while a fallback removes the switch entirely so it matches
+        # the unset default environment. `manifest` and unset stay untouched.
+        if auto_runtime
+          if manifest_runtime
+            process_env["CELERITE_RUNTIME"] = "manifest"
+          else
+            process_env.delete("CELERITE_RUNTIME")
+          end
+        end
         # Windows environment variable names are case-insensitive at the OS
         # level, but Crystal's ENV.to_h preserves the original casing (e.g.
         # "Path" rather than "PATH").  Normalise every PATH variant to the
@@ -2480,7 +2579,22 @@ module Celerite
           return 126
         end
 
-        run_with_forwarded_signals(executable, exec_args, process_env, via_shell)
+        # Crystal's `Process` overlays `env` on the parent environment on
+        # Windows, so removing a key from `process_env` alone is not enough:
+        # the inherited copy would still reach the child. An auto fallback
+        # must hide the `auto` switch exactly like the unset default path, so
+        # drop it from the parent environment for the duration of the spawn
+        # and restore it afterwards.
+        auto_fallback = auto_runtime && !manifest_runtime
+        inherited_runtime = ENV["CELERITE_RUNTIME"]?
+        ENV.delete("CELERITE_RUNTIME") if auto_fallback
+        begin
+          run_with_forwarded_signals(executable, exec_args, process_env, via_shell)
+        ensure
+          if auto_fallback && (value = inherited_runtime)
+            ENV["CELERITE_RUNTIME"] = value
+          end
+        end
       ensure
         bridge.close
       end
