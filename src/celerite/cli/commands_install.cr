@@ -2640,9 +2640,12 @@ module Celerite
         # default scheduler is cooperative and single-threaded, so the handler
         # can only observe `child` before the spawn (it records `pending`) or
         # after the assignment (it forwards directly) — never a torn value — and
-        # both branches are consumed below, so no signal is lost and none is
-        # forwarded twice. A `-Dpreview_mt` build would need an atomic holder
-        # here; this project does not build with `preview_mt`.
+        # both branches are consumed below, so a signal is never forwarded
+        # twice. `pending` is a single slot: if several distinct signals arrive
+        # before the spawn, each overwrites the previous one and only the last
+        # is forwarded; that one is enough to terminate the child (task-515).
+        # A `-Dpreview_mt` build would need an atomic holder here; this project
+        # does not build with `preview_mt`.
         child : Process? = nil
         pending : Signal? = nil
         forwarded = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]

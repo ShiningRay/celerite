@@ -279,7 +279,7 @@ Windows 侧：`crystal tool format --check src spec` 退出 0；`shards build` �
 
 ### ② 改后：trap 先于 spawn，pending 转发
 
-- Windows 分支逐字节不变，仍由 `{% if flag?(:windows) %}` 包住 `Process.new` / `wait` / `exit_code` 三条语句（`src/celerite/cli/commands_install.cr:2632-2636`）。
+- Windows 分支**语义等价，非逐字节不变**（task-515 订正：原写「逐字节不变」失实）。仍由 `{% if flag?(:windows) %}` 包住 `Process.new` / `wait` / `exit_code` 三条语句（`src/celerite/cli/commands_install.cr:2632-2636`），三条语句的调用与顺序不变；但缩进与 `{% if %}` 结构与 task-511 前不同，故只能称语义等价。
 - POSIX 分支先建可变持有者 `child : Process? = nil`、`pending : Signal? = nil`（`:2646-2647`），再装四个 trap（`:2648-2660`），之后才 spawn（`:2661-2662`）并赋给 `child`（`:2663`）。
 - trap 体内：`child` 已存在则直接 `target.signal(sig)`，否则写入 `pending`（后到者覆盖先到者即可，语义上先投递的那个已足以终止），两路都在 `begin/rescue` 内兜住「目标已退出」（`:2650-2659`）。
 - spawn 后立即消费 `pending`：取出、置 nil、向 `spawned.signal(early)` 转发，同样 `rescue` 兜底（`:2664-2670`），再 `status = spawned.wait`（`:2671`）。`wait` 返回后把 `child` 置 nil（`:2674`），避免 ensure 重置 trap 前后到达的信号去 kill 一个已被回收复用的 pid。
@@ -321,7 +321,7 @@ task-506 I QUIT: reference termsig=3 celerite exit=131 orphans=0
 ### ④ 父/子红灯对照
 
 - **父提交 `2be805b` 源码 + 本任务改后 spec：9 examples, 0 failures, 0 errors, 0 pending。** 任务书假设「孤儿断言在父二进制上必须失败」，实测不成立：`2be805b` 已包含 task-506 的 `7a75bd7`（四信号转发 + 收割），父二进制本就不留孤儿，`orphans=0` 与改后一致。红灯前提因此被推翻，未伪造失败。
-- 真正的红灯来自更早的 `f00b881`（task-506 之前，只 trap INT）：同一 spec（诊断版把 G 的孤儿断言提到 exit code 断言之前）→ `9 examples, 0 failures, 3 errors, 0 pending`，G/H/I 三条全红。错误发生在就绪/退出码路径（launcher 先死、`sleeper.rb` 未达 `sleep 30`），未落到孤儿断言本身；完整首段错误文本未留存（该次脚本只 `tail -40`，仅留失败用例清单与堆栈尾部）。即：孤儿断言的可达红灯需要「celerite 已转发但未收割」的故障注入，本任务未造该注入。
+- 真正的红灯来自更早的 `f00b881`（task-506 之前，只 trap INT）：同一 spec（诊断版把 G 的孤儿断言提到 exit code 断言之前）→ `9 examples, 0 failures, 3 errors, 0 pending`，G/H/I 三条全红。**task-515 订正**：错误成因不是「launcher 先死、`sleeper.rb` 未达 `sleep 30`」；实测错误为 `RuntimeError: Abnormal exit has no exit code`（`process/status.cr:313`），即被信号终止的 launcher 没有退出码，路径未落到孤儿断言本身。该次未留存完整错误文本（脚本只 `tail -40`，仅留失败用例清单与堆栈尾部）；结论保留，成因按此订正。即：孤儿断言的可达红灯需要「celerite 已转发但未收割」的故障注入，该注入由 task-515 完成（见下节）。
 - spawn/trap 窗口本身仍只有代码审查与 pre-506 对照，没有确定性触发——窗口是微秒级竞态，spec 无法定向命中。
 
 ### ⑤ 未验证项
@@ -331,6 +331,78 @@ task-506 I QUIT: reference termsig=3 celerite exit=131 orphans=0
 - QUIT 的 core dump 未比对（沿用 task-506 的未验证项）。
 - 未测信号在 `spawned.signal(early)` 与 `wait` 之间重复到达、以及子进程先于信号自然退出的竞争（`rescue` 兜住但不记录）。
 - 9p 与本地盘的两次实跑都用容器内 LF 参考副本，宿主 CRLF 副本未复跑。
+
+## task-515 孤儿断言可达性修复
+
+### ① 原断言为何假绿：管道 + `Process#wait`
+
+task-511 的 spec 用 `IO::Memory` 接收 celerite 的 stdio；POSIX 上 `Process.new(output: …, error: …)` 会把这些 `IO::Memory` 变成管道。`sleeper.rb` 经 celerite exec 后继承该管道的写端，celerite 被信号杀死后孤儿仍持有写端。Crystal 的 `Process#wait` 在返回前先排空转发 fiber（`C:\msys64\ucrt64\share\crystal\src\process.cr:629-640`）：
+
+```crystal
+def wait : Process::Status
+  @wait_count.times do
+    ex = channel.receive
+    raise ex if ex
+  end
+  @wait_count = 0
+  Process::Status.new(system_exit_status: @process_info.wait)
+ensure
+  close
+  @process_info.release
+end
+```
+
+于是 celerite 的 `wait` 一直阻塞到孤儿（`sleep 30`）退出并关闭管道；spec 的 `wait` 返回时孤儿早已消失，`orphans.should be_empty` 永远看到 0。同一故障注入版上，旧 spec 三例合计 `Finished in 2:10 minutes`（≈ 30s/例），`orphans=0`、`9 examples, 0 failures`——假绿成立。
+
+第二个独立假绿原因：`posix_exec_orphans` 用 `line.strip.split(' ', 3)` 切列，而 `ps` 的 pid/ppid 列间是多个空格，得到 `["1449", "", "     1 /usr/bin/ruby sleeper.rb"]`，`ppid == "1"` 永不成立。即使 `wait` 及时返回，旧解析也永远提取不出孤儿。修复后改用 `split(/\s+/, 3)`。
+
+### ② 改为临时文件后的可观测性
+
+F/G/H/I 每个用例在 `app` 目录建 `ref.out`/`ref.err`/`cel.out`/`cel.err`，以 `File.open(path, "w")` 传给 `Process.new(output:, error:)`；信号投递与 `wait` 逻辑不变。`wait` 返回后关闭句柄、`File.read` 内容用于断言与 `puts`。转发 fiber 不再等管道 EOF，孤儿存活期可被观测。就绪轮询、2s/50ms 孤儿轮询与 ensure 清理保留；解析拆为纯函数 `posix_exec_parse_orphans(ps_output, pattern)`（`spec/m9_posix_exec_mode_spec.cr:245-254`），并在 G 内新增注入测试（`:450-454`）：手写 `ps` 文本含 ppid=1 行与干扰行，断言提取 `["1449 1 /usr/bin/ruby sleeper.rb"]`。捕获辅助函数见 `:205-213`。
+
+### ③ 故障注入前后对照（同一注入版）
+
+注入版：`trap` 体只写 `pending`、不转发；spawn 后若 `pending` 非空则直接返回 `128 + n`，不 `wait`。容器 `crystal122-ruby33:verify507`（Crystal 1.22.1 + Ruby 3.3.8，参考 Bundler 4.0.24），9p 挂载，`shards build` 后跑同一 spec 文件。
+
+before（`f8c0efc` 版 spec：`IO::Memory` + 旧解析）：
+
+```
+9 examples, 0 failures, 0 errors, 0 pending
+Finished in 2:10 minutes
+task-506 G TERM: reference termsig=15 celerite exit=143 orphans=0
+task-506 H HUP: reference termsig=1 celerite exit=129 orphans=0
+task-506 I QUIT: reference termsig=3 celerite exit=131 orphans=0
+```
+
+after（本任务 spec，同一注入版二进制）：
+
+```
+9 examples, 3 failures, 0 errors, 0 pending
+Finished in 16.12 seconds
+task-506 G TERM: reference termsig=15 celerite exit=143 wait_after=0.01s orphans=2
+task-506 H HUP: reference termsig=1 celerite exit=129 wait_after=0.01s orphans=1
+task-506 I QUIT: reference termsig=3 celerite exit=131 wait_after=0.01s orphans=1
+
+Failures:
+  1) M9 POSIX exec-bit resolution and SIGINT exit G: forwards TERM to the child and exits 143 without orphaning it (task-506)
+     Failure/Error: {% if flag?(:windows) %}
+
+       orphaned sleeper.rb after SIGTERM: 407 1 /usr/bin/ruby sleeper.rb | 425 1 /usr/bin/ruby sleeper.rb
+  2) M9 POSIX exec-bit resolution and SIGINT exit H: forwards HUP to the child and exits 129 without orphaning it (task-506)
+     Failure/Error: {% if flag?(:windows) %}
+
+       orphaned sleeper.rb after SIGHUP: 483 1 /usr/bin/ruby sleeper.rb
+  3) M9 POSIX exec-bit resolution and SIGINT exit I: forwards QUIT to the child and exits 131 without orphaning it (task-506)
+     Failure/Error: {% if flag?(:windows) %}
+
+       orphaned sleeper.rb after SIGQUIT: 541 1 /usr/bin/ruby sleeper.rb
+```
+
+失败消息含真实 `ppid=1` 的 `ruby sleeper.rb` 行，`wait_after` 为 0.01s（≪30s），孤儿断言由此可达。
+
+### ④ 干净版仍 9/0
+
+同一 spec 对干净二进制：9p 挂载 `9 examples, 0 failures, 0 errors, 0 pending`（G/H `wait_after=0.01s`、I `1.93s`，均 `orphans=0`）；容器本地盘副本同样 9/0（G/H `0.01s`、I `1.58s`）。Windows 侧仍为单 pending（`1 examples, 1 pending`，spec 的 `{% if flag?(:windows) %}` 结构未改）；A–E 未动，F 仅新增 `wait_after` 打印，语义不变。
 
 ## task-508 勾选裁定（hanlin-t508）
 

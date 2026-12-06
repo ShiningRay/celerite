@@ -195,14 +195,32 @@ require "file_utils"
     end
   end
 
+  # task-515: captured stdio must be a regular file, not `IO::Memory`. The
+  # `IO::Memory` variant made `Process.run`/`Process.new` install a pipe whose
+  # read end `Process#wait` drains (`src/process.cr:629-640`:
+  # `@wait_count.times { channel.receive }`) before reaping. A leaked
+  # `sleeper.rb` inherits that pipe, so `wait` blocked until the orphan's
+  # `sleep 30` finished; by the time the orphan assertion ran the probe was
+  # already gone and `orphans=0` was a false green.
+  private def posix_exec_capture_files(app : String, label : String) : {String, String}
+    {File.join(app, "#{label}.out"), File.join(app, "#{label}.err")}
+  end
+
+  private def posix_exec_read_capture(path : String) : String
+    File.read(path)
+  rescue
+    ""
+  end
+
   private def posix_exec_wait_for_probe(process : Process, app : String, label : String,
-                                        stdout : IO, stderr : IO) : Nil
+                                        stdout_path : String, stderr_path : String) : Nil
     deadline = Time.monotonic + POSIX_EXEC_READY_TIMEOUT.seconds
     loop do
       return if posix_exec_probe_running?(app)
       if process.terminated?
         raise "launcher exited before sleeper.rb reached `sleep 30` (#{label})\n" \
-              "stdout:\n#{stdout}\nstderr:\n#{stderr}"
+              "stdout:\n#{posix_exec_read_capture(stdout_path)}\n" \
+              "stderr:\n#{posix_exec_read_capture(stderr_path)}"
       end
       if Time.monotonic >= deadline
         begin
@@ -210,7 +228,8 @@ require "file_utils"
         rescue
         end
         raise "sleeper.rb did not reach `sleep 30` within #{POSIX_EXEC_READY_TIMEOUT.to_i}s (#{label})\n" \
-              "stdout:\n#{stdout}\nstderr:\n#{stderr}"
+              "stdout:\n#{posix_exec_read_capture(stdout_path)}\n" \
+              "stderr:\n#{posix_exec_read_capture(stderr_path)}"
       end
       sleep POSIX_EXEC_POLL_INTERVAL
     end
@@ -219,6 +238,21 @@ require "file_utils"
   # task-511: rows whose parent is init (`ppid=1`) and whose command line
   # contains `pattern`. An empty result proves the forwarded signal reaped the
   # probe instead of orphaning it.
+  #
+  # task-515: the parser is a pure function so the spec can inject a literal
+  # `ps` transcript and prove it recognizes `ppid=1` rows; without that check an
+  # empty result could also mean the parser never matches anything.
+  private def posix_exec_parse_orphans(ps_output : String, pattern : String) : Array(String)
+    ps_output.lines.compact_map do |line|
+      fields = line.strip.split(/\s+/, 3)
+      next nil if fields.size < 3
+      pid, ppid, args = fields
+      next nil unless ppid == "1"
+      next nil unless args.includes?(pattern)
+      "#{pid} #{ppid} #{args}"
+    end
+  end
+
   private def posix_exec_orphans(pattern : String) : Array(String)
     output = IO::Memory.new
     begin
@@ -227,14 +261,7 @@ require "file_utils"
     rescue
       return [] of String
     end
-    output.to_s.lines.compact_map do |line|
-      fields = line.strip.split(' ', 3)
-      next nil if fields.size < 3
-      pid, ppid, args = fields
-      next nil unless ppid == "1"
-      next nil unless args.includes?(pattern)
-      "#{pid} #{ppid} #{args}"
-    end
+    posix_exec_parse_orphans(output.to_s, pattern)
   end
 
   private def posix_exec_wait_for_no_orphans(pattern : String) : Array(String)
@@ -358,30 +385,45 @@ require "file_utils"
 
         ref_status : Process::Status? = nil
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "F SIGINT", stdout_io, stderr_io)
-          process.signal(Signal::INT)
-          ref_status = process.wait
+          out_path, err_path = posix_exec_capture_files(app, "ref")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "F SIGINT", out_path, err_path)
+            process.signal(Signal::INT)
+            ref_status = process.wait
+          ensure
+            out_io.close
+            err_io.close
+          end
           ref_status.not_nil!.signal_exit?.should be_true,
-            "reference should die of signal, stderr:\n#{stderr_io.to_s}"
+            "reference should die of signal, stderr:\n#{posix_exec_read_capture(err_path)}"
         end
 
         cel_status : Process::Status? = nil
         cel_err_text = ""
+        wait_after = 0.0
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "F SIGINT", stdout_io, stderr_io)
-          process.signal(Signal::INT)
-          cel_status = process.wait
-          cel_err_text = stderr_io.to_s
+          out_path, err_path = posix_exec_capture_files(app, "cel")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "F SIGINT", out_path, err_path)
+            process.signal(Signal::INT)
+            started = Time.monotonic
+            cel_status = process.wait
+            wait_after = (Time.monotonic - started).total_seconds
+          ensure
+            out_io.close
+            err_io.close
+          end
+          cel_err_text = posix_exec_read_capture(err_path)
         end
 
         cel_status.not_nil!.exit_code.should eq(130),
@@ -389,7 +431,7 @@ require "file_utils"
         cel_err_text.should_not contain("internal error")
         cel_err_text.should_not contain("Abnormal exit")
         puts "\ntask-503 F SIGINT: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
-             "celerite exit=#{cel_status.not_nil!.exit_code}"
+             "celerite exit=#{cel_status.not_nil!.exit_code} wait_after=#{wait_after.round(2)}s"
       ensure
         FileUtils.rm_rf(app)
       end
@@ -402,32 +444,56 @@ require "file_utils"
       begin
         File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
 
+        # task-515: inject a literal `ps` transcript so a broken matcher cannot
+        # silently turn the live orphan assertion below into a false green.
+        posix_exec_parse_orphans(
+          "  1449       1 /usr/bin/ruby sleeper.rb\n" \
+          "  1450    1449 /usr/bin/ruby sleeper.rb\n" \
+          "  1451       1 /usr/bin/ruby other.rb\n",
+          "sleeper.rb"
+        ).should eq(["1449 1 /usr/bin/ruby sleeper.rb"])
+
         ref_status : Process::Status? = nil
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "G SIGTERM reference", stdout_io, stderr_io)
-          process.signal(Signal::TERM)
-          ref_status = process.wait
+          out_path, err_path = posix_exec_capture_files(app, "ref")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "G SIGTERM reference", out_path, err_path)
+            process.signal(Signal::TERM)
+            ref_status = process.wait
+          ensure
+            out_io.close
+            err_io.close
+          end
           ref_status.not_nil!.signal_exit?.should be_true,
-            "reference should die of TERM, stderr:\n#{stderr_io.to_s}"
+            "reference should die of TERM, stderr:\n#{posix_exec_read_capture(err_path)}"
         end
 
         cel_status : Process::Status? = nil
         cel_err_text = ""
+        wait_after = 0.0
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "G SIGTERM celerite", stdout_io, stderr_io)
-          process.signal(Signal::TERM)
-          cel_status = process.wait
-          cel_err_text = stderr_io.to_s
+          out_path, err_path = posix_exec_capture_files(app, "cel")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "G SIGTERM celerite", out_path, err_path)
+            process.signal(Signal::TERM)
+            started = Time.monotonic
+            cel_status = process.wait
+            wait_after = (Time.monotonic - started).total_seconds
+          ensure
+            out_io.close
+            err_io.close
+          end
+          cel_err_text = posix_exec_read_capture(err_path)
         end
 
         orphans = posix_exec_wait_for_no_orphans("sleeper.rb")
@@ -436,7 +502,7 @@ require "file_utils"
         cel_err_text.should_not contain("internal error")
         cel_err_text.should_not contain("Abnormal exit")
         puts "\ntask-506 G TERM: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
-             "celerite exit=#{cel_status.not_nil!.exit_code} orphans=#{orphans.size}"
+             "celerite exit=#{cel_status.not_nil!.exit_code} wait_after=#{wait_after.round(2)}s orphans=#{orphans.size}"
         orphans.should be_empty, "orphaned sleeper.rb after SIGTERM: #{orphans.join(" | ")}"
       ensure
         posix_exec_reap_orphans("sleeper.rb")
@@ -453,30 +519,45 @@ require "file_utils"
 
         ref_status : Process::Status? = nil
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "H SIGHUP reference", stdout_io, stderr_io)
-          process.signal(Signal::HUP)
-          ref_status = process.wait
+          out_path, err_path = posix_exec_capture_files(app, "ref")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "H SIGHUP reference", out_path, err_path)
+            process.signal(Signal::HUP)
+            ref_status = process.wait
+          ensure
+            out_io.close
+            err_io.close
+          end
           ref_status.not_nil!.signal_exit?.should be_true,
-            "reference should die of HUP, stderr:\n#{stderr_io.to_s}"
+            "reference should die of HUP, stderr:\n#{posix_exec_read_capture(err_path)}"
         end
 
         cel_status : Process::Status? = nil
         cel_err_text = ""
+        wait_after = 0.0
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "H SIGHUP celerite", stdout_io, stderr_io)
-          process.signal(Signal::HUP)
-          cel_status = process.wait
-          cel_err_text = stderr_io.to_s
+          out_path, err_path = posix_exec_capture_files(app, "cel")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "H SIGHUP celerite", out_path, err_path)
+            process.signal(Signal::HUP)
+            started = Time.monotonic
+            cel_status = process.wait
+            wait_after = (Time.monotonic - started).total_seconds
+          ensure
+            out_io.close
+            err_io.close
+          end
+          cel_err_text = posix_exec_read_capture(err_path)
         end
 
         orphans = posix_exec_wait_for_no_orphans("sleeper.rb")
@@ -485,7 +566,7 @@ require "file_utils"
         cel_err_text.should_not contain("internal error")
         cel_err_text.should_not contain("Abnormal exit")
         puts "\ntask-506 H HUP: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
-             "celerite exit=#{cel_status.not_nil!.exit_code} orphans=#{orphans.size}"
+             "celerite exit=#{cel_status.not_nil!.exit_code} wait_after=#{wait_after.round(2)}s orphans=#{orphans.size}"
         orphans.should be_empty, "orphaned sleeper.rb after SIGHUP: #{orphans.join(" | ")}"
       ensure
         posix_exec_reap_orphans("sleeper.rb")
@@ -502,30 +583,45 @@ require "file_utils"
 
         ref_status : Process::Status? = nil
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "I SIGQUIT reference", stdout_io, stderr_io)
-          process.signal(Signal::QUIT)
-          ref_status = process.wait
+          out_path, err_path = posix_exec_capture_files(app, "ref")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "I SIGQUIT reference", out_path, err_path)
+            process.signal(Signal::QUIT)
+            ref_status = process.wait
+          ensure
+            out_io.close
+            err_io.close
+          end
           ref_status.not_nil!.signal_exit?.should be_true,
-            "reference should die of QUIT, stderr:\n#{stderr_io.to_s}"
+            "reference should die of QUIT, stderr:\n#{posix_exec_read_capture(err_path)}"
         end
 
         cel_status : Process::Status? = nil
         cel_err_text = ""
+        wait_after = 0.0
         posix_exec_with_environment(app, reference_lib) do
-          stdout_io = IO::Memory.new
-          stderr_io = IO::Memory.new
-          posix_exec_clear_ready_marker(app)
-          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
-            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
-          posix_exec_wait_for_probe(process, app, "I SIGQUIT celerite", stdout_io, stderr_io)
-          process.signal(Signal::QUIT)
-          cel_status = process.wait
-          cel_err_text = stderr_io.to_s
+          out_path, err_path = posix_exec_capture_files(app, "cel")
+          out_io = File.open(out_path, "w")
+          err_io = File.open(err_path, "w")
+          begin
+            posix_exec_clear_ready_marker(app)
+            process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+              chdir: app, input: Process::Redirect::Close, output: out_io, error: err_io)
+            posix_exec_wait_for_probe(process, app, "I SIGQUIT celerite", out_path, err_path)
+            process.signal(Signal::QUIT)
+            started = Time.monotonic
+            cel_status = process.wait
+            wait_after = (Time.monotonic - started).total_seconds
+          ensure
+            out_io.close
+            err_io.close
+          end
+          cel_err_text = posix_exec_read_capture(err_path)
         end
 
         orphans = posix_exec_wait_for_no_orphans("sleeper.rb")
@@ -534,7 +630,7 @@ require "file_utils"
         cel_err_text.should_not contain("internal error")
         cel_err_text.should_not contain("Abnormal exit")
         puts "\ntask-506 I QUIT: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
-             "celerite exit=#{cel_status.not_nil!.exit_code} orphans=#{orphans.size}"
+             "celerite exit=#{cel_status.not_nil!.exit_code} wait_after=#{wait_after.round(2)}s orphans=#{orphans.size}"
         orphans.should be_empty, "orphaned sleeper.rb after SIGQUIT: #{orphans.join(" | ")}"
       ensure
         posix_exec_reap_orphans("sleeper.rb")
