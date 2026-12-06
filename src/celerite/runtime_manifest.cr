@@ -348,6 +348,14 @@ module Celerite
     # final lockfile, so the install command records the digest here, at the
     # end. A missing, unreadable, or foreign manifest is a no-op (`false`): an
     # install that wrote no manifest must not gain a digest-only file.
+    #
+    # task-487: when the loaded manifest already carries the very same digest,
+    # the file is left untouched (`true`, no write): `generated_at` is a
+    # timestamp of the write, so re-stamping an unchanged digest would turn a
+    # no-change install into a manifest rewrite with a different `mtime`.
+    # `nil` participates in the comparison like any value, so a manifest that
+    # already records "no lockfile" is not rewritten either; only a real
+    # difference is written, and a `nil` argument still clears a recorded digest.
     def self.record_lockfile_digest(install_root : String, digest : String?,
                                     timeout : Time::Span = LOCK_TIMEOUT) : Bool
       root = File.expand_path(install_root)
@@ -358,8 +366,13 @@ module Celerite
         manifest, _reason = load(path)
         next unless manifest
         next unless same_path?(manifest.install_root, root)
-        manifest.with_lockfile_digest(digest).write_atomic(path)
-        recorded = true
+        if manifest.lockfile_digest == digest
+          # Already recorded: report success without touching the bytes/mtime.
+          recorded = true
+        else
+          manifest.with_lockfile_digest(digest).write_atomic(path)
+          recorded = true
+        end
       end
       recorded
     end
