@@ -2217,6 +2217,17 @@ module Celerite
           return "fallback manifest entry: #{full_name}"
         end
       end
+      # task-525: the adapter path itself must be usable as a `-r` argument.
+      # Ruby splits RUBYOPT on whitespace, so a path containing a space turns
+      # the switch into garbage (`invalid switch in RUBYOPT: -s`) instead of
+      # loading the adapter (R5). A missing override target is the same class
+      # of failure: the forced mode reports it, but the default path must fall
+      # back to the reference runtime instead of aborting the child.
+      adapter = runtime_adapter_path
+      unless File.file?(adapter)
+        return "adapter-missing"
+      end
+      return "adapter-path-space" if adapter.includes?(' ')
       nil
     end
 
@@ -2303,9 +2314,14 @@ module Celerite
                     ""
                   end
 
-        # `CELERITE_RUNTIME=manifest` swaps the injected `bundler/setup` for the
-        # small adapter (`assets/runtime/setup.rb`); every other value keeps the
-        # historical environment byte for byte.
+        # task-525: the default (unset) path now behaves like `auto`: the
+        # adapter is used only when every prerequisite is provably present,
+        # otherwise the historical `-rbundler/setup` environment is kept.
+        #
+        # `CELERITE_RUNTIME=manifest` forces the adapter and fails closed;
+        # `CELERITE_RUNTIME=reference` is the unconditional escape hatch (D20)
+        # back to `-rbundler/setup` and deliberately skips every gate. Any
+        # other value keeps the historical reference environment.
         #
         # task-500: `auto` is a fail-closed gate in front of the manifest path.
         # It only switches when every prerequisite the adapter relies on can be
@@ -2313,7 +2329,7 @@ module Celerite
         # environment and (under CELERITE_RUNTIME_DEBUG=1) reports the reason.
         runtime_setting = ENV["CELERITE_RUNTIME"]?
         manifest_runtime = runtime_setting == "manifest"
-        auto_runtime = runtime_setting == "auto"
+        auto_runtime = runtime_setting.nil? || runtime_setting == "auto"
         auto_fallback_reason : String? = nil
         if auto_runtime
           previous_sink = Definition.default_warning_sink
@@ -2395,6 +2411,14 @@ module Celerite
           adapter = runtime_adapter_path
           unless File.file?(adapter)
             stderr.puts "celerite runtime: cannot locate runtime adapter (assets/runtime/setup.rb): #{adapter}"
+            return 1
+          end
+          # task-525 / R5: Ruby splits RUBYOPT on whitespace, so `-r<path with
+          # space>` becomes `invalid switch in RUBYOPT: -s` before the adapter
+          # runs. The forced mode has no fallback, but it must fail closed with
+          # the guard's reason instead of crashing the child.
+          if adapter.includes?(' ')
+            stderr.puts "celerite runtime: runtime adapter path contains a space (adapter-path-space): #{adapter}"
             return 1
           end
           install_root = InstallPaths.gem_root(d.config, bridge.ruby_environment.default_gem_dir, abi)

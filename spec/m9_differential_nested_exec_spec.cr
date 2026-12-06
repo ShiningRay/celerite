@@ -103,7 +103,7 @@ private def nested_exec_run(command : String, args : Array(String), app : String
   {status.exit_code, stdout.to_s, stderr.to_s}
 end
 
-private def nested_exec_side_run(side : String, reference : Bool) : NestedExecRun
+private def nested_exec_side_run(side : String, reference : Bool, runtime_setting : String? = nil) : NestedExecRun
   binary = nested_exec_binary
   unless binary
     raise "bin/celerite.exe is missing; run `shards build` before this spec"
@@ -115,6 +115,7 @@ private def nested_exec_side_run(side : String, reference : Bool) : NestedExecRu
       if reference
         nested_exec_run("ruby", [File.expand_path("../exe/bundle", reference_lib), "exec", "ruby", "outer.rb"], app)
       else
+        ENV["CELERITE_RUNTIME"] = runtime_setting if runtime_setting
         nested_exec_run(binary, ["exec", "ruby", "outer.rb"], app)
       end
     end
@@ -191,9 +192,20 @@ describe "nested exec differential" do
     celerite_env = nested_exec_env_map(celerite.inner_env, celerite.root, reference_lib)
 
     reference_env["RUBYOPT"].should contain("bundler/setup")
+    # `nested-exec-app` declares a path gem and ships no Gemfile.lock, so the
+    # default runtime path falls back to the reference injection here. The
+    # explicit escape hatch must therefore produce the same environment.
     celerite_env["RUBYOPT"].should contain("bundler/setup")
     celerite_env["RUBYOPT"].should eq(reference_env["RUBYOPT"]),
       "nested exec RUBYOPT differs\nreference: #{reference_env["RUBYOPT"]}\ncelerite: #{celerite_env["RUBYOPT"]}"
+
+    escape = nested_exec_side_run("cel-env-ref", reference: false, runtime_setting: "reference")
+    escape.inner_env.should_not eq(""), "CELERITE_RUNTIME=reference inner script did not write the environment probe"
+    escape_env = nested_exec_env_map(escape.inner_env, escape.root, reference_lib)
+    escape_env["RUBYOPT"].should contain("bundler/setup")
+    escape_env["RUBYOPT"].should eq(celerite_env["RUBYOPT"]),
+      "CELERITE_RUNTIME=reference must return to the reference injection\n" \
+      "default: #{celerite_env["RUBYOPT"]}\nreference: #{escape_env["RUBYOPT"]}"
 
     reference_env["BUNDLE_GEMFILE"].should eq("<APP>/Gemfile")
     celerite_env["BUNDLE_GEMFILE"].should eq("<APP>/Gemfile")

@@ -497,21 +497,35 @@ describe "M9 runtime adapter (task-420)" do
       lines["bundler_setup"].should eq("nil"), "BUNDLER_SETUP leaked into the manifest run: #{evidence}"
       lines["celerite_root"].should eq("set"), "CELERITE_RUNTIME_ROOT was not injected: #{evidence}"
 
-      # Same install tree and probe, historical environment: Bundler must win.
-      ENV.delete("CELERITE_RUNTIME")
+      # task-525: the default path now uses the adapter when the gates pass, so
+      # the escape hatch (`CELERITE_RUNTIME=reference`) is what proves Bundler
+      # still wins on the same install tree.
+      ENV["CELERITE_RUNTIME"] = "reference"
       control_code, control_stdout, control_stderr = runtime_run(bin, ["exec", "ruby", "probe.rb"], app)
       control_evidence = "status=#{control_code} stdout=#{control_stdout.inspect} stderr=#{control_stderr.inspect}"
       control_code.should eq(0), "control exec failed: #{control_evidence}"
       control = runtime_probe_lines(control_stdout)
       (control["bundler"] == "defined" || control["bundler_features"] == "yes").should be_true,
         "the control run proves nothing: it also avoided Bundler: #{control_evidence}"
+      control["bundler_setup"].should eq("set"), "reference mode did not inject BUNDLER_SETUP: #{control_evidence}"
 
-      # Default path is unchanged: RUBYOPT still carries the reference setup.
+      # Default path (unset) now takes the adapter: RUBYOPT no longer carries
+      # the reference setup entry.
+      ENV.delete("CELERITE_RUNTIME")
       default_code, default_stdout, default_stderr = runtime_run(bin, ["exec", "ruby", "-e", "print ENV['RUBYOPT']"], app)
       default_evidence = "status=#{default_code} stdout=#{default_stdout.inspect} stderr=#{default_stderr.inspect}"
       default_code.should eq(0), "default exec failed: #{default_evidence}"
-      default_stdout.should contain("/bundler/setup"), "default RUBYOPT lost the bundler/setup entry: #{default_evidence}"
-      default_stdout.should_not contain("assets/runtime/setup.rb"), "default RUBYOPT gained the adapter: #{default_evidence}"
+      default_stdout.should_not contain("/bundler/setup"), "default RUBYOPT still carries the bundler/setup entry: #{default_evidence}"
+      default_stdout.should contain("assets/runtime/setup.rb"), "default RUBYOPT lacks the adapter: #{default_evidence}"
+
+      # `CELERITE_RUNTIME=reference` is the D20 escape hatch back to the
+      # reference runtime, unconditionally and without running the gates.
+      ENV["CELERITE_RUNTIME"] = "reference"
+      reference_code, reference_stdout, reference_stderr = runtime_run(bin, ["exec", "ruby", "-e", "print ENV['RUBYOPT']"], app)
+      reference_evidence = "status=#{reference_code} stdout=#{reference_stdout.inspect} stderr=#{reference_stderr.inspect}"
+      reference_code.should eq(0), "reference-mode RUBYOPT probe failed: #{reference_evidence}"
+      reference_stdout.should contain("/bundler/setup"), "reference RUBYOPT lost the bundler/setup entry: #{reference_evidence}"
+      reference_stdout.should_not contain("assets/runtime/setup.rb"), "reference RUBYOPT kept the adapter: #{reference_evidence}"
 
       # Manifest mode swaps exactly that entry for the adapter.
       ENV["CELERITE_RUNTIME"] = "manifest"

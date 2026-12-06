@@ -162,6 +162,20 @@ private def auto_env(lines : Hash(String, String)) : Hash(String, String)
   AUTO_ENV_KEYS.to_h { |key| {key, lines[key]? || ""} }
 end
 
+# task-525: the default (unset) path is now `auto`, so a child must receive
+# exactly one of the two runtimes — the reference (`BUNDLER_SETUP` plus the
+# `-rbundler/setup` require) or the manifest adapter — never both and never
+# neither. `both`/`none` mean the environment is internally inconsistent.
+private def auto_runtime_kind(lines : Hash(String, String)) : String
+  rubyopt = lines["rubyopt"]? || ""
+  reference = lines["bundler_setup"]? != "nil" && rubyopt.includes?("bundler/setup")
+  adapter = rubyopt.includes?("assets/runtime/setup.rb")
+  return "both" if reference && adapter
+  return "reference" if reference
+  return "adapter" if adapter
+  "none"
+end
+
 describe "CELERITE_RUNTIME=auto" do
   it "enables the manifest path on a GEM-only project and matches manifest mode exactly" do
     auto_stage("gem") do |bin, app|
@@ -183,8 +197,10 @@ describe "CELERITE_RUNTIME=auto" do
       unset_code, unset_stdout, unset_stderr = auto_exec(bin, app, nil)
       unset_evidence = "status=#{unset_code} stdout=#{unset_stdout.inspect} stderr=#{unset_stderr.inspect}"
       unset_code.should eq(0), "default path failed: #{unset_evidence}"
-      auto_env(auto_lines).should_not eq(auto_env(auto_probe_lines(unset_stdout))),
-        "auto did not actually change the child environment: #{auto_evidence}"
+      auto_env(auto_lines).should eq(auto_env(auto_probe_lines(unset_stdout))),
+        "the default (unset) path no longer matches auto: auto=#{auto_evidence} unset=#{unset_evidence}"
+      auto_runtime_kind(auto_probe_lines(unset_stdout)).should eq("adapter"),
+        "the default path did not take the adapter: #{unset_evidence}"
     end
   end
 
@@ -234,7 +250,10 @@ describe "CELERITE_RUNTIME=auto" do
         "auto no-lock reason is wrong: #{evidence}"
       lines = auto_probe_lines(stdout)
       lines["runtime"].should eq("nil"), "the auto switch leaked into the child: #{evidence}"
-      lines["bundler_setup"].should_not eq("nil"), "the fallback did not take the default path: #{evidence}"
+      # task-525: a fallback must land on exactly one runtime; for a project
+      # without a lock that runtime is the reference (`BUNDLER_SETUP` plus
+      # `-rbundler/setup`), never the adapter.
+      auto_runtime_kind(lines).should eq("reference"), "the fallback did not take the reference runtime: #{evidence}"
       lines["foo"].should eq("0.1.0"), "the fallback did not run the command: #{evidence}"
     end
   end
