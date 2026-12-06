@@ -115,10 +115,13 @@ Loading through the manifest adapter printed `native=NativeTwo` and
   lockfile checksum for the local vendor-cache gem. This is a product defect,
   not fixed here.
 - **Corrupt archive (PASS):** a content-truncated copy of the gem made
-  `celerite install --local` exit non-zero in 5/5 runs, left no installed gem
-  directory, and a retry with the original archive exited 0 and restored the
-  original content. The corrupt-archive rejection, residue check and retry
-  checks passed.
+  `celerite install --local` exit non-zero in 5/5 runs, left no
+  `gems/hello-1.0.0/lib/hello.rb` under the install root, and a retry with the
+  original archive exited 0 and restored the original content. The
+  corrupt-archive rejection, residue check and retry checks passed. 口径限制：
+  `S7.failure_cleanup` 的谓词 `installed_hello`（`script/bench_m9.rb:1057-1060`）
+  只检查该 `lib/hello.rb`，不检查 `specifications/*.gemspec`；断言文案
+  “no installed hello gem/spec” 是过宽表述，见 task-520「已知过度声明」。
 
 Median 1.0847255 s covers the seed/checksum probe, not only the failing
 install.
@@ -563,12 +566,13 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 
 ### 改后结构
 
-- **S5（`script/bench_m9.rb:87-93`）**：只保留 `S5.exit_zero`、`S5.no_install_output`、`S5.install_root_unchanged` 三条硬断言；`run_s5`（`:1222`）仍采集样本里的 `bridge.rpc` 与 `ruby_process_count`，报告继续写出，供 L168 后续裁定使用。
-- **S5d（`:94-101`，新增）**：与 S5 相同的默认环境与安装形态，断言仅 `S5d.zero_rpc`、`S5d.zero_ruby_processes`（`procs==0 && rpc==0`），两条均声明 `known_gaps:` 且落 `expectation: "known_gap"`；`run_s5d`（`:1255`）每轮都重新 seed 再测，未把 S5 的样本改绿或删掉。当前产品默认为 `1/9`，本轮 S5d 是 **KNOWN_GAP**，不是 PASS。
-- **S5f（`:102-108`）**：保持 opt-in 快路径原样（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1`），`run_s5_fastpath`（`:1278`）5/5 绿；它证明「开关开启后可归零」，不代表默认路径归零。
-- **expectation 语义**：`assertion`（`:943`）写出 `expectation`（缺省 `pass`）；`assertion_counts`（`:482-489`）把断言分为 `passed` / `known_gap` / `failed` / `unexpected_pass`；`known_gap` 不计入 `passed`，但 `known_gaps`（report 顶层数组）逐条带 `scenario` / `name` / `pass` / `detail`，同时保留在场景断言里供报告展示。
-- **`--evaluate` 双向校验**：`evaluate_report!`（`:527`）+ `contract_violations`（`:501-525`）在三条路径退出 1：`pass` 断言为红（`assertion failed`）、`known_gap` 断言实际为绿（`known gap unexpectedly passed`）、出现 `unmeasured`（`unmeasured metrics present`）。退出码 0 仅表示契约满足：`pass` 全绿且 `known_gap` 全红。`scenario_matrix`（`:570`）在 `--list-scenarios` 中列出 S5d 及每条断言的 `expectation`。
-- **报告汇总**：`build_report`（`:1450`）与 `render_table`（`:1505`）区分 `passed` / `known_gap` / `failed` / `unexpected_pass`，`unmeasured` 单独计数；`report["passed"]` 现在来自契约判定，不再等于「全部断言为真」。
+- **行号口径**：以下 `script/bench_m9.rb` 锚点按 HEAD `5e3d7b0` 更新；`7004aab` 旧口径为 `run_s5 :1222`、`run_s5d :1255`、`run_s5_fastpath :1278`、`assertion :943`、`scenario_matrix :570`、`build_report :1450`、`render_table :1505`。
+- **S5（`script/bench_m9.rb:87-93`）**：只保留 `S5.exit_zero`、`S5.no_install_output`、`S5.install_root_unchanged` 三条硬断言；`run_s5`（`:1206`）仍采集样本里的 `bridge.rpc` 与 `ruby_process_count`，报告继续写出，供 L168 后续裁定使用。
+- **S5d（`:94-101`，新增）**：与 S5 相同的默认环境与安装形态，断言仅 `S5d.zero_rpc`、`S5d.zero_ruby_processes`（`procs==0 && rpc==0`），两条均声明 `known_gaps:` 且落 `expectation: "known_gap"`；`run_s5d`（`:1239`）每轮都重新 seed 再测，未把 S5 的样本改绿或删掉。当前产品默认为 `1/9`，本轮 S5d 是 **KNOWN_GAP**，不是 PASS。
+- **S5f（`:102-108`）**：保持 opt-in 快路径原样（`CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1`），`run_s5_fastpath`（`:1262`）5/5 绿；它证明「开关开启后可归零」，不代表默认路径归零。
+- **expectation 语义**：`assertion`（`:927`）写出 `expectation`（缺省 `pass`）；`assertion_counts`（`:482-489`）把断言分为 `passed` / `known_gap` / `failed` / `unexpected_pass`；`known_gap` 不计入 `passed`，但 `known_gaps`（report 顶层数组）逐条带 `scenario` / `name` / `pass` / `detail`，同时保留在场景断言里供报告展示。
+- **`--evaluate` 双向校验**：`evaluate_report!`（`:527`）+ `contract_violations`（`:501-525`）在三条路径退出 1：`pass` 断言为红（`assertion failed`）、`known_gap` 断言实际为绿（`known gap unexpectedly passed`）、出现 `unmeasured`（`unmeasured metrics present`）。退出码 0 仅表示契约满足：`pass` 全绿且 `known_gap` 全红。`scenario_matrix`（`:554`）在 `--list-scenarios` 中列出 S5d 及每条断言的 `expectation`。
+- **报告汇总**：`build_report`（`:1434`）与 `render_table`（`:1489`）区分 `passed` / `known_gap` / `failed` / `unexpected_pass`，`unmeasured` 单独计数；`report["passed"]` 现在来自契约判定，不再等于「全部断言为真」。
 
 ### 实跑计数（HEAD `f8c0efc` + 本任务改动）
 
@@ -608,7 +612,7 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 
 - **缺口①**：`--evaluate` 只检查报告里**已有**断言的真假与 `expectation`，不检查断言是否存在。删掉一条 `pass` 断言（如 `S5.exit_zero`）后，报告仍满足旧契约，`--evaluate` exit 0 且 `passed=34`——缺失的 `pass` 断言不被发现。
 - **缺口②**：报告顶层的汇总块（`assertions` / `known_gaps` / `unmeasured` / `passed` / `contract`）完全不被校验。把 `assertions.passed` 改成 `999`、`known_gaps` 清空、`passed=true`，`--evaluate` 仍 exit 0，而按断言重算实为 35。
-- 附带：上一节 S5f 断言行号写作 `:102-109`，实体止于 `:102-108`（`:109` 是 S6 的 `{`），本任务订正。
+- 附带：上一节 S5f 断言行号在 `7004aab` 的文档版本写作 `:102-109`；`5e3d7b0` 已修正为 `:102-108`。`script/bench_m9.rb` 的 S5f 声明块在 `7004aab` 与 `5e3d7b0` 两版均为 `:102-108`（`:109` 是 S6 的 `{`）。
 
 ### 修法（只改 `script/bench_m9.rb` 的 `--evaluate` 路径）
 
@@ -637,6 +641,45 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 
 ### 定位与结论
 
-- 这是装具收紧：`--evaluate` 从「只验已有断言真假」变为「先验断言集合完整、再验汇总自洽、最后验断言真假」；缺断言、多断言、`expectation` 漂移、汇总撒谎都退出 1。
+- 这是装具收紧：`--evaluate` 从「只验已有断言真假」变为「先验断言集合完整、再验顶层汇总计数自洽、最后验断言真假」；缺断言、多断言、`expectation` 漂移、顶层 `assertions`/`known_gaps`/`unmeasured`/`passed`/`overall`/`contract.satisfied` 与重算不符都退出 1。`report["assertions"]["items"]` 与 `report["contract"]["violations"]` 的内容不在校验范围内（`summary_violations` 只重算并比对计数，`script/bench_m9.rb:1568-1621`）。
 - **不改变任何场景断言与 `expectation`，不改变 L168 / L181 结论**：默认路径仍 1 Ruby / 9 RPC，S5d 仍是 known_gap，`35 / 2 / 0` 计数不变；L181 是否可勾选仍需独立裁定。
 - 未验证：未在 Linux/CI 复跑；未重跑历史样本；篡改实验只在 Windows x64-mingw-ucrt、Ruby 4.0.6 上做。
+
+## task-520 L181 勾选与工件落库
+
+### 裁定与口径
+
+- 来源：task-519（hanlin）裁定 A-with-conditions。L181（`docs/roadmap.md:181`）的六类覆盖（`bundle exec ruby app.rb`、直接 `ruby -r.../setup`、冷/热安装、原生扩展、失败恢复、磁盘写入）均有本机 install/exec 实测；L168（`docs/roadmap.md:168`）的默认路径零 Ruby/零 RPC 仍未达成；S5d 两条 `known_gap` 属 L168，不阻塞 L181 字面但必须披露。
+- 本节取代本文件 task-513/517 节内的「L181 未勾选」「仍需独立裁定」等当时口径；L168 未达成、M9 未完成。
+
+### 工件与复现
+
+- 工件：`docs/roadmap-evidence/bench/m9-l181-20261206.json`（100907 bytes，SHA-256 `31AB9CD5AEC63FEA2CFFF2C49B6A0E11663B2BFB57EF7533A8A6E220848C2BD9`）。JSON 为 `--runs 3` 报告原样复制，未裁剪字段。
+- 运行：`ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-t520`，exit 0；报告 `.tmp-t520/bench_m9_20261206T210548Z.json`；汇总 `35 passed / 2 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。
+- 评估：`ruby script/bench_m9.rb --evaluate .tmp-t520/bench_m9_20261206T210548Z.json`，exit 0，输出 `evaluate: PASS (...; passed=35 known_gap=2 failed=0 unexpected_pass=0 unmeasured=0)`。
+- `host.git_head=5e3d7b0aa8080071e0966d9b9881b7a6b6f74845`。报告记录的是运行时代码 HEAD；本任务提交在其后，因此工件中的 HEAD 是父提交，可能滞后于提交本身。
+- 本机环境（D1）：Windows x64-mingw-ucrt、Ruby 4.0.6 +PRISM、Bundler 4.0.24、Crystal 1.22.1、gcc 16.2.0（msys2 UCRT64）；50 ms 进程树采样、3 次中位。
+
+### D1–D9 摘要
+
+- D1 平台/采样边界：见上；wall 为宿主相关，不用于跨机比较。
+- D2 S5d 两条 `known_gap`（实测 `procs=1 rpc=9`）属 `docs/roadmap.md:168` L168，不属 L181；`known_gap` 不计入 `passed`。
+- D3 S5f 仅在 `CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1` 下 5/5 绿，是 opt-in 快路径，不代表默认路径。
+- D4 S6 的扩展由本机真实 Ruby/gcc 工具链构建并加载，未覆盖其它工具链组合。
+- D5 S7 为校验和篡改 + 截断归档两种构造；`S7.failure_cleanup` 只以 `gems/hello-1.0.0/lib/hello.rb` 是否存在为判据，未查 `specifications/*.gemspec`。
+- D6 S8 为 `tree_snapshot` + Win32 `WriteTransferCount` 50 ms 采样下界；no-change 仍有非零写入（下界约 296 KB），`S8.nochange_no_rewrite` 只证明 install root 无重写，非零写入下界不等于归零证明。
+- D7 未覆盖：Linux/macOS/CI/干净机复跑、跨 Ruby/Bundler/Crystal 版本矩阵、真实第三方 Rails 规模、S6 之外的工具链组合。
+- D8 工件路径见上；JSON 未裁剪；`host.git_head` 为父提交、滞后于本提交；`--evaluate` 只校验断言矩阵与顶层汇总计数，不校验 `report["assertions"]["items"]`/`report["contract"]["violations"]` 内容。
+- D9 L181 勾选≠L168 达成≠M9 完成；`docs/roadmap.md:183` 验收未达成。
+
+### 已知过度声明
+
+1. `S7.failure_cleanup` 的断言文案为 “failed installs leave no installed hello gem/spec”（`script/bench_m9.rb:1374`），但谓词 `installed_hello`（`script/bench_m9.rb:1057-1060`）只检查 `vendor/bundle/ruby/<abi>/gems/hello-1.0.0/lib/hello.rb`，不检查 `specifications/*.gemspec`。本文件 S7 节与本节 D5 已按「只查 `lib/hello.rb`」限定，不声称 spec 残留被检查。
+2. `--evaluate` 的 `summary_violations`（`script/bench_m9.rb:1568-1621`）只重算并比对顶层 `assertions` 计数、`known_gaps` 三元组、`unmeasured` 条数、`passed`/`overall`、`contract.satisfied`；不校验 `report["assertions"]["items"]` 的逐条内容，也不校验 `report["contract"]["violations"]` 的文本。因此「顶层汇总计数自洽」不等于「报告任意字段都被校验」。
+
+### 未验证
+
+- 未在 Linux/CI/macOS 或干净机复跑；D1 平台口径仅 Windows x64-mingw-ucrt。
+- 未跨 Ruby/Bundler/Crystal 版本矩阵复跑；未运行真实第三方 Rails 规模基准。
+- L168 未达成（默认路径 `procs=1 rpc=9`）；S5d 仍是 known_gap，不是 PASS。
+- `--runs 3` 的 wall 仅作本机记录，不据此下速度结论。
