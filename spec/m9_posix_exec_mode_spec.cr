@@ -234,13 +234,13 @@ require "file_utils"
     it "F: translates SIGINT child termination to exit 130 without an internal error" do
       app = posix_exec_stage("sig")
       begin
-        posix_exec_write(app, "sleeper.rb", POSIX_EXEC_SLEEPER_BODY, executable: true)
+        File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
 
         ref_status : Process::Status? = nil
         posix_exec_with_environment(app) do
           stdout_io = IO::Memory.new
           stderr_io = IO::Memory.new
-          process = Process.new("ruby", [POSIX_EXEC_REFERENCE_EXE, "exec", "ruby", "sleeper.rb"],
+          process = Process.new("ruby", [posix_exec_reference_exe, "exec", "ruby", "sleeper.rb"],
             chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
           sleep 1.5
           process.signal(Signal::INT)
