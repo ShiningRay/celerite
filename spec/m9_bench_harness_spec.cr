@@ -29,7 +29,7 @@ private def run_benchmark(args : Array(String))
 end
 
 private def fake_report(failing : Bool) : String
-  ids = %w[S1 S2 S3 S4 S5 S6 S7 S8]
+  ids = %w[S1 S2 S3 S4 S5 S5f S6 S7 S8]
   scenarios = ids.map do |id|
     pass = failing && id == "S7" ? "false" : "true"
     %({"id":"#{id}","assertions":[{"id":"#{id}.probe","pass":#{pass},"detail":"injected"}]})
@@ -41,14 +41,14 @@ private def fake_report(failing : Bool) : String
 end
 
 describe "M9 L181 benchmark harness" do
-  it "declares all eight L181 scenarios with N=5 and assertions" do
+  it "declares all nine L181 scenarios with N=5 and assertions" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
 
     matrix = JSON.parse(output).as_a
-    matrix.size.should eq(8)
-    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S6 S7 S8])
+    matrix.size.should eq(9)
+    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5f S6 S7 S8])
     matrix.each do |scenario|
       scenario["name"].as_s.empty?.should be_false
       scenario["definition"].as_s.empty?.should be_false

@@ -83,6 +83,13 @@ module BenchM9
       n: DEFAULT_RUNS,
     },
     {
+      id: "S5f",
+      name: "no-change install (fast path opt-in)",
+      definition: "the S5 shape with CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1: one cold install mints the record, then the unchanged install must hit the fast path; a parallel round, S5 keeps the default-off shape",
+      assertions: %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged],
+      n: DEFAULT_RUNS,
+    },
+    {
       id: "S6",
       name: "native extension install + load",
       definition: "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
@@ -455,7 +462,7 @@ module BenchM9
 
     scenarios = report["scenarios"]
     raise AssertionError, "scenarios must be an array" unless scenarios.is_a?(Array)
-    raise AssertionError, "scenario matrix incomplete: #{scenarios.size}/8" unless scenarios.size == SCENARIOS.size
+    raise AssertionError, "scenario matrix incomplete: #{scenarios.size}/#{SCENARIOS.size}" unless scenarios.size == SCENARIOS.size
 
     ids = scenarios.map { |scenario| scenario["id"] }
     missing = SCENARIOS.map { |scenario| scenario[:id] } - ids
@@ -598,10 +605,23 @@ module BenchM9
         puts "app:ok"
         puts Hello.greet
       RUBY
+      # `loaded=`/`bundler=` are the historical observation S1/S3/S2 have always
+      # printed. `probe_json=` carries the same two values plus the resolved
+      # `Bundler.setup` source location, so S2 can tell "no real bundler" apart
+      # from "the adapter's own shim" without guessing from a substring.
       write_file(File.join(dir, "probe.rb"), <<~RUBY)
         setup = $LOADED_FEATURES.any? { |feature| feature =~ %r{/bundler/setup\\.rb$} }
         puts "loaded=\#{setup}"
         puts "bundler=\#{defined?(Bundler) ? 1 : 0}"
+        require "json"
+        bundler_defined = defined?(Bundler)
+        location = bundler_defined && Bundler.respond_to?(:setup) ? Bundler.method(:setup).source_location : nil
+        puts "probe_json=" + JSON.generate(
+          "loaded_feature" => setup,
+          "bundler_defined" => bundler_defined,
+          "setup_source_file" => location && location[0],
+          "setup_source_line" => location && location[1]
+        )
       RUBY
       FileUtils.cp(@hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
       dir
@@ -737,12 +757,20 @@ module BenchM9
       }
     end
 
-    def install_env(dir, toolchain: false)
+    # `fast_path: true` turns on the two opt-in switches named by the source
+    # (`CELERITE_FAST_PATH`, `CELERITE_EVAL_CACHE`; both must be exactly "1")
+    # plus the reason switch. S5 keeps the default (all three unset).
+    def install_env(dir, toolchain: false, fast_path: false)
       env = base_env(dir).merge(
         "CELERITE_BRIDGE_STATS" => "1",
         "BUNDLE_FROZEN" => "false",
         "BUNDLE_DEPLOYMENT" => "false"
       )
+      if fast_path
+        env["CELERITE_FAST_PATH"] = "1"
+        env["CELERITE_EVAL_CACHE"] = "1"
+        env["CELERITE_FAST_PATH_DEBUG"] = "1"
+      end
       env.merge!(toolchain_env) if toolchain
       env
     end
@@ -854,6 +882,57 @@ module BenchM9
       { "procs" => match[1].to_i, "rpc" => match[2].to_i }
     end
 
+    # One `probe.rb` line, parsed. A missing or malformed line is not a pass:
+    # `loaded_feature` stays nil so the "no real bundler/setup" half fails.
+    def s2_probe_record(stdout)
+      text = stdout.to_s
+      line = text.lines.find { |entry| entry.start_with?("probe_json=") }
+      if line.nil?
+        return { "parsed" => false, "loaded_feature" => nil, "shim_owned" => nil,
+                 "detail" => "probe_json missing; raw=#{text.strip.inspect}" }
+      end
+
+      data = JSON.parse(line.delete_prefix("probe_json=").strip)
+      defined_value = data["bundler_defined"]
+      file = data["setup_source_file"]
+      # No Bundler at all is still "no real bundler"; a defined Bundler must
+      # resolve `setup` back to the adapter file, never to RubyGems' Bundler.
+      shim_owned = defined_value.nil? ? true : (file.is_a?(String) && same_file?(file, ADAPTER))
+      {
+        "parsed" => true,
+        "loaded_feature" => data["loaded_feature"] == true,
+        "bundler_defined" => defined_value,
+        "setup_source_file" => file,
+        "setup_source_line" => data["setup_source_line"],
+        "shim_owned" => shim_owned,
+        "detail" => "loaded=#{data["loaded_feature"].inspect} defined=#{defined_value.inspect} " \
+                    "setup=#{file.inspect}:#{data["setup_source_line"].inspect} shim_owned=#{shim_owned}",
+      }
+    rescue StandardError => error
+      { "parsed" => false, "loaded_feature" => nil, "shim_owned" => nil,
+        "detail" => "probe_json unreadable (#{error.class}: #{error.message}); raw=#{text.strip.inspect}" }
+    end
+
+    def same_file?(left, right)
+      normalize_path(left) == normalize_path(right)
+    end
+
+    def normalize_path(path)
+      File.expand_path(path.to_s).tr("\\", "/").downcase
+    end
+
+    # The literal `fast-path: install ...` lines `CELERITE_FAST_PATH_DEBUG=1`
+    # writes to stderr, kept verbatim so the evidence doc can quote them.
+    def fast_path_report(stderr)
+      lines = stderr.to_s.lines.map(&:strip).select { |line| line.start_with?("fast-path: install") }
+      miss = lines.find { |line| line.include?("install miss") }
+      {
+        "hit" => lines.any? { |line| line.include?("install hit") },
+        "reason" => miss && miss[/\(([^)]*)\)/, 1],
+        "lines" => lines,
+      }
+    end
+
     def exit_zero?(samples)
       samples.all? { |sample| sample["exit_code"] == 0 && sample["timed_out"] != true }
     end
@@ -911,6 +990,7 @@ module BenchM9
       when "S3" then run_s3(scenario)
       when "S4" then run_s4(scenario)
       when "S5" then run_s5(scenario)
+      when "S5f" then run_s5_fastpath(scenario)
       when "S6" then run_s6(scenario)
       when "S7" then run_s7(scenario)
       when "S8" then run_s8(scenario)
@@ -977,10 +1057,19 @@ module BenchM9
       end
       reference = @s1_stdout
       ratio = ratio_of(samples, @s1_wall_samples)
+      # task-495: the old criterion demanded `bundler=0`, which task-485 made
+      # impossible by design (`assets/runtime/setup.rb` defines a minimal
+      # `Bundler.setup`/`require`). The criterion is now: no real
+      # `bundler/setup.rb` in `$LOADED_FEATURES`, and if `Bundler` exists its
+      # `setup` must be defined inside the adapter file. `defined?(Bundler)` is
+      # still reported in the detail for audit, but no longer decides the pass.
+      records = probes.map { |probe| s2_probe_record(probe[:stdout]) }
+      no_real_setup = records.all? { |record| record["loaded_feature"] == false }
+      shim_owned = records.all? { |record| record["shim_owned"] == true }
       assertions = [
         assertion("S2.exit_zero", "every adapter run exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
         assertion("S2.stdout_byte_parity", "adapter app stdout is byte-identical to bundle exec", samples.all? { |sample| sample["stdout"] == reference }, "s1=#{reference.to_s.bytesize}B s2=#{samples.map { |sample| sample["stdout"].bytesize }.inspect}"),
-        assertion("S2.adapter_no_bundler", "adapter path does not load bundler/setup", probes.all? { |probe| probe[:stdout].include?("loaded=false") && probe[:stdout].include?("bundler=0") }, probes.map { |probe| probe[:stdout].strip }.inspect),
+        assertion("S2.adapter_no_bundler", "adapter path does not load the real bundler/setup and any Bundler constant comes from the adapter shim", no_real_setup && shim_owned, records.map { |record| record["detail"] }.inspect),
         assertion("S2.wall_ratio_reported", "S2/S1 wall ratio is measured", !ratio.nil?, ratio.nil? ? "unmeasured" : format("%.4f", ratio)),
       ]
       scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "wall_ratio_vs_s1" => [ratio].compact })
@@ -1049,6 +1138,46 @@ module BenchM9
         assertion("S5.install_root_unchanged", "install root content and mtimes are unchanged", digests.all?, samples.map { |sample| sample["changed_paths"] }.inspect),
       ]
       scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    # task-495: a parallel round, not a replacement. S5 above keeps measuring
+    # the default shape (switches off) and keeps failing honestly; S5f answers
+    # the narrower question "does the opt-in fast path reach 0 Ruby / 0 RPC on
+    # an unchanged install". The cold seed install runs with the same switches
+    # because it is what mints the fast-path record.
+    def run_s5_fastpath(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5f-%02d", index + 1))
+        seed = capture(install_command, chdir: dir, env: install_env(dir, fast_path: true), label: "S5f seed #{index + 1}")
+        before = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        sample = measure("S5f", index, install_command, chdir: dir, env: install_env(dir, fast_path: true))
+        after = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        sample["seed_exit_code"] = seed[:status]
+        sample["seed_fast_path"] = fast_path_report(seed[:stderr])
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        sample["fast_path"] = fast_path_report(sample["stderr"])
+        sample["changed_paths"] = changed_paths(before, after)
+        sample["install_root_unchanged"] = before["digest"] == after["digest"] && before["mtime_digest"] == after["mtime_digest"]
+        samples << sample
+      end
+      hits = samples.all? { |sample| sample["fast_path"]["hit"] }
+      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      unchanged = samples.all? { |sample| sample["install_root_unchanged"] }
+      assertions = [
+        assertion("S5f.exit_zero", "opt-in no-change install exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S5f.fast_path_hit", "the opt-in install takes the fast path and prints the hit line", hits, samples.map { |sample| sample["fast_path"]["lines"] }.inspect),
+        assertion("S5f.zero_rpc", "a fast-path no-change install performs 0 bridge RPC", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect),
+        assertion("S5f.zero_ruby_processes", "a fast-path no-change install spawns 0 Ruby processes", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
+        assertion("S5f.install_root_unchanged", "install root content and mtimes are unchanged on the opt-in path", unchanged, samples.map { |sample| sample["changed_paths"] }.inspect),
+      ]
+      notes = samples.each_with_index.filter_map do |sample, index|
+        next if sample["fast_path"]["hit"]
+
+        "S5f sample #{index + 1} missed the fast path: reason=#{sample["fast_path"]["reason"].inspect} lines=#{sample["fast_path"]["lines"].inspect} seed=#{sample["seed_fast_path"]["lines"].inspect}"
+      end
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
     end
 
     def run_s6(scenario)

@@ -383,3 +383,88 @@ and one assertion (S2) is stale rather than green.
   only.
 - Wall-time comparisons between the 2026-12-06 runs: different N and different
   host load, so the medians are reported but not compared as a speed claim.
+
+## task-493/495 复跑（HEAD 22dc99b）
+
+- 命令：`ruby script/bench_m9.rb --runs 3`（9 场景 × 3 样本；单次全矩阵 124.3 s，远低于 8 分钟阈值，故未降为 `--runs 1`）
+- 仓库：`22dc99b`（= `origin/main`，task-493 `perf(m9): mint the fast-path record after install and expose miss reasons`）
+- 报告：`.tmp-t495-artifacts/bench_m9_20261206T071145Z.json`（未入库）；采集器 `win32-process-sampling`
+- 与 task-492 的差别之一：场景数 8 → 9（新增 `S5f`），断言数 32 → 37
+
+### 场景矩阵（22dc99b）
+
+| ID | Scenario | N | median wall (s) | ratio vs S1 | assertions | verdict |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| S1 | `bundle exec ruby app.rb` (reference) | 3 | 1.2125 | 1.0000 | 3/3 | PASS |
+| S2 | `ruby -r<adapter>/setup.rb app.rb` | 3 | 0.3475 | 0.2866 | 4/4 | **PASS**（判据订正后） |
+| S3 | `celerite exec ruby app.rb` (default path) | 3 | 1.5286 | 1.2607 | 4/4 | PASS |
+| S4 | cold install (empty bundle path) | 3 | 1.8384 | — | 3/3 | PASS |
+| S5 | no-change install（默认关闭形态） | 3 | 1.6973 | — | 3/5 | **FAIL** |
+| S5f | no-change install（fast path opt-in） | 3 | 1.8173 | — | 2/5 | **FAIL** |
+| S6 | native extension build + install + manifest load | 3 | 5.0581 | — | 4/4 | PASS |
+| S7 | failure recovery (checksum / corrupt archive) | 3 | 1.9383 | — | 5/5 | PASS |
+| S8 | disk writes (install root + write bytes) | 3 | 1.6541 | — | 4/4 | PASS |
+
+合计 **32 pass / 5 fail / 0 unmeasured**，overall FAIL。
+
+### A. `S2.adapter_no_bundler` 判据订正（`script/bench_m9.rb`）
+
+判据由「Bundler 未定义」改为「未加载真实 `bundler/setup`，且 `Bundler` 由适配层提供」，原因是 task-485（`e96551f`）在 `assets/runtime/setup.rb:339-394` 引入了最小 shim，旧的 `bundler=0` 半边从此不可能成立。新判据同时在两侧取证：
+
+1. probe 仍打印 `loaded=`（`$LOADED_FEATURES` 中是否有 `bundler/setup.rb`），并新增 `probe_json=` 行（`script/bench_m9.rb:609-620`）携带 `bundler_defined` / `setup_source_file` / `setup_source_line`；
+2. 父进程断言（`script/bench_m9.rb:1072`）要求 `loaded=false`，且若 `Bundler` 存在，`Bundler.method(:setup).source_location[0]` 必须与 `assets/runtime/setup.rb` 是同一文件（`shim_owned`）；
+3. `defined?(Bundler)` 的实际值只写进 detail 供审计，不单独决定 PASS/FAIL。
+
+实测 3/3 一致：
+
+```
+loaded=false defined="constant" setup="C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb":355 shim_owned=true
+```
+
+即：没有加载真实 `bundler/setup`，`Bundler` 常量确实由 shim 提供，`source_location` 落在 `assets/runtime/setup.rb:355`。`S2.adapter_no_bundler` 由 task-492 的 FAIL 转 PASS（S2 4/4）。这不是"放宽到只看 `loaded=false`"，而是用可观测的归属判据替换了被 shim 作废的旧断言。
+
+### B. 新增 `S5f`：opt-in 快路径测量（不改 S5 默认语义）
+
+`S5` 原样保留（三个开关都不设，照测默认关闭形态，照实报 FAIL）。并列的 `S5f`（`script/bench_m9.rb:86` 声明、`script/bench_m9.rb:1148` 执行）在每次样本里：带开关冷装一次（同组开关，用于 mint record）→ 再无变化 install 一次。开关名按源码核对：`CELERITE_FAST_PATH`（`src/celerite/fast_path_store.cr:45`，值必须是 `"1"`）、`CELERITE_EVAL_CACHE`（`src/celerite/eval_cache_store.cr:17`，同样必须是 `"1"`）、`CELERITE_FAST_PATH_DEBUG`（`src/celerite/lock_fast_path.cr:52`，只用于收集 reason）；`LockFastPath.enabled?` 要求前两个同时开启（`src/celerite/lock_fast_path.cr:88-90`）。
+
+实测 3/3 样本一致（`s5f-0N.err` 原文）：
+
+```
+fast-path: install miss (record)
+fast-path: install record miss (verify:sha256:gemfile:Gemfile)
+bridge: procs=1 rpc=9 req_bytes=2249 resp_bytes=290596
+```
+
+install 本身成功（`s5f-01.out`：`Updating files in vendor/cache` / `Bundle complete! 1 Gemfile dependency, 1 gem now installed.`），`S5f.exit_zero` PASS，`S5f.install_root_unchanged` PASS（`changed_paths=[[], [], []]`）；但 `S5f.fast_path_hit`、`S5f.zero_rpc`（`rpc=9`）、`S5f.zero_ruby_processes`（`1`）FAIL。**开关开启后仍未观测到 0 procs / 0 RPC。**
+
+原因（实测定位，不是推测）：
+
+1. **mint 失败**：`fast-path: install record miss (verify:sha256:gemfile:Gemfile)` 来自 `src/celerite/install_fast_path.cr:331-332` 的 `document.verify(base, runtime)`。eval cache 条目记录的 `gemfile.sha256` 是 `c70fb7434ced72d092d228fbf979a3ece26024bb7e4c65409bdbe2685348ba69`，它等于把 `Gemfile` 按 LF 归一化后的 SHA-256；而磁盘上的 `Gemfile` 是 CRLF（`39e6f9da2c0ebb819aff5f46eec244081462a97898497568742be9d80d9697c5`，43 字节、2 个 CRLF）——本机 Ruby 的 `File.write` 会把 `\n` 写成 CRLF，于是 harness 写出的 fixture Gemfile 全是 CRLF。`EvalFingerprint#verify` 按原始字节比对（`src/celerite/eval_fingerprint.cr:232-240`），两边永远不等，记录永远 mint 不出来，所以第二次 install 只能 `miss (record)`。
+   旁证：`spec/m8_eval_fingerprint_spec.cr:265` 的 `V12: CRLF and LF inputs digest differently and gemfile.sha256 stays equal` 说明 `gemfile.sha256` 在设计上对行尾不敏感；读回校验却用原始字节，两处语义不一致。这一缺陷在 `src/**`，不在本任务写入范围内，只记录不修。
+2. **mint 成功后还有 `app-cache` 闸**：诊断时把 `Gemfile` 改成 LF 后再跑，得到 `fast-path: install record (digest=482aa1693950 nonce=…)`（mint 成功），但下一次 install 仍 `miss (app-cache)`：fixture 自带 `vendor/cache/hello-1.0.0.gem`（离线安装需要它），而 `src/celerite/install_fast_path.cr:223` 规定 app cache 存在时快路径不适用（`app_cache_exists?`，`src/celerite/install_fast_path.cr:548-553`）。
+
+因此本次没有构造出同时满足 mint 与 app-cache 两个前置的 fixture；`0 procs / 0 RPC` 未观测到，两个理由都照实记录，未改测法、未伪造。
+
+### 与 task-492（`146d404`，29 PASS / 3 FAIL）的逐条差异
+
+| 断言 / 场景 | task-492 @ `146d404` | 本次 @ `22dc99b` | 说明 |
+| --- | --- | --- | --- |
+| `S2.adapter_no_bundler` | FAIL（旧判据要求 `bundler=0`） | **PASS** | 判据订正（本任务 A 项） |
+| `S5f.*`（5 条） | 不存在 | 2 PASS / 3 FAIL | 新增 opt-in 轮（本任务 B 项） |
+| `S5.zero_rpc` | FAIL（`rpc=9`） | FAIL（`rpc=9`） | 默认形态未变 |
+| `S5.zero_ruby_processes` | FAIL（`1`） | FAIL（`1`） | 默认形态未变 |
+| 其余 26 条（S1/S3/S4/S5 三条/S6/S7/S8 全部） | PASS | PASS | 无变化 |
+| 总计 | 29 / 3（8 场景，32 条） | 32 / 5（9 场景，37 条） | 场景与断言各 +1 / +5 |
+
+### 仍红项与原因
+
+- `S5.zero_rpc`（`rpc=9`）、`S5.zero_ruby_processes`（`1`）：默认关闭形态的 L168 判据，本轮未修，和 task-492 完全一致。
+- `S5f.fast_path_hit`、`S5f.zero_rpc`（`rpc=9`）、`S5f.zero_ruby_processes`（`1`）：mint 被 CRLF `Gemfile` 的 `verify:sha256:gemfile:Gemfile` 挡住；另外 fixture 的 `vendor/cache` 会触发 `app-cache` 闸。
+
+**L181 未完成、L168 未达成（默认形态仍 1 Ruby / 9 RPC）。**
+
+### 本轮未验证
+
+- `src/**` 的两处缺口（CRLF 下 `EvalFingerprint#verify` 与 `gemfile.sha256` 语义不一致；`app-cache` 前置未纳入 S5f fixture）只定位、未修，本任务写入范围不含 `src/**`。
+- 未验证「mint 与 app-cache 前置都满足时，无变化 install 是否真的 0 procs / 0 RPC」：没有构造出这样的 fixture，本次只能证明这两个前置是目前未命中的直接原因。
+- 未在 Linux 或另一台 Windows 主机复跑，未跑 CI；wall 时间不与 task-492 做速度比较（N 与宿主负载不同）。
