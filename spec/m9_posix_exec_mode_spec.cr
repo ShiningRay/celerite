@@ -284,5 +284,137 @@ require "file_utils"
         FileUtils.rm_rf(app)
       end
     end
+
+    it "G: forwards TERM to the child and exits 143 without orphaning it (task-506)" do
+      reference_lib = posix_exec_reference_lib
+      reference_exe = posix_exec_reference_exe
+      app = posix_exec_stage("term")
+      begin
+        File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
+
+        ref_status : Process::Status? = nil
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::TERM)
+          ref_status = process.wait
+          ref_status.not_nil!.signal_exit?.should be_true,
+            "reference should die of TERM, stderr:\n#{stderr_io.to_s}"
+        end
+
+        cel_status : Process::Status? = nil
+        cel_err_text = ""
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::TERM)
+          cel_status = process.wait
+          cel_err_text = stderr_io.to_s
+        end
+
+        cel_status.not_nil!.exit_code.should eq(143),
+          "celerite exit=#{cel_status.not_nil!.exit_code}\nstderr:\n#{cel_err_text}"
+        cel_err_text.should_not contain("internal error")
+        cel_err_text.should_not contain("Abnormal exit")
+        puts "\ntask-506 G TERM: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
+             "celerite exit=#{cel_status.not_nil!.exit_code}"
+      ensure
+        FileUtils.rm_rf(app)
+      end
+    end
+
+    it "H: forwards HUP to the child and exits 129 without orphaning it (task-506)" do
+      reference_lib = posix_exec_reference_lib
+      reference_exe = posix_exec_reference_exe
+      app = posix_exec_stage("hup")
+      begin
+        File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
+
+        ref_status : Process::Status? = nil
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::HUP)
+          ref_status = process.wait
+          ref_status.not_nil!.signal_exit?.should be_true,
+            "reference should die of HUP, stderr:\n#{stderr_io.to_s}"
+        end
+
+        cel_status : Process::Status? = nil
+        cel_err_text = ""
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::HUP)
+          cel_status = process.wait
+          cel_err_text = stderr_io.to_s
+        end
+
+        cel_status.not_nil!.exit_code.should eq(129),
+          "celerite exit=#{cel_status.not_nil!.exit_code}\nstderr:\n#{cel_err_text}"
+        cel_err_text.should_not contain("internal error")
+        cel_err_text.should_not contain("Abnormal exit")
+        puts "\ntask-506 H HUP: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
+             "celerite exit=#{cel_status.not_nil!.exit_code}"
+      ensure
+        FileUtils.rm_rf(app)
+      end
+    end
+
+    it "I: forwards QUIT to the child and exits 131 without orphaning it (task-506)" do
+      reference_lib = posix_exec_reference_lib
+      reference_exe = posix_exec_reference_exe
+      app = posix_exec_stage("quit")
+      begin
+        File.write(File.join(app, "sleeper.rb"), POSIX_EXEC_SLEEPER_BODY)
+
+        ref_status : Process::Status? = nil
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new("ruby", [reference_exe, "exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::QUIT)
+          ref_status = process.wait
+          ref_status.not_nil!.signal_exit?.should be_true,
+            "reference should die of QUIT, stderr:\n#{stderr_io.to_s}"
+        end
+
+        cel_status : Process::Status? = nil
+        cel_err_text = ""
+        posix_exec_with_environment(app, reference_lib) do
+          stdout_io = IO::Memory.new
+          stderr_io = IO::Memory.new
+          process = Process.new(posix_exec_binary, ["exec", "ruby", "sleeper.rb"],
+            chdir: app, input: Process::Redirect::Close, output: stdout_io, error: stderr_io)
+          sleep 1.5
+          process.signal(Signal::QUIT)
+          cel_status = process.wait
+          cel_err_text = stderr_io.to_s
+        end
+
+        cel_status.not_nil!.exit_code.should eq(131),
+          "celerite exit=#{cel_status.not_nil!.exit_code}\nstderr:\n#{cel_err_text}"
+        cel_err_text.should_not contain("internal error")
+        cel_err_text.should_not contain("Abnormal exit")
+        puts "\ntask-506 I QUIT: reference termsig=#{ref_status.not_nil!.exit_signal.value} " \
+             "celerite exit=#{cel_status.not_nil!.exit_code}"
+      ensure
+        FileUtils.rm_rf(app)
+      end
+    end
   end
 {% end %}

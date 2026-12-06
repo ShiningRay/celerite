@@ -2612,17 +2612,26 @@ module Celerite
       value.gsub('\\', '/').sub(/\/+$/, "")
     end
 
-    # Runs the child and forwards SIGINT (the reference's only trapped
-    # signal) so `bundle exec` behaves like the same-process Kernel.load path.
+    # Runs the child and forwards fatal signals so `bundle exec` behaves like
+    # the same-process Kernel.load/exec path: the reference only traps INT
+    # (`cli/exec.rb`) but exec(2) replaces the process so all signals reach the
+    # target; celerite spawns, so it must forward the same signals to avoid
+    # orphaning the child. The child is forwarded the signal and celerite
+    # reports 128+signo, matching the shell-observed `$?` (the wait-status
+    # encoding differs: WIFEXITED here vs the reference's WIFSIGNALED — the same
+    # accepted tradeoff as SIGINT/task-503).
     private def self.run_with_forwarded_signals(executable : String, args : Array(String),
                                                 env : Hash(String, String), via_shell : Bool) : Int32
       process = Process.new(executable, args, env: env,
         input: :inherit, output: :inherit, error: :inherit, shell: via_shell)
       {% unless flag?(:windows) %}
-        Signal::INT.trap do
-          begin
-            process.signal(Signal::INT)
-          rescue
+        forwarded = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]
+        forwarded.each do |sig|
+          sig.trap do
+            begin
+              process.signal(sig)
+            rescue
+            end
           end
         end
       {% end %}
@@ -2635,7 +2644,12 @@ module Celerite
       status.exit_code
     ensure
       {% unless flag?(:windows) %}
-        Signal::INT.reset
+        [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT].each do |sig|
+          begin
+            sig.reset
+          rescue
+          end
+        end
       {% end %}
     end
 

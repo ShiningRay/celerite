@@ -198,3 +198,75 @@ Pending: M9 POSIX exec-bit resolution and SIGINT exit runs on POSIX hosts only
 - `Process.argv0` 仍为 `-e`（参考为 bundle 路径），属既有独立差异，未修。
 - 仅测 SIGINT；TERM/HUP/QUIT、进程组 Ctrl-C、macOS/BSD、Ruby 4.0.6 未测。
 - `docs/roadmap.md` 未改，L180 未勾选；不宣称 M9 完成。
+
+## POSIX 信号扩展（TERM/HUP/QUIT，task-506）
+
+环境与 task-503 相同：Docker `crystallang/crystal:1.22.1`（Ubuntu 26.04.1，Crystal 1.22.1，ruby 3.3.8）；参考实现为 `.upstream-specs/v4.0.24/bundler`，容器内以 `ruby /work/ref/exe/bundle` 运行（CRLF 已去）；celerite 由含 task-503 修复的父提交 `f00b881`（修前）与含本任务修复的工作树（修后）分别 `shards build`；fixture 为 `spec/fixtures/differential/exit-code-app` 加临时 `bin/` 脚本（`sleeper.rb` 直接 `sleep 30`；`longprobe` 带 `#!/usr/bin/env ruby` + 执行位 + `sleep 30`）。驱动复用了 task-503 的 Ruby 脚本：`Process.spawn` 起命令、`sleep 1.2` 后只向顶层 pid 投递信号、读 `Process::Status` 的 `exitstatus`/`termsig`、扫 stdout/stderr，事后用 `ps` 检查 `sleeper.rb`/`longprobe` 是否仍有 `ppid=1` 的残留（`ORPHAN_COUNT`）。shell `$?` 另测一遍：`env --default-signal=<SIG> <cmd> & wait; echo $?`。
+
+### 实测表（修前 celerite vs 参考）
+
+信号只投递给顶层 pid；形态 1 为 `exec ruby sleeper.rb`（非 load 路径），形态 2 为 `exec longprobe`（shebang load 路径）。
+
+| 信号 | 形态 | 参考 exitstatus/termsig | 修前 celerite | 孤儿检查（修前 celerite） | stderr |
+| --- | --- | --- | --- | --- | --- |
+| TERM | `exec ruby sleeper.rb` | `nil` / 15 | `nil` / 15 | `1021\|ppid=1\|/usr/bin/ruby sleeper.rb`，`ORPHAN_COUNT 1` | 两侧均无 traceback、无内部错误 |
+| TERM | `exec longprobe` | `nil` / 15 | `nil` / 15 | `1054\|ppid=1\|/work/app/bin/longprobe`，`ORPHAN_COUNT 1` | 两侧均无 traceback、无内部错误 |
+| HUP | `exec ruby sleeper.rb` | `nil` / 1 | `nil` / 1 | `1159\|ppid=1\|/usr/bin/ruby sleeper.rb` | 两侧均无 traceback、无内部错误 |
+| HUP | `exec longprobe` | `nil` / 1 | `nil` / 1 | `1192\|ppid=1\|/work/app/bin/longprobe` | 两侧均无 traceback、无内部错误 |
+| QUIT | `exec ruby sleeper.rb` | `nil` / 3 | `nil` / 3 | `1297\|ppid=1\|/usr/bin/ruby sleeper.rb` | 两侧均无 traceback、无内部错误 |
+| QUIT | `exec longprobe` | `nil` / 3 | `nil` / 3 | `1330\|ppid=1\|/work/app/bin/longprobe` | 两侧均无 traceback、无内部错误 |
+
+修前结论：**等待状态（termsig）本就与参考一致，且无 `celerite internal error`**；缺陷只在「celerite 被信号默认处置杀死后，已 spawn 的子进程无人收割，变成 ppid=1 的孤儿并继续 `sleep 30`」。根因是 `run_with_forwarded_signals` 只 trap INT，TERM/HUP/QUIT 走 Crystal 进程的默认处置，信号不会到达子进程。
+
+### 实测表（修后 celerite）
+
+| 信号 | 形态 | 参考 exitstatus/termsig | 修后 celerite | 孤儿检查（修后） | shell `$?`（参考 / celerite） |
+| --- | --- | --- | --- | --- | --- |
+| TERM | `exec ruby sleeper.rb` | `nil` / 15 | 143 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 143 / 143 |
+| TERM | `exec longprobe` | `nil` / 15 | 143 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 143 / 143 |
+| HUP | `exec ruby sleeper.rb` | `nil` / 1 | 129 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 129 / 129 |
+| HUP | `exec longprobe` | `nil` / 1 | 129 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 129 / 129 |
+| QUIT | `exec ruby sleeper.rb` | `nil` / 3 | 131 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 131 / 131 |
+| QUIT | `exec longprobe` | `nil` / 3 | 131 / `nil` | `LEFTOVER none`，`ORPHAN_COUNT 0` | 131 / 131 |
+
+- shell 侧参考资料在 HUP/QUIT 打印 `bash: line 1: <pid> Hangup …` / `Quit (core dumped) …`，celerite 侧无该行（子进程按信号终止，父进程正常退出）；`$?` 两侧相同，QUIT 的 core dump 语义差异见未验证项。
+- 修后任一形态均无残留进程，且 stderr 无 `celerite internal error` / `Abnormal exit`；子进程 TERM/HUP/QUIT 均未产生 Ruby traceback（Ruby 只对 INT 抛 `Interrupt`），与参考一致。
+
+### 修复点
+
+- `run_with_forwarded_signals`（`src/celerite/cli/commands_install.cr:2623-2654`）：POSIX 分支的转发集合由 `[Signal::INT]` 扩为 `[Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT]`（`:2627-2637`），每个信号 `trap` 内 `process.signal(sig)` 并 `rescue` 兜住已退出的目标；`process.wait` 后仍走 `status.signal_exit? → 128 + exit_signal.value`（`:2640-2643`），ensure 中逐个 `sig.reset`（`:2646-2653`）。
+- 语义选择：转发子进程后由 celerite 收割并以 `128+signo` 退出，而不是「按参考语义直接自杀」。理由：celerite 是 spawn 层，直接自杀会把子进程留成孤儿（修前实测）；`128+n` 与 shell `$?` 及 task-503 的 SIGINT 取舍一致。代价是 wait status 编码仍为 WIFEXITED（参考为 WIFSIGNALED），该差异已在 task-503 登记，本次未改。
+- Windows 分支未动（`{% unless flag?(:windows) %}` 全包），Windows 语义与 task-470 的结论一致。
+
+### spec 新增（G/H/I）与红/绿
+
+`spec/m9_posix_exec_mode_spec.cr` 在 task-503 的 F 之后新增三条（POSIX 分支，Windows 仍只有一条 pending）：G=TERM、H=HUP、I=QUIT，均用 `exec ruby sleeper.rb`，断言参考进程 `signal_exit?`、celerite `exit_code` 分别 143/129/131，且 celerite stderr 不含 `internal error`/`Abnormal exit`。未把 `exec longprobe`（形态 2）写进 spec：断言同样确定性，但会把该 spec 的运行时长再抬约 1/3，形态 2 的实测数字保留在本表。
+
+容器内（工作树 celerite）：
+
+```
+cd /work/src && CELERITE_REFERENCE_BUNDLER_LIB=/work/ref/lib CELERITE_BRIDGE_SERVER=/work/src/assets/bridge/server.rb crystal spec spec/m9_posix_exec_mode_spec.cr
+9 examples, 0 failures, 0 errors, 0 pending
+task-503 A executable shebang: exit ref=0 cel=0
+task-503 B shebang no exec bit: exit ref=127 cel=127 (not found)
+task-503 C non-Ruby no exec bit: exit ref=127 cel=127 (not found)
+task-503 D executable non-Ruby script: exit ref=0 cel=0
+task-503 E disable_exec_load no exec bit: exit ref=127 cel=127
+task-503 F SIGINT: reference termsig=2 celerite exit=130
+task-506 G TERM: reference termsig=15 celerite exit=143
+task-506 H HUP: reference termsig=1 celerite exit=129
+task-506 I QUIT: reference termsig=3 celerite exit=131
+```
+
+（2 条 `Deprecated Process::Status#exit_signal` 警告来自 spec 断言的取值写法，与产品代码无关。）
+
+Windows 侧：`crystal tool format --check src spec` 退出 0；`shards build` 退出 0；`crystal spec spec/m9_differential_exec_resolution_spec.cr spec/m9_posix_exec_mode_spec.cr` → `5 examples, 0 failures, 0 errors, 1 pending`（pending 文案未变）。
+
+### 未验证项与状态
+
+- 未测进程组 / 前台终端 Ctrl-C（本表只向顶层 pid 投递；celerite 比参考多一个 spawn 转发层，进程组语义仍待测）。
+- 未测 macOS/BSD 与 Ruby 4.0.6；未测 `BUNDLE_DISABLE_EXEC_LOAD=true` 下 TERM/HUP/QUIT（task-503 只测了 SIGINT 的该形态）。
+- QUIT 的 core dump 未比对：参考资料侧 shell 报 `Quit (core dumped)`，celerite 侧无该行，未检查是否落 core 文件、也未断言 ulimit -c 行为。
+- `Process.argv0` 仍为 `-e`（参考为 bundle 路径），属既有独立差异，未修。
+- 未测信号重复投递、信号与子进程自然退出竞争、以及转发时子进程已退出（当前 `rescue` 兜住但不记录）。
+- `docs/roadmap.md` 未改，L180 未勾选；不宣称 M9 完成。
