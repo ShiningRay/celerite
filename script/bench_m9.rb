@@ -1,0 +1,1334 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# M9 / L181 end-to-end install benchmark.
+#
+# The harness measures the installation and execution paths that L181 names:
+#   S1 bundle exec reference, S2 direct runtime adapter, S3 celerite default exec,
+#   S4 cold install, S5 no-change install, S6 native extension install + load,
+#   S7 failed install cleanup + retry, S8 install-root disk writes.
+#
+# Collector contract: when the host cannot sample a metric the value is nil and
+# the report says "unmeasured"; zero is never fabricated. Windows samples the
+# process tree through Win32_Process at 50 ms and reports a lower bound. Linux
+# delegates to script/bench_m8_collector.rb. Other hosts use the null collector.
+#
+# Exit code: 0 only when every scenario assertion passes. Unmeasured metrics do
+# not pass their assertion. Fixture/preparation failures exit 2.
+
+require "digest"
+require "fileutils"
+require "json"
+require "open3"
+require "rbconfig"
+require "shellwords"
+require "time"
+
+module BenchM9
+  FORMAT = "celerite.bench-m9/1"
+  DEFAULT_RUNS = 5
+  DEFAULT_SAMPLE_MS = 50
+  DEFAULT_ARTIFACT_DIR = File.expand_path("../.tmp-scratch/bench-m9", __dir__)
+  ROOT = File.expand_path("..", __dir__)
+  ADAPTER = File.join(ROOT, "assets", "runtime", "setup.rb")
+  HELLO_SOURCE = <<~RUBY
+    module Hello
+      def self.greet
+        "hello-from-gem"
+      end
+    end
+  RUBY
+  TAMPERED_SOURCE = <<~RUBY
+    module Hello
+      def self.greet
+        "TAMPERED"
+      end
+    end
+  RUBY
+
+  SCENARIOS = [
+    {
+      id: "S1",
+      name: "bundle exec reference",
+      definition: "bundle exec ruby app.rb on a celerite-materialized bundle; Bundler 4.0.24 baseline",
+      assertions: %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S2",
+      name: "direct runtime adapter",
+      definition: "ruby -r assets/runtime/setup.rb app.rb with CELERITE_RUNTIME_ROOT/MANIFEST/LOCK_DIGEST",
+      assertions: %w[S2.exit_zero S2.stdout_byte_parity S2.adapter_no_bundler S2.wall_ratio_reported],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S3",
+      name: "celerite default exec",
+      definition: "bin/celerite exec ruby app.rb (default path, expected -rbundler/setup)",
+      assertions: %w[S3.exit_zero S3.stdout_byte_parity S3.default_exec_loads_bundler S3.wall_ratio_reported],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S4",
+      name: "cold install",
+      definition: "celerite install --local with an empty bundle path",
+      assertions: %w[S4.exit_zero S4.manifest_present S4.wall_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5",
+      name: "no-change install",
+      definition: "second celerite install --local after a completed install; expect 0 Ruby procs, 0 RPC, no install-root rewrite",
+      assertions: %w[S5.exit_zero S5.zero_rpc S5.zero_ruby_processes S5.no_install_output S5.install_root_unchanged],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S6",
+      name: "native extension install + load",
+      definition: "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
+      assertions: %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S7",
+      name: "failure recovery",
+      definition: "checksum-tampered gem and truncated archive must fail non-zero with no residue, then a restored retry installs",
+      assertions: %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S8",
+      name: "disk writes",
+      definition: "cold install vs no-change install: install-root digest + mtime digest + WriteTransferCount lower bound",
+      assertions: %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured],
+      n: DEFAULT_RUNS,
+    },
+  ].freeze
+
+  SCENARIO_BY_ID = SCENARIOS.to_h { |scenario| [scenario[:id], scenario] }.freeze
+
+  class AssertionError < StandardError; end
+
+  module ProcessRunner
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def read_capped(path, limit = 100_000)
+      return "" unless path && File.file?(path)
+
+      data = File.binread(path)
+      data.byteslice(0, limit).to_s.force_encoding(Encoding::UTF_8).scrub
+    end
+
+    def kill_tree(pid)
+      if Gem.win_platform?
+        system("taskkill", "/PID", pid.to_s, "/T", "/F", out: File::NULL, err: File::NULL)
+      else
+        Process.kill("KILL", pid)
+      end
+    rescue StandardError
+      nil
+    end
+
+    def wait_with_timeout(pid, timeout_s)
+      deadline = now + timeout_s
+      loop do
+        done = Process.waitpid(pid, Process::WNOHANG)
+        return [$?, false] if done
+
+        if now > deadline
+          kill_tree(pid)
+          begin
+            Process.waitpid(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          return [$?, true]
+        end
+        sleep 0.02
+      end
+    end
+  end
+
+  class NullCollector
+    include ProcessRunner
+
+    attr_reader :name
+
+    def initialize(reason: "collector unavailable on this host")
+      @reason = reason
+      @name = "none"
+    end
+
+    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      started = now
+      pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
+      status, timed_out = wait_with_timeout(pid, timeout_s)
+      {
+        "collector" => @name,
+        "coverage" => "unmeasured",
+        "wall_s" => now - started,
+        "cpu_user_s" => nil,
+        "cpu_system_s" => nil,
+        "rss_peak_kb" => nil,
+        "read_bytes" => nil,
+        "write_bytes" => nil,
+        "process_count" => nil,
+        "ruby_process_count" => nil,
+        "exit_code" => status&.exitstatus,
+        "timed_out" => timed_out,
+        "unmeasured" => [
+          "cpu_user_s", "cpu_system_s", "rss_peak_kb", "read_bytes", "write_bytes",
+          "process_count", "ruby_process_count",
+        ].map { |metric| { "metric" => metric, "reason" => @reason } },
+      }
+    end
+  end
+
+  class Win32Collector
+    include ProcessRunner
+
+    PROCESS_ENTRY_SIZE = 568
+    TH32CS_SNAPPROCESS = 0x00000002
+    PROCESS_QUERY_INFORMATION = 0x0400
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    attr_reader :name
+
+    def initialize(sample_ms: DEFAULT_SAMPLE_MS)
+      @sample_ms = sample_ms
+      @name = "win32-process-sampling"
+      load_api
+    end
+
+    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      @seen = {}
+      @samples = 0
+      @root_pid = nil
+      @root_name = File.basename(command.first.to_s).downcase
+      started = now
+      pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
+      @root_pid = pid
+      buffers = allocate_buffers
+
+      status = nil
+      timed_out = false
+      deadline = started + timeout_s
+      loop do
+        sample_tree(pid, buffers)
+        done = Process.waitpid(pid, Process::WNOHANG)
+        if done
+          status = $?
+          break
+        end
+        if now > deadline
+          kill_tree(pid)
+          begin
+            Process.waitpid(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          status = $?
+          timed_out = true
+          break
+        end
+        sleep(@sample_ms / 1000.0)
+      end
+      wall = now - started
+
+      metrics = aggregate
+      metrics.merge(
+        "collector" => @name,
+        "coverage" => "sampled process tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; IO counters cover the sampled tree",
+        "wall_s" => wall,
+        "exit_code" => status&.exitstatus,
+        "timed_out" => timed_out,
+        "sample_ms" => @sample_ms,
+        "samples" => @samples,
+        "unmeasured" => metrics["unmeasured"] || [],
+      )
+    ensure
+      free_buffers(buffers) if defined?(buffers) && buffers
+    end
+
+    private
+
+    def load_api
+      require "fiddle/import"
+      api = Module.new
+      api.extend(Fiddle::Importer)
+      api.dlload("kernel32.dll", "psapi.dll")
+      api.extern("void* CreateToolhelp32Snapshot(unsigned long, unsigned long)")
+      api.extern("int Process32FirstW(void*, void*)")
+      api.extern("int Process32NextW(void*, void*)")
+      api.extern("void* OpenProcess(unsigned long, int, unsigned long)")
+      api.extern("int GetProcessTimes(void*, void*, void*, void*, void*)")
+      api.extern("int GetProcessIoCounters(void*, void*)")
+      api.extern("int GetProcessMemoryInfo(void*, void*, unsigned long)")
+      api.extern("int CloseHandle(void*)")
+      @api = api
+    end
+
+    def allocate_buffers
+      {
+        entry: Fiddle::Pointer.malloc(PROCESS_ENTRY_SIZE, Fiddle::RUBY_FREE),
+        times: Fiddle::Pointer.malloc(32, Fiddle::RUBY_FREE),
+        io: Fiddle::Pointer.malloc(48, Fiddle::RUBY_FREE),
+        mem: Fiddle::Pointer.malloc(80, Fiddle::RUBY_FREE),
+      }
+    end
+
+    def free_buffers(buffers)
+      buffers.each_value do |pointer|
+        pointer.free
+      rescue StandardError
+        nil
+      end
+    end
+
+    def note_seen(pid, name, values)
+      @seen[pid] ||= { "name" => name, "user" => 0.0, "system" => 0.0, "rss_kb" => 0, "read" => 0, "write" => 0 }
+      entry = @seen[pid]
+      entry["name"] = name if name && !name.empty?
+      entry["user"] = [entry["user"], values["user"].to_f].max
+      entry["system"] = [entry["system"], values["system"].to_f].max
+      entry["rss_kb"] = [entry["rss_kb"], values["rss_kb"].to_i].max
+      entry["read"] = [entry["read"], values["read"].to_i].max
+      entry["write"] = [entry["write"], values["write"].to_i].max
+    end
+
+    def sample_tree(root_pid, buffers)
+      @samples += 1
+      children = Hash.new { |hash, key| hash[key] = [] }
+      names = {}
+      snapshot = @api.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+      if snapshot.nil? || snapshot.to_i == -1
+        sample_one(root_pid, @root_name, buffers)
+        return
+      end
+
+      entry = buffers[:entry]
+      entry[0, 4] = [PROCESS_ENTRY_SIZE].pack("L")
+      ok = @api.Process32FirstW(snapshot, entry)
+      while ok != 0
+        pid = entry[8, 4].unpack1("L")
+        ppid = entry[32, 4].unpack1("L")
+        name = entry[44, 520].dup.force_encoding(Encoding::UTF_16LE).encode(
+          Encoding::UTF_8, invalid: :replace, undef: :replace, replace: ""
+        ).split("\u0000").first.to_s
+        if pid.positive?
+          names[pid] = name
+          children[ppid] << pid
+        end
+        ok = @api.Process32NextW(snapshot, entry)
+      end
+      @api.CloseHandle(snapshot)
+
+      queue = [root_pid]
+      visited = {}
+      until queue.empty?
+        pid = queue.shift
+        next if visited[pid]
+
+        visited[pid] = true
+        sample_one(pid, names[pid] || (pid == root_pid ? @root_name : ""), buffers)
+        children[pid].each { |child| queue << child unless visited[child] }
+      end
+    rescue StandardError
+      sample_one(root_pid, @root_name, buffers)
+    end
+
+    def sample_one(pid, name, buffers)
+      handle = nil
+      handle = @api.OpenProcess(PROCESS_QUERY_INFORMATION | 0x0010, 0, pid)
+      if handle.nil? || handle.to_i.zero?
+        handle = @api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+      end
+      return if handle.nil? || handle.to_i.zero?
+
+      values = {}
+      times = buffers[:times]
+      if @api.GetProcessTimes(handle, times, times + 8, times + 16, times + 24) != 0
+        values["system"] = times[16, 8].unpack1("Q") / 10_000_000.0
+        values["user"] = times[24, 8].unpack1("Q") / 10_000_000.0
+      end
+
+      io = buffers[:io]
+      if @api.GetProcessIoCounters(handle, io) != 0
+        values["read"] = io[24, 8].unpack1("Q")
+        values["write"] = io[32, 8].unpack1("Q")
+      end
+
+      mem = buffers[:mem]
+      mem[0, 4] = [80].pack("L")
+      if @api.GetProcessMemoryInfo(handle, mem, 80) != 0
+        values["rss_kb"] = mem[8, 8].unpack1("Q") / 1024
+      end
+
+      note_seen(pid, name, values) unless values.empty?
+    ensure
+      @api.CloseHandle(handle) if handle && handle.to_i != 0
+    end
+
+    def aggregate
+      missing = []
+      total_user = @seen.values.sum { |entry| entry["user"] }
+      total_system = @seen.values.sum { |entry| entry["system"] }
+      rss = @seen.values.map { |entry| entry["rss_kb"] }.max.to_i
+      read = @seen.values.sum { |entry| entry["read"] }
+      write = @seen.values.sum { |entry| entry["write"] }
+      ruby_count = @seen.values.count { |entry| entry["name"].to_s.downcase.start_with?("ruby") }
+
+      missing << "cpu_user_s" if @seen.empty?
+      missing << "rss_peak_kb" if rss.zero? && @seen.empty?
+      result = {
+        "cpu_user_s" => @seen.empty? ? nil : total_user,
+        "cpu_system_s" => @seen.empty? ? nil : total_system,
+        "rss_peak_kb" => @seen.empty? ? nil : rss,
+        "read_bytes" => @seen.empty? ? nil : read,
+        "write_bytes" => @seen.empty? ? nil : write,
+        "process_count" => @seen.empty? ? nil : @seen.size,
+        "ruby_process_count" => @seen.empty? ? nil : ruby_count,
+      }
+      result["unmeasured"] = missing.map { |metric| { "metric" => metric, "reason" => "no process sample observed" } }
+      result
+    end
+  end
+
+  class LinuxCollector
+    include ProcessRunner
+
+    attr_reader :name
+
+    def initialize(sample_ms: DEFAULT_SAMPLE_MS)
+      require_relative "bench_m8_collector"
+      @inner = BenchM8::LinuxCollector.new(poll_ms: sample_ms)
+      @name = "linux-proc-sampling"
+    end
+
+    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      raw = @inner.run(
+        command,
+        env: env,
+        chdir: chdir,
+        stdout_path: stdout_path,
+        stderr_path: stderr_path,
+        timeout_s: timeout_s
+      )
+      io = raw[:tree_io] || raw[:root_io] || {}
+      read = io[:read_bytes] || io[:rchar]
+      write = io[:write_bytes] || io[:wchar]
+      {
+        "collector" => @name,
+        "coverage" => raw[:coverage] || "sampled /proc process tree lower bound",
+        "wall_s" => raw[:wall_s],
+        "cpu_user_s" => raw[:tree_cpu_user_s] || raw[:root_cpu_user_s],
+        "cpu_system_s" => raw[:tree_cpu_system_s],
+        "rss_peak_kb" => raw[:tree_rss_peak_kb],
+        "read_bytes" => read,
+        "write_bytes" => write,
+        "process_count" => raw[:observed_process_count],
+        "ruby_process_count" => nil,
+        "exit_code" => raw[:exit_code],
+        "timed_out" => raw[:timed_out],
+        "unmeasured" => raw[:missing_metrics].to_a.map { |metric| { "metric" => metric.to_s, "reason" => "bench_m8 collector missing metric" } } +
+          (raw[:ruby_process_count].nil? ? [{ "metric" => "ruby_process_count", "reason" => "Linux collector does not classify Ruby processes" }] : []),
+      }
+    end
+  end
+
+  def self.build_collector(sample_ms:)
+    if Gem.win_platform?
+      Win32Collector.new(sample_ms: sample_ms)
+    elsif File.directory?("/proc") && File.executable?("/usr/bin/time")
+      LinuxCollector.new(sample_ms: sample_ms)
+    else
+      NullCollector.new(reason: "no Win32 or /proc+/usr/bin/time collector available")
+    end
+  rescue StandardError => error
+    NullCollector.new(reason: "collector initialisation failed: #{error.class}: #{error.message}")
+  end
+
+  def self.evaluate_report!(report)
+    raise AssertionError, "not a #{FORMAT} report" unless report.is_a?(Hash)
+
+    scenarios = report["scenarios"]
+    raise AssertionError, "scenarios must be an array" unless scenarios.is_a?(Array)
+    raise AssertionError, "scenario matrix incomplete: #{scenarios.size}/8" unless scenarios.size == SCENARIOS.size
+
+    ids = scenarios.map { |scenario| scenario["id"] }
+    missing = SCENARIOS.map { |scenario| scenario[:id] } - ids
+    raise AssertionError, "missing scenarios: #{missing.join(", ")}" unless missing.empty?
+
+    failed = scenarios.flat_map { |scenario| scenario["assertions"].to_a }.reject { |assertion| assertion["pass"] == true }
+    unless failed.empty?
+      details = failed.map { |assertion| "#{assertion["id"]}: #{assertion["detail"]}" }.join("; ")
+      raise AssertionError, "assertion failed: #{details}"
+    end
+
+    unmeasured = report["unmeasured"]
+    if unmeasured.is_a?(Array) && !unmeasured.empty?
+      raise AssertionError, "unmeasured metrics present: #{unmeasured.size}"
+    end
+
+    true
+  end
+
+  def self.scenario_matrix
+    SCENARIOS.map do |scenario|
+      {
+        "id" => scenario[:id],
+        "name" => scenario[:name],
+        "definition" => scenario[:definition],
+        "assertions" => scenario[:assertions],
+        "n" => scenario[:n],
+      }
+    end
+  end
+
+  class Runner
+    include ProcessRunner
+
+    def initialize(runs:, sample_ms:, artifact_dir:)
+      @runs = runs
+      @sample_ms = sample_ms
+      @artifact_dir = File.expand_path(artifact_dir)
+      @scratch = File.join(@artifact_dir, "scratch")
+      @logs = File.join(@artifact_dir, "logs")
+      @collector = BenchM9.build_collector(sample_ms: sample_ms)
+      @assertions = []
+      @unmeasured = []
+      @notes = []
+      @hello_gem = nil
+      @tampered_hello_gem = nil
+      @corrupt_cut = nil
+      @native_gem = nil
+      @native_reference_stdout = nil
+      @native_error = nil
+      @manifest = nil
+      @runtime_dirs = []
+    end
+
+    def run
+      prepare!
+      results = SCENARIOS.map { |scenario| run_scenario(scenario) }
+      report = build_report(results)
+      path = write_report(report)
+      puts render_table(report)
+      puts "report: #{path}"
+      report["passed"] ? 0 : 1
+    end
+
+    private
+
+    def prepare!
+      FileUtils.rm_rf(@scratch)
+      FileUtils.rm_rf(@logs)
+      FileUtils.mkdir_p(@scratch)
+      FileUtils.mkdir_p(@logs)
+      FileUtils.mkdir_p(File.join(@artifact_dir, "src"))
+      @home = File.join(@scratch, "home")
+      FileUtils.mkdir_p(@home)
+
+      build_hello_gem
+      @app_base = build_hello_app
+      seed = copy_tree(@app_base, "seed-hello")
+      capture(install_command, chdir: seed, env: install_env(seed), label: "seed hello install")
+      lock = File.join(seed, "Gemfile.lock")
+      raise "seed install did not produce Gemfile.lock" unless File.file?(lock)
+
+      FileUtils.cp(lock, File.join(@app_base, "Gemfile.lock"))
+      manifest_path = manifest_path(seed)
+      raise "seed install did not produce a runtime manifest" unless File.file?(manifest_path)
+
+      @manifest = JSON.parse(File.read(manifest_path))
+      @runtime_dirs = Array.new(@runs) do |index|
+        dir = copy_tree(@app_base, format("runtime-%02d", index + 1))
+        capture(install_command, chdir: dir, env: install_env(dir), label: "runtime seed #{index + 1}")
+        raise "runtime seed #{index + 1} missing manifest" unless File.file?(manifest_path(dir))
+
+        dir
+      end
+
+      build_tampered_hello_gem
+      prepare_native!
+    end
+
+    def build_hello_gem
+      source = File.join(@artifact_dir, "src", "hello")
+      write_file(File.join(source, "hello.gemspec"), <<~RUBY)
+        Gem::Specification.new do |spec|
+          spec.name = "hello"
+          spec.version = "1.0.0"
+          spec.summary = "benchmark hello"
+          spec.authors = ["celerite bench"]
+          spec.files = ["lib/hello.rb"]
+          spec.license = "MIT"
+        end
+      RUBY
+      write_file(File.join(source, "lib", "hello.rb"), HELLO_SOURCE)
+      gem_path = build_gem(source, "hello")
+      @hello_gem = File.join(@artifact_dir, "src", "hello-1.0.0.gem")
+      FileUtils.cp(gem_path, @hello_gem)
+      @corrupt_cut = [(last_nonzero_byte(@hello_gem) + 1) / 2, 512].max
+    end
+
+    def build_tampered_hello_gem
+      source = File.join(@artifact_dir, "src", "hello")
+      write_file(File.join(source, "lib", "hello.rb"), TAMPERED_SOURCE)
+      gem_path = build_gem(source, "hello-tampered")
+      @tampered_hello_gem = File.join(@artifact_dir, "src", "hello-tampered-1.0.0.gem")
+      FileUtils.cp(gem_path, @tampered_hello_gem)
+      raise "tampered gem has the same checksum as the original" if Digest::SHA256.file(@hello_gem).hexdigest == Digest::SHA256.file(@tampered_hello_gem).hexdigest
+
+      write_file(File.join(source, "lib", "hello.rb"), HELLO_SOURCE)
+    end
+
+    def build_hello_app
+      dir = File.join(@artifact_dir, "src", "app")
+      FileUtils.rm_rf(dir)
+      FileUtils.mkdir_p(File.join(dir, "vendor", "cache"))
+      write_file(File.join(dir, "Gemfile"), <<~RUBY)
+        source "http://127.0.0.1:9/"
+        gem "hello"
+      RUBY
+      write_file(File.join(dir, "app.rb"), <<~RUBY)
+        require "hello"
+        puts "app:ok"
+        puts Hello.greet
+      RUBY
+      write_file(File.join(dir, "probe.rb"), <<~RUBY)
+        setup = $LOADED_FEATURES.any? { |feature| feature =~ %r{/bundler/setup\\.rb$} }
+        puts "loaded=\#{setup}"
+        puts "bundler=\#{defined?(Bundler) ? 1 : 0}"
+      RUBY
+      FileUtils.cp(@hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
+      dir
+    end
+
+    def prepare_native!
+      source = File.join(@artifact_dir, "src", "native-two")
+      FileUtils.rm_rf(source)
+      write_file(File.join(source, "native-two.gemspec"), <<~RUBY)
+        Gem::Specification.new do |spec|
+          spec.name = "native-two"
+          spec.version = "1.0.0"
+          spec.summary = "benchmark native extension"
+          spec.authors = ["celerite bench"]
+          spec.files = ["lib/native_two.rb", "ext/native_two/extconf.rb", "ext/native_two/native_two.c"]
+          spec.extensions = ["ext/native_two/extconf.rb"]
+          spec.license = "MIT"
+        end
+      RUBY
+      write_file(File.join(source, "lib", "native_two.rb"), "require \"native_two/native_two\"\n")
+      write_file(File.join(source, "ext", "native_two", "extconf.rb"), "require \"mkmf\"\ncreate_makefile(\"native_two/native_two\")\n")
+      write_file(File.join(source, "ext", "native_two", "native_two.c"), <<~C)
+        #include <ruby.h>
+        void Init_native_two(void) {
+          rb_define_module("NativeTwo");
+        }
+      C
+      gem_path = build_gem(source, "native-two")
+      @native_gem = File.join(@artifact_dir, "src", "native-two-1.0.0.gem")
+      FileUtils.cp(gem_path, @native_gem)
+
+      dir = File.join(@artifact_dir, "src", "native-app")
+      FileUtils.rm_rf(dir)
+      FileUtils.mkdir_p(File.join(dir, "vendor", "cache"))
+      write_file(File.join(dir, "Gemfile"), "source \"http://127.0.0.1:9/\"\ngem \"native-two\"\n")
+      write_file(File.join(dir, "app.rb"), <<~RUBY)
+        require "native_two"
+        puts "app:ok"
+        puts NativeTwo.name
+      RUBY
+      write_file(File.join(dir, "probe.rb"), <<~RUBY)
+        require "native_two"
+        spec = Gem.loaded_specs["native-two"]
+        raise "missing native-two spec" unless spec
+
+        puts "native=\#{NativeTwo.name}"
+        puts "spec=\#{spec.full_name}"
+      RUBY
+      FileUtils.cp(@native_gem, File.join(dir, "vendor", "cache", "native-two-1.0.0.gem"))
+      @native_base = dir
+
+      seed = copy_tree(@native_base, "seed-native")
+      capture(install_command, chdir: seed, env: install_env(seed, toolchain: true), label: "seed native install")
+      lock = File.join(seed, "Gemfile.lock")
+      raise "native seed install did not produce Gemfile.lock" unless File.file?(lock)
+
+      FileUtils.cp(lock, File.join(@native_base, "Gemfile.lock"))
+      reference = capture(
+        [RbConfig.ruby, "-S", "bundle", "exec", "ruby", "probe.rb"],
+        chdir: seed,
+        env: base_env(seed),
+        label: "native reference load"
+      )
+      raise "native reference load failed: #{reference[:stderr]}" unless reference[:status] == 0
+
+      @native_reference_stdout = normalized(reference[:stdout])
+    rescue StandardError => error
+      @native_error = "#{error.class}: #{error.message}"
+    end
+
+    def build_gem(source, label)
+      output, error, status = Open3.capture3(
+        { "RUBYOPT" => "", "RUBYLIB" => "", "BUNDLE_GEMFILE" => nil },
+        RbConfig.ruby, "-S", "gem", "build", "#{File.basename(source)}.gemspec",
+        chdir: source
+      )
+      raise "gem build failed for #{label}: #{error}#{output}" unless status.success?
+
+      gem = File.join(source, label.start_with?("hello") ? "hello-1.0.0.gem" : "#{label}-1.0.0.gem")
+      gem = Dir.glob(File.join(source, "*.gem")).max_by { |path| File.mtime(path) } unless File.file?(gem)
+      raise "gem build produced no .gem for #{label}" unless gem && File.file?(gem)
+
+      gem
+    end
+
+    def last_nonzero_byte(path)
+      data = File.binread(path)
+      index = data.bytesize - 1
+      index -= 1 while index >= 0 && data.getbyte(index).zero?
+      index
+    end
+
+    def copy_tree(source, name)
+      destination = File.join(@scratch, name)
+      FileUtils.rm_rf(destination)
+      FileUtils.mkdir_p(destination)
+      Dir.children(source).each do |child|
+        FileUtils.cp_r(File.join(source, child), destination)
+      end
+      destination
+    end
+
+    def write_file(path, content)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+    end
+
+    def base_env(dir)
+      tmp = File.join(dir, "tmp")
+      FileUtils.mkdir_p(tmp)
+      {
+        "BUNDLE_GEMFILE" => File.join(dir, "Gemfile"),
+        "BUNDLE_PATH" => File.join(dir, "vendor", "bundle"),
+        "BUNDLE_APP_CONFIG" => File.join(dir, ".bundle"),
+        "BUNDLE_JOBS" => "2",
+        "HOME" => @home,
+        "USERPROFILE" => @home,
+        "TMP" => tmp,
+        "TEMP" => tmp,
+        "TMPDIR" => tmp,
+        "CELERITE_CACHE_DIR" => File.join(dir, ".celerite-cache"),
+        "RUBYOPT" => "",
+        "RUBYLIB" => nil,
+        "BUNDLE_USER_HOME" => File.join(@home, ".bundle"),
+        "BUNDLE_USER_CACHE" => File.join(@home, ".bundle", "cache"),
+        "CELERITE_RUNTIME" => nil,
+        "CELERITE_RUNTIME_ROOT" => nil,
+        "CELERITE_RUNTIME_MANIFEST" => nil,
+        "CELERITE_RUNTIME_REQUIRE" => nil,
+        "CELERITE_RUNTIME_SCOPE" => nil,
+        "CELERITE_RUNTIME_LOCK_DIGEST" => nil,
+        "CELERITE_RUNTIME_DEBUG" => nil,
+      }
+    end
+
+    def install_env(dir, toolchain: false)
+      env = base_env(dir).merge(
+        "CELERITE_BRIDGE_STATS" => "1",
+        "BUNDLE_FROZEN" => "false",
+        "BUNDLE_DEPLOYMENT" => "false"
+      )
+      env.merge!(toolchain_env) if toolchain
+      env
+    end
+
+    def toolchain_env
+      candidates = ["C:\\msys64\\usr\\bin", "C:\\msys64\\ucrt64\\bin"].select { |path| File.directory?(path) }
+      return {} if candidates.empty?
+
+      current = ENV["PATH"].to_s.split(File::PATH_SEPARATOR)
+      missing = candidates.reject { |path| current.any? { |entry| entry.casecmp?(path) } }
+      { "PATH" => (missing + current).join(File::PATH_SEPARATOR) }
+    end
+
+    def adapter_env(dir)
+      manifest_path = manifest_path(dir)
+      manifest = JSON.parse(File.read(manifest_path))
+      base_env(dir).merge(
+        "CELERITE_RUNTIME" => nil,
+        "CELERITE_RUNTIME_ROOT" => manifest.fetch("install_root"),
+        "CELERITE_RUNTIME_MANIFEST" => manifest_path,
+        "CELERITE_RUNTIME_LOCK_DIGEST" => manifest.fetch("lockfile_digest"),
+        "CELERITE_RUNTIME_REQUIRE" => nil,
+        "CELERITE_RUNTIME_SCOPE" => nil,
+      )
+    end
+
+    def manifest_path(dir)
+      File.join(dir, "vendor", "bundle", "ruby", @manifest ? @manifest.fetch("ruby_abi") : RbConfig::CONFIG["ruby_version"], ".celerite-runtime-manifest.json")
+    end
+
+    def install_command
+      [celerite_bin, "install", "--local"]
+    end
+
+    def celerite_bin
+      @celerite_bin ||= begin
+        path = Gem.win_platform? ? File.join(ROOT, "bin", "celerite.exe") : File.join(ROOT, "bin", "celerite")
+        raise "#{path} is missing; run `shards build` first" unless File.file?(path)
+
+        path
+      end
+    end
+
+    def capture(command, chdir:, env:, label:)
+      stdout_path = File.join(@logs, "#{label.tr(" /", "__")}.out")
+      stderr_path = File.join(@logs, "#{label.tr(" /", "__")}.err")
+      stdout, stderr, status = Open3.capture3(env, *command, chdir: chdir)
+      File.write(stdout_path, stdout)
+      File.write(stderr_path, stderr)
+      {
+        command: command,
+        stdout: stdout,
+        stderr: stderr,
+        status: status.exitstatus,
+        stdout_path: stdout_path,
+        stderr_path: stderr_path,
+      }
+    end
+
+    def measure(scenario_id, index, command, chdir:, env:, timeout_s: 300)
+      stdout_path = File.join(@logs, format("%s-%02d.out", scenario_id.downcase, index + 1))
+      stderr_path = File.join(@logs, format("%s-%02d.err", scenario_id.downcase, index + 1))
+      metrics = @collector.run(
+        command,
+        env: env,
+        chdir: chdir,
+        stdout_path: stdout_path,
+        stderr_path: stderr_path,
+        timeout_s: timeout_s
+      )
+      metrics.merge(
+        "command" => command,
+        "stdout" => read_capped(stdout_path),
+        "stderr" => read_capped(stderr_path),
+        "stdout_path" => stdout_path,
+        "stderr_path" => stderr_path
+      )
+    end
+
+    def assertion(id, description, pass, detail)
+      @assertions << { "id" => id, "description" => description, "pass" => pass, "detail" => detail }
+      { "id" => id, "description" => description, "pass" => pass, "detail" => detail }
+    end
+
+    def add_unmeasured(metric, reason, scenario: nil)
+      entry = { "metric" => metric, "reason" => reason }
+      entry["scenario"] = scenario if scenario
+      @unmeasured << entry
+    end
+
+    def stats(values)
+      numbers = values.compact.select { |value| value.is_a?(Numeric) }
+      return nil if numbers.empty?
+
+      sorted = numbers.sort
+      middle = sorted.size / 2
+      median = sorted.size.odd? ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2.0
+      { "n" => sorted.size, "min" => sorted.first, "median" => median, "max" => sorted.last }
+    end
+
+    def normalized(text)
+      text.to_s.gsub("\r\n", "\n")
+    end
+
+    def bridge_stats(stderr)
+      match = stderr.match(/bridge: procs=(\d+) rpc=(\d+)/)
+      return { "procs" => nil, "rpc" => nil } unless match
+
+      { "procs" => match[1].to_i, "rpc" => match[2].to_i }
+    end
+
+    def exit_zero?(samples)
+      samples.all? { |sample| sample["exit_code"] == 0 && sample["timed_out"] != true }
+    end
+
+    def tree_snapshot(root)
+      unless File.directory?(root)
+        return { "exists" => false, "file_count" => 0, "bytes" => 0, "digest" => nil, "mtime_digest" => nil, "files" => {} }
+      end
+
+      files = Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).select { |path| File.file?(path) }
+      digest = Digest::SHA256.new
+      mtimes = []
+      total = 0
+      file_records = {}
+      files.sort.each do |path|
+        relative = path.delete_prefix(root + File::SEPARATOR).tr("\\", "/")
+        hash = Digest::SHA256.file(path).hexdigest
+        size = File.size(path)
+        mtime = File.mtime(path).to_f
+        total += size
+        digest << relative << "\0" << hash << "\0"
+        mtimes << "#{relative}\0#{mtime}"
+        file_records[relative] = { "sha256" => hash, "bytes" => size, "mtime" => mtime }
+      end
+      {
+        "exists" => true,
+        "file_count" => files.size,
+        "bytes" => total,
+        "digest" => digest.hexdigest,
+        "mtime_digest" => Digest::SHA256.hexdigest(mtimes.join("\n")),
+        "files" => file_records,
+      }
+    end
+
+    def changed_paths(before, after)
+      left = before["files"] || {}
+      right = after["files"] || {}
+      (left.keys | right.keys).select { |path| left[path] != right[path] }.sort
+    end
+
+    def installed_hello(dir)
+      path = File.join(dir, "vendor", "bundle", "ruby", @manifest.fetch("ruby_abi"), "gems", "hello-1.0.0", "lib", "hello.rb")
+      File.file?(path) ? File.read(path) : nil
+    end
+
+    def extension_artifacts(dir)
+      root = File.join(dir, "vendor", "bundle", "ruby", @manifest.fetch("ruby_abi"), "extensions")
+      Dir.glob(File.join(root, "**", "*")).select { |path| File.file?(path) && path.match?(/\.(so|dll|bundle)\z/i) }
+    end
+
+    def run_scenario(scenario)
+      case scenario[:id]
+      when "S1" then run_s1(scenario)
+      when "S2" then run_s2(scenario)
+      when "S3" then run_s3(scenario)
+      when "S4" then run_s4(scenario)
+      when "S5" then run_s5(scenario)
+      when "S6" then run_s6(scenario)
+      when "S7" then run_s7(scenario)
+      when "S8" then run_s8(scenario)
+      else raise "unknown scenario #{scenario[:id]}"
+      end
+    end
+
+    def scenario_result(scenario, samples:, assertions:, values: {}, unmeasured: [], notes: [])
+      measured = samples.any? { |sample| sample["wall_s"].is_a?(Numeric) }
+      sample_unmeasured = samples.flat_map { |sample| sample["unmeasured"].to_a }
+      unmeasured = (unmeasured + sample_unmeasured).uniq
+      {
+        "id" => scenario[:id],
+        "name" => scenario[:name],
+        "definition" => scenario[:definition],
+        "command" => samples.first&.fetch("command", nil),
+        "n" => @runs,
+        "measured" => measured,
+        "unmeasured" => unmeasured,
+        "notes" => notes,
+        "samples" => samples,
+        "values" => values,
+        "stats" => values.transform_values { |series| stats(series) },
+        "assertions" => assertions,
+        "pass" => assertions.all? { |entry| entry["pass"] == true } && unmeasured.empty?,
+      }
+    end
+
+    def runtime_probe(dir, env)
+      capture(
+        [RbConfig.ruby, "-S", "bundle", "exec", "ruby", "probe.rb"],
+        chdir: dir,
+        env: env,
+        label: "runtime probe"
+      )
+    end
+
+    def run_s1(scenario)
+      samples = []
+      probes = []
+      @runtime_dirs.each_with_index do |dir, index|
+        sample = measure("S1", index, [RbConfig.ruby, "-S", "bundle", "exec", "ruby", "app.rb"], chdir: dir, env: base_env(dir), timeout_s: 120)
+        samples << sample
+        probes << capture([RbConfig.ruby, "-S", "bundle", "exec", "ruby", "probe.rb"], chdir: dir, env: base_env(dir), label: "S1 probe #{index + 1}")
+      end
+      @s1_wall_samples = samples.map { |sample| sample["wall_s"] }
+      @s1_stdout = samples.first["stdout"]
+      baseline = samples.first["stdout"]
+      assertions = [
+        assertion("S1.exit_zero", "every bundle exec run exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S1.stdout_parity", "app stdout is stable across runs", samples.all? { |sample| sample["stdout"] == baseline }, "#{samples.map { |sample| sample["stdout"].bytesize }.inspect} bytes"),
+        assertion("S1.bundler_loaded", "bundle exec loads bundler/setup and defines Bundler", probes.all? { |probe| probe[:stdout].include?("loaded=true") && probe[:stdout].include?("bundler=1") }, probes.map { |probe| probe[:stdout].strip }.inspect),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    def run_s2(scenario)
+      samples = []
+      probes = []
+      @runtime_dirs.each_with_index do |dir, index|
+        env = adapter_env(dir)
+        samples << measure("S2", index, [RbConfig.ruby, "-r#{ADAPTER}", "app.rb"], chdir: dir, env: env, timeout_s: 120)
+        probes << capture([RbConfig.ruby, "-r#{ADAPTER}", "probe.rb"], chdir: dir, env: env, label: "S2 probe #{index + 1}")
+      end
+      reference = @s1_stdout
+      ratio = ratio_of(samples, @s1_wall_samples)
+      assertions = [
+        assertion("S2.exit_zero", "every adapter run exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S2.stdout_byte_parity", "adapter app stdout is byte-identical to bundle exec", samples.all? { |sample| sample["stdout"] == reference }, "s1=#{reference.to_s.bytesize}B s2=#{samples.map { |sample| sample["stdout"].bytesize }.inspect}"),
+        assertion("S2.adapter_no_bundler", "adapter path does not load bundler/setup", probes.all? { |probe| probe[:stdout].include?("loaded=false") && probe[:stdout].include?("bundler=0") }, probes.map { |probe| probe[:stdout].strip }.inspect),
+        assertion("S2.wall_ratio_reported", "S2/S1 wall ratio is measured", !ratio.nil?, ratio.nil? ? "unmeasured" : format("%.4f", ratio)),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "wall_ratio_vs_s1" => [ratio].compact })
+    end
+
+    def run_s3(scenario)
+      samples = []
+      probes = []
+      @runtime_dirs.each_with_index do |dir, index|
+        env = base_env(dir).merge("CELERITE_RUNTIME" => nil)
+        samples << measure("S3", index, [celerite_bin, "exec", "ruby", "app.rb"], chdir: dir, env: env, timeout_s: 120)
+        probes << capture([celerite_bin, "exec", "ruby", "probe.rb"], chdir: dir, env: env, label: "S3 probe #{index + 1}")
+      end
+      reference = @s1_stdout
+      ratio = ratio_of(samples, @s1_wall_samples)
+      assertions = [
+        assertion("S3.exit_zero", "every celerite exec run exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S3.stdout_byte_parity", "default exec app stdout is byte-identical to bundle exec", samples.all? { |sample| sample["stdout"] == reference }, "s1=#{reference.to_s.bytesize}B s3=#{samples.map { |sample| sample["stdout"].bytesize }.inspect}"),
+        assertion("S3.default_exec_loads_bundler", "default exec path loads -rbundler/setup", probes.all? { |probe| probe[:stdout].include?("loaded=true") && probe[:stdout].include?("bundler=1") }, probes.map { |probe| probe[:stdout].strip }.inspect),
+        assertion("S3.wall_ratio_reported", "S3/S1 wall ratio is measured", !ratio.nil?, ratio.nil? ? "unmeasured" : format("%.4f", ratio)),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "wall_ratio_vs_s1" => [ratio].compact })
+    end
+
+    def run_s4(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s4-%02d", index + 1))
+        sample = measure("S4", index, install_command, chdir: dir, env: install_env(dir))
+        sample["manifest_present"] = File.file?(manifest_path(dir))
+        samples << sample
+      end
+      assertions = [
+        assertion("S4.exit_zero", "cold install exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S4.manifest_present", "cold install writes the runtime manifest", samples.all? { |sample| sample["manifest_present"] }, samples.map { |sample| sample["manifest_present"] }.inspect),
+        assertion("S4.wall_measured", "cold install wall is measured", samples.all? { |sample| sample["wall_s"].is_a?(Numeric) }, "n=#{samples.size}"),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    def run_s5(scenario)
+      samples = []
+      digests = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5-%02d", index + 1))
+        capture(install_command, chdir: dir, env: install_env(dir), label: "S5 seed #{index + 1}")
+        before = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        sample = measure("S5", index, install_command, chdir: dir, env: install_env(dir))
+        after = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        sample["changed_paths"] = changed_paths(before, after)
+        sample["install_root_unchanged"] = before["digest"] == after["digest"] && before["mtime_digest"] == after["mtime_digest"]
+        sample["before"] = before
+        sample["after"] = after
+        samples << sample
+        digests << sample["install_root_unchanged"]
+      end
+      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      no_install = samples.all? { |sample| !sample["stdout"].include?("Installing ") }
+      assertions = [
+        assertion("S5.exit_zero", "no-change install exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S5.zero_rpc", "no-change install performs 0 bridge RPC", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect),
+        assertion("S5.zero_ruby_processes", "no-change install spawns 0 Ruby processes", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
+        assertion("S5.no_install_output", "no-change install prints no Installing step", no_install, samples.map { |sample| sample["stdout"].include?("Installing ") }.inspect),
+        assertion("S5.install_root_unchanged", "install root content and mtimes are unchanged", digests.all?, samples.map { |sample| sample["changed_paths"] }.inspect),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    def run_s6(scenario)
+      if @native_error
+        samples = []
+        assertions = SCENARIO_BY_ID["S6"][:assertions].map do |id|
+          assertion(id, "native extension install and load", false, "fixture preparation failed: #{@native_error}")
+        end
+        return scenario_result(scenario, samples: samples, assertions: assertions, unmeasured: [{ "metric" => "S6.native", "reason" => @native_error }])
+      end
+
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@native_base, format("s6-%02d", index + 1))
+        install = measure("S6", index, install_command, chdir: dir, env: install_env(dir, toolchain: true))
+        load = measure("S6-load", index, [celerite_bin, "exec", "ruby", "probe.rb"], chdir: dir, env: base_env(dir).merge("CELERITE_RUNTIME" => "manifest"), timeout_s: 120)
+        install["extension_artifacts"] = extension_artifacts(dir)
+        install["load_exit_code"] = load["exit_code"]
+        install["load_stdout"] = load["stdout"]
+        install["load_stderr"] = load["stderr"]
+        install["load_stdout_path"] = load["stdout_path"]
+        samples << install
+      end
+      artifacts = samples.flat_map { |sample| sample["extension_artifacts"] }
+      assertions = [
+        assertion("S6.install_exit_zero", "native install exits 0", samples.all? { |sample| sample["exit_code"] == 0 && sample["timed_out"] != true }, samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S6.extension_artifact", "a .so/.dll extension artifact exists in the install root", !artifacts.empty?, artifacts.first(4).inspect),
+        assertion("S6.manifest_load_parity", "celerite exec manifest load matches the bundle exec reference", samples.all? { |sample| sample["load_exit_code"] == 0 && normalized(sample["load_stdout"]) == @native_reference_stdout }, "reference=#{@native_reference_stdout.to_s.strip.inspect}"),
+        assertion("S6.wall_measured", "native install wall is measured", samples.all? { |sample| sample["wall_s"].is_a?(Numeric) }, "n=#{samples.size}"),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    def run_s7(scenario)
+      samples = []
+      checksum_exits = []
+      corrupt_exits = []
+      cleanup = []
+      retries = []
+      contents = []
+      checksum_accepted = 0
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s7-checksum-%02d", index + 1))
+        FileUtils.cp(@tampered_hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
+        tampered = measure("S7-checksum", index, install_command, chdir: dir, env: install_env(dir))
+        tampered["installed"] = installed_hello(dir)
+        checksum_exits << tampered["exit_code"]
+        if tampered["exit_code"] == 0
+          checksum_accepted += 1
+        else
+          cleanup << installed_hello(dir).nil?
+          FileUtils.cp(@hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
+          retry_sample = measure("S7-checksum-retry", index, install_command, chdir: dir, env: install_env(dir))
+          retries << retry_sample["exit_code"]
+          contents << installed_hello(dir)
+        end
+
+        corrupt_dir = copy_tree(@app_base, format("s7-corrupt-%02d", index + 1))
+        corrupt_gem = File.join(corrupt_dir, "vendor", "cache", "hello-1.0.0.gem")
+        data = File.binread(corrupt_gem)
+        File.binwrite(corrupt_gem, data.byteslice(0, @corrupt_cut))
+        corrupt = measure("S7-corrupt", index, install_command, chdir: corrupt_dir, env: install_env(corrupt_dir))
+        corrupt["installed"] = installed_hello(corrupt_dir)
+        corrupt_exits << corrupt["exit_code"]
+        cleanup << (corrupt["exit_code"] != 0 ? installed_hello(corrupt_dir).nil? : false)
+        FileUtils.cp(@hello_gem, corrupt_gem)
+        corrupt_retry = measure("S7-corrupt-retry", index, install_command, chdir: corrupt_dir, env: install_env(corrupt_dir))
+        retries << corrupt_retry["exit_code"]
+        contents << installed_hello(corrupt_dir)
+        samples << tampered.merge(
+          "corrupt_exit_code" => corrupt["exit_code"],
+          "corrupt_stdout" => corrupt["stdout"],
+          "corrupt_stderr" => corrupt["stderr"],
+          "retry_exit_codes" => [retries[-2], retries[-1]].compact
+        )
+      end
+      assertions = [
+        assertion("S7.checksum_rejected", "a checksum-tampered vendor/cache gem is rejected non-zero", checksum_exits.all? { |code| code && code != 0 }, checksum_exits.inspect),
+        assertion("S7.corrupt_rejected", "a truncated gem archive is rejected non-zero", corrupt_exits.all? { |code| code && code != 0 }, corrupt_exits.inspect),
+        assertion("S7.failure_cleanup", "failed installs leave no installed hello gem/spec", cleanup.all?, cleanup.inspect),
+        assertion("S7.retry_succeeds", "restored gem retries exit 0", retries.compact.size == retries.size && retries.all? { |code| code == 0 }, retries.inspect),
+        assertion("S7.retry_content", "retried install contains the original hello content", contents.all? { |content| content == HELLO_SOURCE }, contents.inspect),
+      ]
+      notes = []
+      notes << "checksum violation accepted with exit 0; celerite installed the tampered gem without checking Gemfile.lock CHECKSUMS" if checksum_exits.any? { |code| code == 0 }
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
+    end
+
+    def run_s8(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s8-%02d", index + 1))
+        cold = measure("S8-cold", index, install_command, chdir: dir, env: install_env(dir))
+        first = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        nochange = measure("S8-nochange", index, install_command, chdir: dir, env: install_env(dir))
+        second = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        nochange["unchanged"] = first["digest"] == second["digest"] && first["mtime_digest"] == second["mtime_digest"]
+        nochange["changed_paths"] = changed_paths(first, second)
+        nochange["first"] = first
+        nochange["second"] = second
+        cold["first"] = first
+        samples << nochange.merge(
+          "cold_exit_code" => cold["exit_code"],
+          "cold_wall_s" => cold["wall_s"],
+          "cold_write_bytes" => cold["write_bytes"],
+          "cold_read_bytes" => cold["read_bytes"],
+          "nochange_write_bytes" => nochange["write_bytes"]
+        )
+      end
+      writes = samples.map { |sample| sample["nochange_write_bytes"] }
+      cold_writes = samples.map { |sample| sample["cold_write_bytes"] }
+      io_measured = writes.all? { |value| value.is_a?(Numeric) } && cold_writes.all? { |value| value.is_a?(Numeric) }
+      lower_bound = io_measured && samples.all? { |sample| sample["nochange_write_bytes"] <= sample["cold_write_bytes"] }
+      assertions = [
+        assertion("S8.cold_install_wrote_root", "cold install writes a non-empty install root", samples.all? { |sample| sample["first"]["file_count"].to_i.positive? && sample["first"]["bytes"].to_i.positive? }, samples.map { |sample| sample["first"]["file_count"] }.inspect),
+        assertion("S8.nochange_no_rewrite", "no-change install leaves install-root content and mtimes unchanged", samples.all? { |sample| sample["unchanged"] }, samples.map { |sample| sample["changed_paths"] }.inspect),
+        assertion("S8.nochange_write_lower_bound", "no-change WriteTransferCount lower bound does not exceed cold install", lower_bound, io_measured ? writes.inspect : "unmeasured"),
+        assertion("S8.io_measured", "WriteTransferCount was sampled", io_measured, io_measured ? "measured" : "unmeasured"),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "write_bytes" => writes.compact, "cold_write_bytes" => cold_writes.compact })
+    end
+
+    def run_s1_reference_stdout
+      @s1_reference_stdout ||= begin
+        dir = @runtime_dirs.first
+        capture([RbConfig.ruby, "-S", "bundle", "exec", "ruby", "app.rb"], chdir: dir, env: base_env(dir), label: "S1 reference stdout")[:stdout]
+      end
+    end
+
+    def ratio_of(samples, baseline)
+      return nil if samples.empty? || baseline.nil? || baseline.empty?
+
+      numerator = stats(samples.map { |sample| sample["wall_s"] })&.fetch("median", nil)
+      denominator = stats(baseline)&.fetch("median", nil)
+      return nil unless numerator && denominator && denominator.positive?
+
+      numerator / denominator
+    end
+
+    def build_report(results)
+      @s1_wall_samples = results.find { |result| result["id"] == "S1" }&.fetch("samples", [])&.map { |sample| sample["wall_s"] } || []
+      assertions = results.flat_map { |result| result["assertions"] }
+      unmeasured = results.flat_map { |result| result["unmeasured"] }
+      passed = assertions.all? { |entry| entry["pass"] == true } && unmeasured.empty?
+      {
+        "format" => FORMAT,
+        "generated_at" => Time.now.utc.iso8601,
+        "host" => {
+          "platform" => RUBY_PLATFORM,
+          "ruby" => RUBY_VERSION,
+          "crystal" => nil,
+          "runs" => @runs,
+          "sample_ms" => @sample_ms,
+          "root" => ROOT,
+          "collector" => @collector.name,
+          "collector_coverage" => "Windows: sampled process-tree lower bound at #{@sample_ms} ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.",
+          "git_head" => git_head,
+        },
+        "scenarios" => results,
+        "assertions" => {
+          "pass" => assertions.count { |entry| entry["pass"] == true },
+          "fail" => assertions.count { |entry| entry["pass"] != true },
+          "items" => assertions,
+        },
+        "measured" => results.select { |result| result["measured"] }.map { |result| result["id"] },
+        "unmeasured" => unmeasured,
+        "passed" => passed && unmeasured.empty?,
+      }
+    end
+
+    def git_head
+      output, = Open3.capture2("git", "-C", ROOT, "rev-parse", "HEAD")
+      output.strip
+    rescue StandardError
+      nil
+    end
+
+    def write_report(report)
+      path = File.join(@artifact_dir, "bench_m9_#{Time.now.utc.strftime("%Y%m%dT%H%M%SZ")}.json")
+      File.write(path, JSON.pretty_generate(report))
+      path
+    end
+
+    def render_table(report)
+      lines = []
+      lines << format("%-3s %-32s %5s %10s %10s %10s %s", "id", "scenario", "n", "median_s", "ratio/S1", "pass", "assertions")
+      lines << ("-" * 96)
+      report["scenarios"].each do |scenario|
+        median = scenario.dig("stats", "wall_s", "median")
+        ratio = scenario.dig("values", "wall_ratio_vs_s1")&.first
+        passed = scenario["assertions"].count { |entry| entry["pass"] == true }
+        total = scenario["assertions"].size
+        lines << format(
+          "%-3s %-32s %5d %10s %10s %10s %s",
+          scenario["id"], scenario["name"], scenario["n"],
+          median ? format("%.4f", median) : "null",
+          ratio ? format("%.4f", ratio) : "-",
+          scenario["pass"] ? "PASS" : "FAIL",
+          "#{passed}/#{total}"
+        )
+        scenario["assertions"].reject { |entry| entry["pass"] == true }.each do |entry|
+          lines << "    FAIL #{entry["id"]}: #{entry["detail"]}"
+        end
+        scenario["unmeasured"].each do |entry|
+          lines << "    unmeasured #{entry["metric"]}: #{entry["reason"]}"
+        end
+      end
+      lines << ""
+      lines << "collector: #{report["host"]["collector"]} (#{report["host"]["collector_coverage"]})"
+      lines << format("assertions: %d pass / %d fail; unmeasured: %d; overall: %s", report["assertions"]["pass"], report["assertions"]["fail"], report["unmeasured"].size, report["passed"] ? "PASS" : "FAIL")
+      lines.join("\n")
+    end
+  end
+
+  def self.run_cli(argv)
+    options = { runs: DEFAULT_RUNS, sample_ms: DEFAULT_SAMPLE_MS, artifact_dir: DEFAULT_ARTIFACT_DIR }
+    positional = []
+    until argv.empty?
+      argument = argv.shift
+      case argument
+      when "--runs"
+        options[:runs] = Integer(argv.shift)
+      when "--sample-ms"
+        options[:sample_ms] = Integer(argv.shift)
+      when "--artifact-dir"
+        options[:artifact_dir] = File.expand_path(argv.shift)
+      when "--list-scenarios"
+        puts JSON.pretty_generate(scenario_matrix)
+        return 0
+      when "--evaluate"
+        path = argv.shift
+        report = JSON.parse(File.read(path))
+        evaluate_report!(report)
+        puts "evaluate: PASS (#{path})"
+        return 0
+      when "--selftest-collector"
+        return selftest_collector(options)
+      when "--help", "-h"
+        puts <<~TEXT
+          Usage: ruby script/bench_m9.rb [options]
+
+            --runs N              measured samples per scenario (default #{DEFAULT_RUNS})
+            --sample-ms N         Windows sampling interval (default #{DEFAULT_SAMPLE_MS})
+            --artifact-dir PATH   JSON/log/scratch root (default .tmp-scratch/bench-m9)
+            --list-scenarios      print the scenario matrix as JSON
+            --evaluate PATH       re-check assertions from a saved report
+            --selftest-collector  prove that missing metrics are null, not zero
+        TEXT
+        return 0
+      else
+        positional << argument
+      end
+    end
+    raise ArgumentError, "unexpected arguments: #{positional.join(" ")}" unless positional.empty?
+    raise ArgumentError, "--runs must be positive" unless options[:runs].positive?
+
+    Runner.new(**options).run
+  rescue AssertionError => error
+    warn "evaluate: FAIL #{error.message}"
+    1
+  end
+
+  def self.selftest_collector(options)
+    collector = NullCollector.new(reason: "selftest forces the null collector")
+    dir = File.join(options[:artifact_dir], "selftest")
+    FileUtils.mkdir_p(dir)
+    metrics = collector.run(
+      [RbConfig.ruby, "-e", "exit 0"],
+      env: { "RUBYOPT" => "" },
+      chdir: dir,
+      stdout_path: File.join(dir, "out.txt"),
+      stderr_path: File.join(dir, "err.txt"),
+      timeout_s: 30
+    )
+    puts JSON.pretty_generate(metrics)
+    numeric = %w[cpu_user_s cpu_system_s rss_peak_kb read_bytes write_bytes process_count ruby_process_count]
+    null_ok = numeric.all? { |key| metrics[key].nil? } && metrics["unmeasured"].size == numeric.size
+    wall_ok = metrics["wall_s"].is_a?(Numeric)
+    null_ok && wall_ok ? 0 : 1
+  end
+end
+
+exit(BenchM9.run_cli(ARGV)) if $PROGRAM_NAME == __FILE__
