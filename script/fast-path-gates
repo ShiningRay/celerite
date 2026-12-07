@@ -20,6 +20,8 @@ require "uri"
 module FastPathGates
   STATS_RE = /^bridge: procs=(\d+) rpc=(\d+) req_bytes=(\d+) resp_bytes=(\d+)\r?$/
   ZERO_STATS = [0, 0, 0, 0].freeze
+  MANIFEST_BASENAME = ".celerite-runtime-manifest.json".freeze
+  GENERATED_AT_RE = /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/
   Result = Struct.new(:stdout, :stderr, :status, :stats, keyword_init: true)
 
   class GateFailure < StandardError; end
@@ -151,11 +153,50 @@ module FastPathGates
 
   def self.ignored_tree_path?(relative)
     parts = relative.split("/")
+    return true if parts.last == MANIFEST_BASENAME # compared by manifest_snapshot instead
     return true if parts.first == ".celerite" || parts.first == "tmp" || parts.first == "log"
     return true if relative == "vendor/cache" || relative.start_with?("vendor/cache/")
     return true if parts.include?("cache") && relative.match?(%r{\A(?:bundle|vendor|\.bundle)/})
 
     false
+  end
+
+  # The runtime manifest describes the install rather than the installed tree:
+  # `install_root` must be the absolute bundle path (RuntimeManifest validates
+  # it so a moved bundle is rejected instead of silently trusted) and
+  # `generated_at` is the UTC write timestamp. Two installs of the same tree
+  # into different project directories therefore never produce identical
+  # bytes; the S1 worker spec skips the file for the same reason and compares
+  # it with the volatile fields removed (spec/m9_install_worker_spec.cr:137,
+  # task-417). The gate keeps the file out of the byte digest and compares it
+  # here with only those two fields normalized, so the manifest's schema,
+  # ABIs, lockfile digest and every gem entry still have to match.
+  def self.manifest_snapshot(project)
+    prefix = File.expand_path(project).tr("\\", "/")
+    snapshot = {}
+    Dir.glob(File.join(project, "**", MANIFEST_BASENAME)).sort.each do |path|
+      normalized = path.tr("\\", "/")
+      relative = if normalized[0, prefix.length].casecmp?(prefix)
+                   normalized[prefix.length..].sub(%r{\A/}, "")
+                 else
+                   normalized
+                 end
+      snapshot[relative] = normalize_manifest(File.read(path), project)
+    end
+    snapshot
+  end
+
+  def self.normalize_manifest(source, project)
+    parsed = JSON.parse(source)
+    root = parsed["install_root"]
+    parsed["install_root"] = normalize_output(root, project) if root.is_a?(String)
+    timestamp = parsed["generated_at"]
+    if timestamp.is_a?(String) && timestamp.match?(GENERATED_AT_RE)
+      parsed["generated_at"] = "{GENERATED_AT}"
+    end
+    JSON.generate(parsed)
+  rescue JSON::ParseError
+    source
   end
 
   def self.tree_manifest(project)
@@ -228,7 +269,8 @@ module FastPathGates
                                  normalize_output(strip_stats(compat.stderr), compat_project)],
       "lock_bytes" => [File.binread(File.join(fast_project, "Gemfile.lock")),
                       File.binread(File.join(compat_project, "Gemfile.lock"))],
-      "tree" => [tree_manifest(fast_project), tree_manifest(compat_project)]
+      "tree" => [tree_manifest(fast_project), tree_manifest(compat_project)],
+      "manifest" => [manifest_snapshot(fast_project), manifest_snapshot(compat_project)]
     }
     comparisons.each do |field, (left, right)|
       next if left == right

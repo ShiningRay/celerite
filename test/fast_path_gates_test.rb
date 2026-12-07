@@ -143,6 +143,49 @@ check("tree manifest ignores cache/log/temp but hashes installed content") do
   end
 end
 
+check("runtime manifest parity ignores only the install root and write time") do
+  Dir.mktmpdir("celerite-gate-manifest") do |root|
+    fast = File.join(root, "lock-fast")
+    compat = File.join(root, "lock-compat")
+    relative = File.join("bundle", "ruby", "4.0.0", ".celerite-runtime-manifest.json")
+    gems = [{ "name" => "json_pure", "version" => "2.6.0", "full_name" => "json_pure-2.6.0" }]
+    write = lambda do |project, generated_at, entries|
+      path = File.join(project, relative)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, JSON.generate(
+        "format" => "celerite-runtime-manifest/1",
+        "schema_version" => 2,
+        "generator" => "celerite 0.1.0",
+        "ruby_abi" => "4.0.0",
+        "platform" => Gem::Platform.local.to_s,
+        "install_root" => File.join(project, "bundle", "ruby", "4.0.0"),
+        "lockfile_digest" => "d" * 64,
+        "generated_at" => generated_at,
+        "gems" => entries
+      ))
+    end
+    write.call(fast, "2026-12-07T00:00:00Z", gems)
+    write.call(compat, "2026-12-07T00:00:01Z", gems)
+
+    assert(FastPathGates.tree_manifest(fast) == FastPathGates.tree_manifest(compat),
+      "byte tree must not hash the volatile runtime manifest")
+    assert(FastPathGates.manifest_snapshot(fast) == FastPathGates.manifest_snapshot(compat),
+      "normalized manifests of two identical installs must match")
+
+    write.call(compat, "2026-12-07T00:00:01Z", gems + [{ "name" => "rake", "version" => "13.0.0", "full_name" => "rake-13.0.0" }])
+    assert(FastPathGates.manifest_snapshot(fast) != FastPathGates.manifest_snapshot(compat),
+      "gem set change in the manifest was not detected")
+
+    write.call(compat, "2026-12-07T00:00:01Z", gems)
+    path = File.join(compat, relative)
+    record = JSON.parse(File.read(path))
+    record["install_root"] = File.join(root, "other", "bundle", "ruby", "4.0.0")
+    File.write(path, JSON.generate(record))
+    assert(FastPathGates.manifest_snapshot(fast) != FastPathGates.manifest_snapshot(compat),
+      "install root outside the project must not be normalized away")
+  end
+end
+
 check("lock byte and comment mutations change raw bytes") do
   Dir.mktmpdir("celerite-gate-lock") do |project|
     path = File.join(project, "Gemfile.lock")
