@@ -62,8 +62,11 @@ private def bad_credentials_message : String
   "Please double-check your credentials and correct them.\n"
 end
 
+# S2b: the compact index answered 403 and the legacy fallback also failed; the
+# message names both sources and keeps the legacy URI attribution.
 private def forbidden_message(port : Int32) : String
-  "Access token could not be authenticated for http://127.0.0.1:#{port}/.\n" \
+  "compact index returned 403 for http://127.0.0.1:#{port}/; " \
+  "legacy index unavailable: Access token could not be authenticated for http://127.0.0.1:#{port}/.\n" \
   "Make sure it's valid and has the necessary scopes configured.\n"
 end
 
@@ -105,8 +108,9 @@ describe "private source authentication errors" do
           code.should eq(17)
           # fetcher/compact_index.rb L9-23: the compact index swallows the 403
           # and the legacy index logs its own fetch line before reporting it.
+          # The index fetcher writes one line, not the API fetcher's blank line.
           out.should eq(
-            auth_stdout(dir) + "Fetching source index from http://127.0.0.1:#{port}/\n\n"
+            auth_stdout(dir) + "Fetching source index from http://127.0.0.1:#{port}/\n"
           )
           err.should eq(forbidden_message(port))
         end

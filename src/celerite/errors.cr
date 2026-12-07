@@ -341,6 +341,24 @@ module Celerite
     end
   end
 
+  # L107b S2b: the compact index answered 403 and the legacy fallback then
+  # failed too. The reference would report the legacy fetcher's own
+  # `AuthenticationForbiddenError`, but that hides which source was tried
+  # first; this message keeps both failures distinguishable while preserving
+  # the HTTPError status (17) and `C-M7-5-015` source-URI attribution.
+  class LegacyIndexFallbackError < Error
+    def status_code : Int32
+      17
+    end
+
+    # Both source failures are already split into clauses and must stay
+    # greppable verbatim; re-wrapping would break the "compact index returned
+    # 403" / "legacy index unavailable" markers.
+    def wrap? : Bool
+      false
+    end
+  end
+
   # Bundler::PermissionError (errors.rb:94-128, status 23): a filesystem
   # operation was denied. The reference raises this from
   # `SharedHelpers#filesystem_access` (shared_helpers.rb:105-127) and the lock

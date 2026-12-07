@@ -73,9 +73,12 @@ private def with_forbidden_server_401(&)
   end
 end
 
+# S2b: the compact index answers 403 first, then the legacy index answers 403
+# too. The failure keeps both sources visible instead of only the legacy one.
 private def forbidden_message(port : Int32) : String
-  "Access token could not be authenticated for http://127.0.0.1:#{port}/.\n" +
-    "Make sure it's valid and has the necessary scopes configured.\n"
+  "compact index returned 403 for http://127.0.0.1:#{port}/; " \
+  "legacy index unavailable: Access token could not be authenticated for http://127.0.0.1:#{port}/.\n" \
+  "Make sure it's valid and has the necessary scopes configured.\n"
 end
 
 describe "M7(5) 403 responses" do
@@ -89,8 +92,9 @@ describe "M7(5) 403 responses" do
             code.should eq(17)
             err.should_not contain("celerite internal error")
             err.should eq(forbidden_message(port))
-            # The legacy fallback logs its own fetch line and a blank line.
-            out.should eq("Fetching source index from http://127.0.0.1:#{port}/\n\n")
+            # The legacy fallback logs its own fetch line; the index fetcher
+            # does not add the API fetcher's trailing blank line.
+            out.should eq("Fetching source index from http://127.0.0.1:#{port}/\n")
           end
         end
       end

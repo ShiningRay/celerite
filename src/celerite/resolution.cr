@@ -321,6 +321,11 @@ module Celerite
     # materialized quick specs survive the whole command.
     @legacy_index_specs_cache : Hash(Tuple(String, String), Array(Resolver::IndexSpec))?
     @legacy_sources : Hash(String, LegacyIndexSource)?
+    # Remotes whose compact index answered 403 once. The reference drops the
+    # compact fetcher after the first failed request (`fetcher.rb#fetch_specs`),
+    # so later names go straight to the legacy index instead of repeating a
+    # doomed `/versions` or `/info` request per gem (S2b).
+    @compact_forbidden_remotes = Set(String).new
     @plugin_specs_cache : Hash(String, Array(Resolver::IndexSpec))?
     @default_gem_specs_cache : Hash(String, Resolver::IndexSpec?)?
     # Cooldown exclusions (name, version, created_at unix seconds, source
@@ -346,8 +351,7 @@ module Celerite
     # (`specs.4.8.gz` + `quick/...gemspec.rz`) instead of the compact index,
     # matching the reference's `Bundler::Fetcher` selection
     # (`fetcher.rb:271-294`). A `file:` remote takes that path regardless
-    # (design L107b). The 403 fallback into this path is S2b and is not wired
-    # here.
+    # (design L107b); a compact 403 joins it through the fallback below (S2b).
     property full_index : Bool = false
 
     # Progress output for "Fetching source index..." / "Resolving dependencies..."
@@ -1206,7 +1210,8 @@ module Celerite
       remote = requested_remote || remote_for(name)
       # `--full-index` or any `file:` remote: the reference's fetcher picks
       # `Bundler::Fetcher::Index`, never the compact index (`fetcher.rb`).
-      return legacy_index_specs(name, remote) if legacy_index?(remote)
+      # A remote that already answered 403 is in the same state (S2b).
+      return legacy_index_specs(name, remote) if legacy_index?(remote) || @compact_forbidden_remotes.includes?(remote)
       key = {name, remote}
       cache = @index_specs_cache ||= {} of Tuple(String, String) => Array(Resolver::IndexSpec)
       cache[key] ||= begin
@@ -1241,12 +1246,28 @@ module Celerite
         raise ex
       rescue ex : Celerite::AuthenticationForbiddenError
         # The compact index answered 403. `compact_index_request` swallows that
-        # and the reference falls back to the legacy index, which logs its own
-        # fetch line before the 403 is reported with the source URI
-        # (fetcher/compact_index.rb L9-23, fetcher/index.rb L14-19).
-        @progress.puts "Fetching source index from #{URICredentialsFilter.credential_filtered_uri(remote)}"
-        @progress.puts ""
-        raise ex
+        # (fetcher/compact_index.rb L9-23), drops the compact fetcher, and the
+        # reference then reads the same source through `Bundler::Fetcher::Index`
+        # (fetcher.rb#fetch_specs, fetcher/index.rb L8-22). Remember the remote
+        # so later names skip the compact index too, then reuse the S2a legacy
+        # path (`specs.4.8.gz` + quick gemspecs). Only 403 lands here: 401 is
+        # fatal in the reference (`FAIL_ERRORS`) and payload corruption is a
+        # parse failure, neither an availability signal.
+        @compact_forbidden_remotes << remote
+        if Commands.verbose_debug?
+          @progress.puts "could not fetch from the compact index, trying the full index"
+        end
+        begin
+          legacy_index_specs(name, remote)
+        rescue legacy_ex : Celerite::Error
+          # Both sources failed. Keep each failure distinguishable instead of
+          # reporting only the legacy one; the source URI still attributes the
+          # error (`C-M7-5-015`) and the status stays 17.
+          raise LegacyIndexFallbackError.new(
+            "compact index returned 403 for #{URICredentialsFilter.credential_filtered_uri(remote)}; " \
+            "legacy index unavailable: #{legacy_ex.message}"
+          )
+        end
       rescue ex : Celerite::VersionError
         raise LockfileError.new("bad compact index data for #{name}: #{ex.message}")
       end
