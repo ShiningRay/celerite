@@ -49,6 +49,18 @@ private def with_cooldown_index(& : String ->) : Nil
   end
 end
 
+# Two independent loopback indexes for multi-source Gemfiles (task-589).
+private def with_two_cooldown_indexes(& : String, String ->) : Nil
+  primary = CooldownIndexServer.new(cooldown_index_root)
+  scoped = CooldownIndexServer.new(cooldown_index_root)
+  begin
+    yield "http://127.0.0.1:#{primary.port}", "http://127.0.0.1:#{scoped.port}"
+  ensure
+    primary.close
+    scoped.close
+  end
+end
+
 # Builds the project in an isolated directory, evaluates the Gemfile through
 # the pinned Ruby bridge and resolves with the legacy index path so candidate
 # collection goes through `index_specs_from_remote` (where cooldown filters).
@@ -84,6 +96,24 @@ end
 
 private def cooldemo_gemfile(remote : String) : String
   %(source "#{remote}"\n\ngem "cooldemo"\n)
+end
+
+# Gemfile-level `cooldown:` on the global rubygems source. Measured on the
+# pinned 4.0.24 reference: `source "...", cooldown: N` is accepted, filters
+# the window, and loses to both `.bundle/config` and `--cooldown`
+# (`.tmp-t589/reference-results.jsonl` cases A2/B/F/G/H/I).
+private def cooldown_source_gemfile(remote : String, days : Int32) : String
+  %(source "#{remote}", cooldown: #{days}\n\ngem "cooldemo"\n)
+end
+
+# Multi-source Gemfile: the cooldown sits on the source that actually hosts
+# the gem, not on the primary rubygems source. Measured on the pinned 4.0.24
+# reference (`.tmp-t589/reference-multisource-results.jsonl`): scoped source
+# cooldown filters the window (M1), no cooldown resolutions 2.0.0 (M2),
+# `--cooldown=0` wins (M3), and a cooldown on the primary source does not
+# leak into the scoped source (M4).
+private def scoped_source_cooldown_gemfile(primary : String, scoped : String, days : Int32) : String
+  %(source "#{primary}"\nsource "#{scoped}", cooldown: #{days} do\n  gem "cooldemo"\nend\n)
 end
 
 private def locked_cooldemo(remote : String, version : String = "2.0.0") : String
@@ -173,6 +203,81 @@ describe "cooldown resolution" do
           "The following gem versions were skipped by the cooldown setting:\n" \
           "  * cooldemo 2.0.0 (available in 20 days), resolved 1.0.0 instead\n"
         )
+      end
+    end
+  end
+end
+
+# `source "...", cooldown: N` is the Gemfile-level spelling of the 4.0.24
+# `cooldown` setting. The reference accepts it, applies it to the source's
+# candidates, and ranks it below `.bundle/config`/`--cooldown`
+# (`.tmp-t589/reference-results.jsonl`, cases A2, B, F, G, H, I; task-589).
+describe "source-level cooldown" do
+  it "applies the Gemfile source cooldown and keeps the in-window version out of the lock" do
+    pending! "ruby not available" unless ruby_available?
+    with_cooldown_index do |remote|
+      resolve_with_cooldown(remote, cooldown_source_gemfile(remote, 30)) do |resolution|
+        specs = resolution.resolve!
+        specs.find { |spec| spec.name == "cooldemo" }.not_nil!.version.to_s.should eq("1.0.0")
+        resolution.cooldown_skipped_summary.should eq(
+          [{"cooldemo", "2.0.0", "1.0.0", 20}]
+        )
+        lock = resolution.generated_lockfile.to_lock
+        lock.should contain("cooldemo (1.0.0)")
+        lock.should_not contain("cooldemo (2.0.0)")
+      end
+    end
+  end
+
+  it "lets the .bundle/config cooldown override the Gemfile source value" do
+    pending! "ruby not available" unless ruby_available?
+    with_cooldown_index do |remote|
+      resolve_with_cooldown(remote, cooldown_source_gemfile(remote, 30),
+        config: "---\nBUNDLE_COOLDOWN: \"0\"\n") do |resolution|
+        specs = resolution.resolve!
+        specs.find { |spec| spec.name == "cooldemo" }.not_nil!.version.to_s.should eq("2.0.0")
+        resolution.cooldown_skipped_summary.should be_empty
+        resolution.generated_lockfile.to_lock.should contain("cooldemo (2.0.0)")
+      end
+    end
+  end
+
+  it "lets the CLI-level cooldown override the Gemfile source value" do
+    pending! "ruby not available" unless ruby_available?
+    with_cooldown_index do |remote|
+      resolve_with_cooldown(remote, cooldown_source_gemfile(remote, 30)) do |resolution|
+        resolution.cooldown_days = 0
+        specs = resolution.resolve!
+        specs.find { |spec| spec.name == "cooldemo" }.not_nil!.version.to_s.should eq("2.0.0")
+        resolution.cooldown_skipped_summary.should be_empty
+      end
+    end
+  end
+
+  it "treats a Gemfile source cooldown of 0 as off" do
+    pending! "ruby not available" unless ruby_available?
+    with_cooldown_index do |remote|
+      resolve_with_cooldown(remote, cooldown_source_gemfile(remote, 0)) do |resolution|
+        specs = resolution.resolve!
+        specs.find { |spec| spec.name == "cooldemo" }.not_nil!.version.to_s.should eq("2.0.0")
+        resolution.cooldown_skipped_summary.should be_empty
+        resolution.generated_lockfile.to_lock.should contain("cooldemo (2.0.0)")
+      end
+    end
+  end
+
+  it "applies the scoped source's cooldown instead of the primary source's" do
+    pending! "ruby not available" unless ruby_available?
+    with_two_cooldown_indexes do |primary, scoped|
+      resolve_with_cooldown(primary, scoped_source_cooldown_gemfile(primary, scoped, 30)) do |resolution|
+        specs = resolution.resolve!
+        specs.find { |spec| spec.name == "cooldemo" }.not_nil!.version.to_s.should eq("1.0.0")
+        resolution.cooldown_skipped_summary.should eq(
+          [{"cooldemo", "2.0.0", "1.0.0", 20}]
+        )
+        lock = resolution.generated_lockfile.to_lock
+        lock.should contain("cooldemo (1.0.0)")
+        lock.should_not contain("cooldemo (2.0.0)")
       end
     end
   end

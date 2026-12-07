@@ -318,9 +318,11 @@ module Celerite
     @index_specs_cache : Hash(Tuple(String, String), Array(Resolver::IndexSpec))?
     @plugin_specs_cache : Hash(String, Array(Resolver::IndexSpec))?
     @default_gem_specs_cache : Hash(String, Resolver::IndexSpec?)?
-    # Cooldown exclusions (name, version, created_at unix seconds) recorded
-    # while building the candidate index (4.0.24 profile only).
-    @cooldown_skipped = [] of Tuple(String, String, Int64)
+    # Cooldown exclusions (name, version, created_at unix seconds, source
+    # remote) recorded while building the candidate index (4.0.24 profile
+    # only). The remote is the source the candidate came from: a scoped
+    # source carries its own `cooldown:` value (task-589).
+    @cooldown_skipped = [] of Tuple(String, String, Int64, String)
     @plan_loaded : Bool = false
     @platform_resolution_ready : Bool = false
 
@@ -886,14 +888,16 @@ module Celerite
     # days ago are excluded from candidacy (4.0.24 profile, `cooldown`
     # setting). A version already pinned in the lockfile stays exempt unless
     # the user explicitly unlocked that gem (pinned `Resolver#cooldown_excluded?`).
-    private def cooldown_excluded?(name : String, version : Gem::Version, created_at : Int64?) : Bool
+    private def cooldown_excluded?(name : String, version : Gem::Version, created_at : Int64?, remote : String) : Bool
       return false unless bridge_bundler_version.starts_with?("4.")
       # file:// (v1 marshal) indexes never carry per-version created_at in
       # the reference, so cooldown never applies there (bundle-config(1):
       # versions without the metadata remain resolvable).
       return false if primary_remote.starts_with?("file:")
-      # Precedence: CLI > config > Gemfile per-source (bundle-config(1)).
-      days = @cooldown_days || @definition.config.cooldown_days || source_cooldown(primary_remote)
+      # Precedence: CLI > config > Gemfile per-source (bundle-config(1)). The
+      # Gemfile value belongs to the source the candidate came from, not to
+      # the primary source (measured: task-589 M1/M4).
+      days = @cooldown_days || @definition.config.cooldown_days || source_cooldown(remote)
       return false if days.nil? || days <= 0
       return false if created_at.nil?
       return false if locked_specs_by_name[name]?.try { |list| list.any? { |s| s.version == version } } &&
@@ -915,13 +919,13 @@ module Celerite
     # Skipped-by-cooldown newest entries above the resolved version.
     def cooldown_skipped_summary : Array(Tuple(String, String, String, Int32))
       resolved = @resolved_specs.to_h { |s| {s.name, s} }
-      days = @cooldown_days || @definition.config.cooldown_days || source_cooldown(primary_remote) || 0
-      @cooldown_skipped.compact_map do |(name, version, created_at)|
+      @cooldown_skipped.compact_map do |(name, version, created_at, remote)|
         spec = resolved[name]?
         next if spec.nil?
         next unless Gem::Version.new(version) > spec.version
         requirement = @current_base_requirements[name]?
         next unless requirement.nil? || requirement.satisfied_by?(Gem::Version.new(version))
+        days = @cooldown_days || @definition.config.cooldown_days || source_cooldown(remote) || 0
         remaining = (days.to_i64 * 86_400 - ((@cooldown_now || Time.utc.to_unix) - created_at))
         days_left = [(remaining / 86_400.0).ceil.to_i32, 1].max
         {name, version, spec.version.to_s, days_left}
@@ -1179,9 +1183,9 @@ module Celerite
         ensure_source_index(remote)
         entries.each do |entry|
           version = Gem::Version.new(entry.version)
-          @cooldown_skipped << {name, entry.version, entry.created_at.not_nil!} if cooldown_excluded?(name, version, entry.created_at)
+          @cooldown_skipped << {name, entry.version, entry.created_at.not_nil!, remote} if cooldown_excluded?(name, version, entry.created_at, remote)
         end
-        filtered = entries.reject { |entry| cooldown_excluded?(name, Gem::Version.new(entry.version), entry.created_at) }
+        filtered = entries.reject { |entry| cooldown_excluded?(name, Gem::Version.new(entry.version), entry.created_at, remote) }
         filtered = filtered.reject { |entry| promoted_out?(name, Gem::Version.new(entry.version)) } if @version_promotion
         filtered.map do |entry|
           version = Gem::Version.new(entry.version)
