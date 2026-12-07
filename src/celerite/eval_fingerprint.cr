@@ -44,7 +44,12 @@ module Celerite
     # discovery (`dsl.rb:82` only forwards it to the generated `path` block).
     GEMSPEC_DIRECTIVE_GLOB = "{,*}.gemspec"
 
-    ROLES = %w(gemfile evalchain gemspec gemspec_candidate)
+    # `source_gemspec` is a path-source candidate (roadmap L93/B2, slice A).
+    # Those candidates are verified through `verify["sources"]` rather than as
+    # `files`, because an unreadable one must stay an ordinary miss and not turn
+    # the whole fingerprint `Broken` (the role is accepted here so a record set
+    # that ever names it is structural, not a `role:` miss).
+    ROLES = %w(gemfile evalchain gemspec gemspec_candidate source_gemspec)
 
     # A Gemfile is hashed by the bridge over the LF text the DSL evaluated
     # (`assets/bridge/server.rb` `bridge_gemfile_sha256`): on Windows `File.read`
@@ -286,6 +291,10 @@ module Celerite
           return reason
         end
 
+        if reason = source_gemspec_reason(base_dir)
+          return reason
+        end
+
         runtime_records = {
           "ruby.version"        => runtime.try(&.ruby_version),
           "ruby.patchlevel"     => runtime.try(&.patchlevel),
@@ -395,6 +404,64 @@ module Celerite
 
         return "candidate:missing" unless (recorded_paths - expected_paths).empty?
         return "candidate:extra" unless (expected_paths - recorded_paths).empty?
+        nil
+      end
+
+      # Re-expands every path source the evaluation saw with the glob the lock
+      # recorded, and compares the result with `verify["sources"]` (roadmap
+      # L93/B2, slice A). The Gemfile evaluation never reads those files, so this
+      # cannot change what the evaluation says; it only decides whether a cached
+      # evaluation may still answer. A candidate that appeared, disappeared or
+      # changed content makes the entry stale.
+      #
+      # An absent section is `record:source_gemspecs`, an ordinary miss of the
+      # same class as a missing candidate record set, so an entry written before
+      # this slice is re-evaluated once instead of being answered.
+      private def source_gemspec_reason(base_dir : String) : String?
+        sources = SourceGemspecs.parse(@verify)
+        return "record:source_gemspecs" if sources.nil?
+
+        total = 0
+        sources.each do |source|
+          case source.state
+          when "ok"
+            # Expansion and hashes are checked below.
+          when "truncated"
+            return "source_gemspec:truncated"
+          else
+            return "source_gemspec:unreadable:#{source.root}"
+          end
+
+          root = resolve(base_dir, source.root)
+          current = begin
+            SourceGemspecs.record(root, source.glob)
+          rescue
+            return "source_gemspec:unreadable:#{source.root}"
+          end
+          return "source_gemspec:unsupported:#{source.glob}" if current.nil?
+          return "source_gemspec:truncated" if current.state == "truncated"
+
+          total += current.entries.size
+          return "source_gemspec:truncated" if total > SourceGemspecs::MAX_TOTAL_ENTRIES
+
+          recorded_paths = source.entries.map { |entry| SourceGemspecs.normalize(resolve(base_dir, entry.path)) }.uniq
+          current_paths = current.entries.map(&.path).uniq
+          return "source_gemspec:candidate:extra" unless (current_paths - recorded_paths).empty?
+          return "source_gemspec:candidate:missing" unless (recorded_paths - current_paths).empty?
+
+          recorded_sha = source.entries.to_h do |entry|
+            {SourceGemspecs.normalize(resolve(base_dir, entry.path)), entry.sha256}
+          end
+          current.entries.each do |entry|
+            sha256 = recorded_sha[entry.path]?
+            next if sha256.nil?
+            # `-` is the bridge's "could not read it" column; either side being
+            # unreadable makes the recorded digest unusable, not authoritative.
+            return "source_gemspec:unreadable:#{entry.path}" if sha256 == "-" || entry.sha256 == "-"
+            return "source_gemspec:changed:#{entry.path}" unless sha256 == entry.sha256
+          end
+        end
+
         nil
       end
 

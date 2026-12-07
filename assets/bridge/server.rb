@@ -553,6 +553,118 @@ def bridge_fingerprint_gemspec_root(directory, base)
   bridge_fingerprint_relative(directory, base)
 end
 
+# --- Path-source gemspec candidates (roadmap L93, slice B2) ----------------
+#
+# A path source is re-expanded on every resolution: `Source::Path#load_spec_files`
+# globs `@glob` under the expanded path (`bundler/source/path.rb:159-179`) with
+# `DEFAULT_GLOB = "{,*,*/*}.gemspec"` (`:14`). Only genuine `gem "x", path:`
+# sources are collected here:
+#
+# * `Source::Git < Path` is excluded. Its candidate set moves with the checked
+#   out revision, not with the working tree, and the ref/glob it was locked at
+#   belong to the resolution segment (L93/B2 git part), not to this directory.
+# * `Source::Gemspec < Path` is excluded. The `gemspec` directive synthesizes
+#   that source for the Gemfile directory with the default glob, and its
+#   `{,*}.gemspec` discovery is already fingerprinted as `gemspec.candidate`
+#   (L93/B1). Counting it here would make `sub/bar.gemspec` invalidate an
+#   otherwise reusable evaluation, which B1 pins as a hit
+#   (`spec/m8_eval_fingerprint_candidates_spec.cr`, "appears in a
+#   subdirectory of the directive root").
+#
+# The effective glob comes from the LOCK, not the Gemfile: a path source's
+# `eql?` ignores the glob (`path.rb:64-68`), so editing `:glob` in the Gemfile
+# while a lock exists is silently ignored and the next resolution still reads
+# the locked value (L93/B2 e2). Fingerprinting the Gemfile's glob would describe
+# a candidate set the reference never reads. On a cold run (the lock has no
+# section for that root yet) the DSL value is what the next lock will record, so
+# it is the fallback.
+SOURCE_GEMSPECS_MAX_ENTRIES = 256
+SOURCE_GEMSPECS_MAX_TOTAL = 1024
+
+# The lockfile this evaluation has to agree with, resolved like
+# `Celerite::Definition.resolve_lockfile`: an explicit `BUNDLE_LOCKFILE`, else
+# `gems.rb` -> `gems.locked`, else `<gemfile>.lock`.
+def bridge_source_gemspecs_lockfile(gemfile)
+  configured = ENV["BUNDLE_LOCKFILE"].to_s
+  return File.expand_path(configured) unless configured.empty?
+
+  base = File.basename(gemfile)
+  return File.expand_path("gems.locked", File.dirname(gemfile)) if base == "gems.rb"
+
+  File.expand_path("#{gemfile}.lock")
+end
+
+# `root (absolute, '/'-separated) => glob` for every path source the lock
+# records. An unreadable or unparsable lock contributes nothing: the callers
+# then fall back to the DSL glob, exactly like a cold resolution would.
+def bridge_source_gemspecs_lock_globs(gemfile)
+  path = bridge_source_gemspecs_lockfile(gemfile)
+  return {} unless File.file?(path)
+
+  base = File.dirname(bridge_fingerprint_path(gemfile))
+  parser = Bundler::LockfileParser.new(Bundler.read_file(path))
+  globs = {}
+  parser.sources.each do |source|
+    next unless source.is_a?(Bundler::Source::Path)
+    next if source.is_a?(Bundler::Source::Git) || source.is_a?(Bundler::Source::Gemspec)
+
+    original = source.instance_variable_get(:@original_path)
+    glob = source.instance_variable_get(:@glob)
+    next unless original && glob.is_a?(String) && !glob.empty?
+
+    globs[bridge_fingerprint_path(File.expand_path(original.to_s, base))] = glob
+  end
+  globs
+rescue StandardError, ScriptError
+  {}
+end
+
+# One entry per path source, in a stable order (`root`, then `glob`):
+# `{"root", "glob", "state", "entries" => [{"path", "sha256"}]}`. `state` is
+# `ok`, `truncated` (the source exceeds the per-source or global cap, so no
+# candidate is claimed) or `unreadable` (a protected Bundler method or the glob
+# itself failed). A candidate whose content cannot be read keeps `sha256` `-`:
+# the native side treats that as a miss, never as a usable digest.
+def bridge_fingerprint_source_gemspecs(builder, gemfile)
+  list = Array(builder.instance_variable_get(:@sources)&.path_sources)
+  list = list.select { |source| source.is_a?(Bundler::Source::Path) }
+  list = list.reject do |source|
+    source.is_a?(Bundler::Source::Git) || source.is_a?(Bundler::Source::Gemspec)
+  end
+  lock_globs = bridge_source_gemspecs_lock_globs(gemfile)
+  total = 0
+  records = list.map do |source|
+    record, count = bridge_fingerprint_one_source_gemspecs(source, lock_globs, total)
+    total += count
+    record
+  end
+  records.sort_by { |record| [record["root"], record["glob"]] }
+end
+
+def bridge_fingerprint_one_source_gemspecs(source, lock_globs, total)
+  root = "-"
+  glob = "-"
+  begin
+    root = bridge_fingerprint_path(source.send(:expanded_original_path))
+    glob = lock_globs.fetch(root) { source.instance_variable_get(:@glob) }
+    glob = "{,*,*/*}.gemspec" unless glob.is_a?(String) && !glob.empty?
+    paths = Dir.glob(File.join(root, glob))
+               .select { |path| File.file?(path) }
+               .map { |path| bridge_fingerprint_path(path) }
+               .uniq.sort
+    if paths.length > SOURCE_GEMSPECS_MAX_ENTRIES || total + paths.length > SOURCE_GEMSPECS_MAX_TOTAL
+      return [{ "root" => root, "glob" => glob, "state" => "truncated", "entries" => [] }, 0]
+    end
+
+    entries = paths.map do |path|
+      { "path" => path, "sha256" => bridge_fingerprint_file_sha256(path) }
+    end
+    [{ "root" => root, "glob" => glob, "state" => "ok", "entries" => entries }, paths.length]
+  rescue StandardError
+    [{ "root" => root, "glob" => glob, "state" => "unreadable", "entries" => [] }, 0]
+  end
+end
+
 # --- Evaluation cache state (roadmap L162, slice F3) ------------------------
 #
 # The cache may reuse an evaluation only when the bridge can show that the
@@ -943,12 +1055,17 @@ def bridge_fingerprint(builder, gemfile, contents)
 
   state, state_reason = bridge_fingerprint_state(gemfile, contents, chain, gemspecs, candidates)
 
+  # Path-source candidates are recorded in `verify` only: the evaluation never
+  # reads them, so the `celerite-eval-v1` text has to stay exactly what it was
+  # before this slice (a GEM-only project must stay byte-identical).
+  source_gemspecs = bridge_fingerprint_source_gemspecs(builder, gemfile)
+
   {
     "text" => text,
     "digest" => Digest::SHA256.hexdigest(text),
     "state" => state,
     "state_reason" => state_reason,
-    "verify" => { "files" => verify_files },
+    "verify" => { "files" => verify_files, "sources" => source_gemspecs },
   }
 end
 

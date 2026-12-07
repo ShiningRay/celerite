@@ -399,6 +399,7 @@ module Celerite
       private def self.discard_persisted?(reason : String) : Bool
         return true if Celerite::EvalFingerprint.broken_reason?(reason)
         return true if reason.starts_with?("sha256:") || reason.starts_with?("missing:")
+        return true if reason == "record:source_gemspecs"
         {"format", "digest", "state", "gemfile", "unreadable"}.includes?(reason)
       end
 
