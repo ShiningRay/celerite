@@ -1495,23 +1495,73 @@ module Celerite
       # dependency check and before the dylib scan. Diagnose has no `--host`, so
       # the report always targets the default host.
       doctor_ssl(stdout, stderr, [] of String, quiet: quiet) if ssl
-      # `diagnose.rb:86-96`: every `**/*.bundle` file makes `dylibs` warn on
-      # non-darwin/linux hosts (one warning per file) and return an empty list.
-      # Crystal's `File.join` uses `\` on Windows, which `Dir.glob` does not
-      # understand, so the pattern is built with forward slashes.
+      # `diagnose.rb:86-96`: every `**/*.bundle` file is handed to the Ruby
+      # loader (`Fiddle.dlopen`) and a failure is collected per gem. The
+      # reference wraps this in `dylibs`, which on Windows only warns; Celerite
+      # probes the extension itself on every host (divergence documented in
+      # `docs/roadmap-evidence/M7-doctor-diagnostics.md`). Crystal's `File.join`
+      # uses `\` on Windows, which `Dir.glob` does not understand, so the
+      # pattern is built with forward slashes.
+      candidates = [] of NamedTuple(name: String, path: String)
       locked_specs.each do |spec|
         gem_dir = installed_gem_dir(definition, spec, lockfile)
         next unless gem_dir && Dir.exists?(gem_dir)
         pattern = "#{gem_dir.gsub('\\', "/")}/**/*.bundle"
-        Dir.glob(pattern).each do
-          stderr.puts "Dynamic library check not supported on this platform."
+        Dir.glob(pattern).each { |path| candidates << {name: spec.name, path: path} }
+      end
+      broken_bundles = [] of NamedTuple(name: String, path: String, error: String?)
+      unless candidates.empty?
+        bridge = Bridge::Client.shared
+        begin
+          broken_bundles = bridge.doctor_bundle_check(candidates).select { |entry| entry[:error] }
+        ensure
+          bridge.close
         end
       end
-      # `check_home_permissions` warnings (broken links, foreign ownership,
-      # non-writable files) could not be triggered in this environment; see
-      # the compat report's task-53 section.
-      stdout.puts "No issues found with the installed bundle" unless quiet
+      # `diagnose.rb:98,115-124`: dangling symlinks under the install path only
+      # warn and suppress the clean-bundle line; they do not raise. The other
+      # `check_home_permissions` categories (readable/unreadable files owned by
+      # another user, unreadable files) cannot be triggered on this single-user
+      # host; they remain a documented claim boundary.
+      home_links = dangling_bundle_links(InstallPaths.install_path(definition.config))
+      unless home_links.empty?
+        stderr.puts "Broken links exist in the Bundler home. Please report them to the offending gem's upstream repo. These files are:"
+        home_links.each { |path| stderr.puts " - #{path}" }
+      end
+      # `diagnose.rb:100-107`: the message is the header plus one sorted line
+      # per failing extension, and `errors.rb:35` maps ProductionError to 16.
+      unless broken_bundles.empty?
+        message = String.build do |io|
+          io << "The following gems are missing OS dependencies:"
+          broken_bundles.map { |entry| "\n * #{entry[:name]}: #{entry[:path].gsub('\\', "/")}" }.sort.each { |line| io << line }
+        end
+        raise ProductionError.new(message)
+      end
+      stdout.puts "No issues found with the installed bundle" if home_links.empty? && !quiet
       0
+    end
+
+    # `diagnose.rb:115-124`: `Find.find(Bundler.bundle_path)` reports every
+    # entry `File.exist?` cannot resolve, i.e. a symlink whose target is gone.
+    # Symlinked directories are not descended into, matching `Find.find`'s
+    # `lstat` check. Paths are printed with `/` like Ruby's `File.join` and
+    # sorted for a stable report.
+    private def self.dangling_bundle_links(root : String) : Array(String)
+      links = [] of String
+      return links unless Dir.exists?(root)
+      pending = [root]
+      until pending.empty?
+        dir = pending.pop
+        Dir.each_child(dir) do |entry|
+          path = File.join(dir, entry)
+          if File.symlink?(path)
+            links << path.gsub('\\', "/") unless File.exists?(path)
+          elsif File.directory?(path)
+            pending << path
+          end
+        end
+      end
+      links.sort
     end
 
     # `cli/doctor/ssl.rb`: prints the interpreter's OpenSSL build, probes

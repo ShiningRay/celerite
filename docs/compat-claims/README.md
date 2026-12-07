@@ -177,11 +177,12 @@
 | C-M7-3-028 | `bundle issue` 在只有 Gemfile、无锁文件时正常解析、写锁并给 `No issues found...` | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential issue-no-lockfile'` |
 | C-M7-3-029 | `env` 与 `issue` 共用 Gemfile 段与 `<No <abs> found>` 占位 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_issue_report_spec.cr'` |
 | C-M7-3-030 | 无 Gemfile 时参考 `issue` 回溯宿主机 user config，双方输出不可逐字比对 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential issue-no-gemfile'；等价环境 A/B：按差分 'isolated_env…` |
-| C-M7-3-031 | `doctor` 的完整诊断面（home 权限、路径组件、Gem path 规则）未实现 | 未实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential doctor-no-lockfile'` |
+| C-M7-3-031 | `doctor` 的完整诊断面（home 权限、路径组件、Gem path 规则）部分实现 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential doctor-no-lockfile doctor-diagnose-windows d…` |
 | C-M7-3-032 | `help` 与 `<cmd> --help` 渲染参考自带的 `.ronn` 手册页 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential help-install'` |
 | C-M7-3-033 | 无手册页的命令回退 Thor `command_help`，本命令 option 表未复刻 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential help-tree-fallback'` |
 | C-M7-3-034 | `env` 的 OpenSSL 块按解释器加载情况打印 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_env_output_spec.cr'` |
 | C-M7-3-035 | `env` 的多 `gemspec` 指令按 Gemfile 求值序输出且不去重，已钉住 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential env-gemspec-multi'（stdout 逐字含 '### aaa.gemsp…` |
+| C-M7-3-036 | `doctor` 汇总坏 `*.bundle` 并以 status 16 退出、报告断链符号链接 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_doctor_diagnose_spec.cr'（9 examples, 0 failures，…` |
 | C-M7-4-001 | 配置 `mirror.<url>` 后抓取先走镜像，镜像失败再回退原 remote | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_download_settings_spec.cr'；'crystal spec spec/co…` |
 | C-M7-4-002 | `mirror.<url>.fallback_timeout` 按 Bundler 语义解析：true→0.1 秒、false→0、其余按 `to_i` 整数截断 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_download_settings_spec.cr'` |
 | C-M7-4-003 | HTTP 代理按 `http_proxy`/`HTTP_PROXY` 或 config `proxy` 生效：http 用绝对 URI 请求行，https 先 CONNECT 建隧道 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_proxy_spec.cr'` |
@@ -419,5 +420,5 @@
 | C-cross-014 | `GemfileNotFound` 消息按统一的 `word_wrap` 折行：短路径单行、超列宽折行，与参考三形态逐字一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'；'crystal spec spec/m7…` |
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 
-合计 307 条断言（已实现 261 · 已声明差异 35 · 未实现 3 · 未验证 3 · 已取代 5）。
+合计 308 条断言（已实现 262 · 已声明差异 36 · 未实现 2 · 未验证 3 · 已取代 5）。
 <!-- END GENERATED INDEX -->

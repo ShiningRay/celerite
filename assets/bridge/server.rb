@@ -1209,6 +1209,49 @@ rescue Exception => e # rubocop:disable Lint/RescueException — mirror Explanat
   }
 end
 
+# `cli/doctor/diagnose.rb:59-65,83-96`: the reference probes each dynamic
+# library that `ldd`/`otool` reports for the gem's `**/*.bundle` files with
+# `Fiddle.dlopen` and keeps the ones that raise `Fiddle::DLError`. The reference
+# skips this on Windows because `dylibs` (`:41-53`) only supports darwin/linux/
+# solaris/bsd; Celerite probes the extension files themselves on every host, so
+# a corrupt `.bundle` is reported instead of a platform warning (see
+# `docs/roadmap-evidence/M7-doctor-diagnostics.md` for the divergence).
+# The raised class/message is kept rather than reduced to a boolean so a loader
+# failure is never silently dropped.
+# `diagnose.rb:59-65` needs `Fiddle` only to load the libraries an extension
+# bundle links against; the bridge therefore loads it lazily. Ruby 4.0 ships
+# `fiddle` as a bundled gem, so an isolated `GEM_PATH` (Bundler's own
+# `bundle exec`, the differential sandboxes) hides it even though the library
+# lives inside the interpreter; recover the interpreter's copy before failing.
+def load_fiddle!
+  return if defined?(Fiddle)
+
+  begin
+    require "fiddle"
+  rescue LoadError
+    bundled = Dir.glob(File.join(RbConfig::CONFIG["rubylibprefix"], "gems", "*", "gems", "fiddle-*", "lib"))
+    raise if bundled.empty?
+
+    $LOAD_PATH.unshift(*bundled)
+    require "fiddle"
+  end
+end
+
+def op_doctor_bundle_check(payload)
+  load_fiddle!
+  Array(payload["items"]).map do |item|
+    name = item["name"].to_s
+    path = item["path"].to_s
+    error = begin
+      Fiddle.dlopen(path)
+      nil
+    rescue Exception => e # rubocop:disable Lint/RescueException — the probe reports every load failure
+      "#{e.class}: #{e.message}"
+    end
+    { "name" => name, "path" => path, "error" => error }
+  end
+end
+
 # --- Bridge spec cache (roadmap L177, task-450) -----------------------------
 # Five ops need the same `Gem::Specification` for the `.gem` they work on, and
 # `Gem::Package#spec` verifies the whole package when it holds none
@@ -1936,6 +1979,7 @@ def bridge_dispatch(id, op, payload, proto)
     when "default_gem_spec" then op_default_gem_spec(payload)
     when "ssl_openssl_versions" then op_ssl_openssl_versions(payload)
     when "ssl_probe" then op_ssl_probe(payload)
+    when "doctor_bundle_check" then op_doctor_bundle_check(payload)
            else
              return bridge_error(id, "UnknownOp", "unknown bridge op #{op.inspect}", proto: proto)
            end

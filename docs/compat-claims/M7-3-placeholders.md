@@ -302,16 +302,16 @@
 - 生效：task-49（哈希未记录（evidence 未记））
 - 取代：task-210 按 task-206 实测改判「已实现」：原 deferred 理由「无 Gemfile 时回溯宿主机 user config、不可逐字比对」在 harness 等价环境下不复现（两侧 stdout 归一后逐字相等）。
 
-## C-M7-3-031 `doctor` 的完整诊断面（home 权限、路径组件、Gem path 规则）未实现
+## C-M7-3-031 `doctor` 的完整诊断面（home 权限、路径组件、Gem path 规则）部分实现
 
-- 状态：未实现
+- 状态：已声明差异
 - 参考行为（4.0.24）：`bundler/cli/doctor.rb:16-19` 的 `diagnose` 在 `require_relative "doctor/diagnose"` 后调 `Diagnose.new(options).run`。`cli/doctor/diagnose.rb:77-110` 的 `run` 依次执行：`settings.validate!`（`:79`）→ `check!`（`:80`，定义 `:67-70`，转调 `Bundler::CLI::Check`）→ `--ssl` 时 `diagnose_ssl`（`:81`，定义 `:72-75`）→ 遍历 `definition.specs` 对每个 `**/*.bundle` 取 dylibs 并 `lookup_with_fiddle`（`:83-96`；dylibs `:41-53`，Windows 等平台只 warn "Dynamic library check not supported on this platform." 并返回空）→ `check_home_permissions`（`:98` 调用、`:115-165` 定义：坏链、他人所有但可读、他人所有且不可读、不可读四类 warn 并置 `ok=false`）→ 有坏链时 `raise ProductionError`（`:107`），否则 `permissions_valid` 时打 `No issues found with the installed bundle`（`:109`）。
-- 我方行为：`src/celerite/cli/commands_surface.cr:1351`（`doctor` 命令）与 `:1455` 的 `doctor_report` 只覆盖依赖满足与缺失、锁写入、`--ssl` 报告与 `*.bundle` 平台警告；`:1502-1504` 注释自认 `check_home_permissions` 警告在本环境未实现。
-- 判据：`bash script/differential doctor-no-lockfile`
-- 边界：`--verbose` 分层未对齐；`doctor <域>` 的值域校验未覆盖；`check_home_permissions` 在本环境无法触发。
+- 我方行为：`src/celerite/cli/commands_surface.cr:1351`（`doctor` 命令）与 `:1462` 的 `doctor_report` 覆盖依赖满足与缺失、锁写入、`--ssl`、坏 `*.bundle` 汇总（`:1531-1539` 抛 `ProductionError`，status 16）与断链符号链接告警（`:1521-1530`、`:1544-1565`）；`:1521-1525` 注释标明 `check_home_permissions` 另三类告警为边界。
+- 判据：`bash script/differential doctor-no-lockfile doctor-diagnose-windows doctor-quiet`；`crystal spec spec/m7_doctor_diagnose_spec.cr`
+- 边界：余下未实现面为已声明差异——`check_home_permissions` 的他人所有可读、他人所有不可读、不可读三类在本机单用户环境无法触发，代码留桩注释；`--verbose` 分层未对齐；`doctor <域>` 的值域校验未覆盖。
 - 归属：本行（M7-3）文字未点名 doctor，首辅裁定迁出本行闭合判据，作为独立待办。
-- 生效：task-49（哈希未记录（evidence 未记））
-- 取代：task-210 按 4.0.24 实测重写参考锚点：删除 4.0.24 全树不存在的 `check_path_components` / `check_gem_path`（4.0.24 只有 `cli/doctor/diagnose.rb:98`、`:115` 的 `check_home_permissions`），并补「归属」行。
+- 生效：task-49（哈希未记录（evidence 未记））；task-555（`docs/roadmap-evidence/M7-doctor-diagnostics.md`）
+- 取代：task-210 按 4.0.24 实测重写参考锚点：删除 4.0.24 全树不存在的 `check_path_components` / `check_gem_path`（4.0.24 只有 `cli/doctor/diagnose.rb:98`、`:115` 的 `check_home_permissions`），并补「归属」行；task-555 按 `diagnose.rb:83-107`、`:115-124` 实现坏 bundle 汇总（status 16）与断链告警，状态由「未实现」改「已声明差异」（判据词表无「部分实现」，标题保留部分实现语义，已实现部分见 C-M7-3-036）。
 
 ## C-M7-3-032 `help` 与 `<cmd> --help` 渲染参考自带的 `.ronn` 手册页
 
@@ -351,4 +351,15 @@
 - 判据：`bash script/differential env-gemspec-multi`（stdout 逐字含 `### aaa.gemspec` / `### zzz.gemspec` / `### aaa.gemspec`，stderr 逐字含重复依赖警告）；`crystal spec spec/m7_env_multi_gemspec_spec.cr`（2 examples, 0 failures）
 - 边界：同一目录放多个 `.gemspec` 且 `gemspec` 指令未给 `:name` 时，参考在 `bundler/dsl.rb:96-97` 抛 `There are multiple gemspecs at <path>. Please use the :name option to specify which one should be used`；该错误路径与 2.7.2 profile 均未验证。本项无 `src/` 改动，反假绿由 `gem-questionnaire` 承担
 - 生效：task-189（提交见 `docs/compat-evidence/2026-11-23.md`）
+- 取代：无
+
+## C-M7-3-036 `doctor` 汇总坏 `*.bundle` 并以 status 16 退出、报告断链符号链接
+
+- 状态：已实现
+- 参考行为（4.0.24）：`bundler/cli/doctor/diagnose.rb:83-96` 遍历 `definition.specs` 的 `**/*.bundle`，经 `dylibs`（`:41-53`）与 `lookup_with_fiddle`（`:55-66`，`Fiddle.dlopen`）探测，失败项进 `broken_links`；`:100-107` 非空时 `raise ProductionError`（`errors.rb:35`，status 16），`friendly_errors.rb:35` 以 `wrap: true` 输出 `The following gems are missing OS dependencies:` 与逐行 `<gem>: <path>`；`:98`、`:115-124` 的 `check_home_permissions` 用 `Find.find(Bundler.bundle_path)` 找断链符号链接，打 `Broken links exist in the Bundler home. Please report them to the offending gem's upstream repo. These files:` + ` - <path>` 并抑制成功行。`dylibs` 在 Windows 只 warn `Dynamic library check not supported on this platform.` 并返回空表，故参考在 Windows 不会触发坏 bundle 汇总。
+- 我方行为：`src/celerite/cli/commands_surface.cr:1498-1520` 用 `Dir.glob("<gem_dir>/**/*.bundle")` 收集候选并调桥 `doctor_bundle_check`（`src/celerite/bridge/client.cr:1370-1389`；桥侧 `assets/bridge/server.rb:1240-1252` 逐项真实 `Fiddle.dlopen`，`:1221-1238` 在隔离 `GEM_PATH` 下回退加载解释器自带 fiddle）；`:1531-1539` 拼参考原文案（排序）后抛 `ProductionError`（`src/celerite/errors.cr:269-278`，status 16）；`:1521-1530`、`:1544-1565` 遍历 `InstallPaths.install_path` 报告断链并抑制成功行；`:1540` 干净 bundle 仍打 `No issues found with the installed bundle` 且 exit 0，`--quiet` 语义不变。
+- 判据：`crystal spec spec/m7_doctor_diagnose_spec.cr`（9 examples, 0 failures，含坏 bundle exit 16、`--quiet` 保持 16、断链告警、干净 bundle exit 0）；手动参考对照与红/绿原文见 `docs/roadmap-evidence/M7-doctor-diagnostics.md`
+- 边界：参考在 Windows 不 dlopen，坏 bundle 汇总在该平台是 celerite 单侧行为（差异已记录）；参考扫 `Bundler.bundle_path`（`<install_path>/ruby/<abi>`），本实现扫整个 install path，属超集；`check_home_permissions` 另三类（他人所有可读/不可读、不可读）与 `--verbose` 分层、`doctor <域>` 值域仍不覆盖；参考对不存在的 bundle path 抛 `Errno::ENOENT`，本实现容忍缺失。
+- 归属：M7-3 独立待办（由 C-M7-3-031 拆出）
+- 生效：task-555（`docs/roadmap-evidence/M7-doctor-diagnostics.md`）
 - 取代：无

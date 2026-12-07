@@ -1363,6 +1363,31 @@ module Celerite
         }
       end
 
+      # `cli/doctor/diagnose.rb:59-65,83-96`: `Fiddle.dlopen` every candidate
+      # extension file. The bridge reports the loader's error class/message
+      # instead of the reference's bare boolean, so the caller can surface a
+      # failed probe rather than silently treating it as loadable.
+      def doctor_bundle_check(items : Array(NamedTuple(name: String, path: String))) : Array(NamedTuple(name: String, path: String, error: String?))
+        items_json = JSON.build do |json|
+          json.array do
+            items.each do |item|
+              json.object do
+                json.field "name", item[:name]
+                json.field "path", item[:path]
+              end
+            end
+          end
+        end
+        result = request("doctor_bundle_check", {"items" => JSON.parse(items_json)} of String => JSON::Any)
+        result.as_a.map do |entry|
+          {
+            name:  entry["name"].as_s,
+            path:  entry["path"].as_s,
+            error: entry["error"]?.try(&.as_s?),
+          }
+        end
+      end
+
       def write_installed_spec(gem_path : String, destination : String, gem_dir : String, unpack : Bool = false, metadata_yaml : String? = nil) : JSON::Any
         payload = {
           "gem_path"    => gem_path,
