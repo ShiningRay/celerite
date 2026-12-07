@@ -18,10 +18,13 @@ module Celerite
   # and refuses glob shapes whose Ruby semantics it cannot reproduce:
   #
   # * `{,*,*/*}.gemspec` and `{,*}.gemspec` are supported. They are the shapes
-  #   Bundler hands a path source (`DEFAULT_GLOB`, `bundler/source/path.rb:14`),
-  #   and `Dir.children` plus `EvalFingerprint.gemspec_candidate_name?`
-  #   reproduce them exactly: one and two levels, no dotfiles, and the
-  #   platform's case rules (Windows folds, POSIX does not).
+  #   Bundler hands a path source (`DEFAULT_GLOB`, `bundler/source/path.rb:14`).
+  #   The expansion is a conservative superset: it walks `Dir.children` at one
+  #   and two levels (including dot-directories) and accepts any literal
+  #   `.gemspec` candidate name the filter admits, so it may surface candidates
+  #   the bridge would not enumerate; that can only produce extra misses, never
+  #   a stale reuse. Platform case rules follow the filter (Windows folds,
+  #   POSIX does not).
   # * any other glob (a user-supplied `:glob`, or a lock written by another
   #   Bundler version) is `source_gemspec:unsupported:<glob>`. That is an
   #   ordinary cache miss, never a `Broken` entry: the evaluation is re-run
@@ -88,8 +91,10 @@ module Celerite
       digest(records) if records
     end
 
-    # Expands `root` with `glob` exactly like the bridge and hashes every
-    # candidate. `nil` means this side does not reproduce that glob shape.
+    # Expands `root` with `glob` as a conservative superset of the bridge's
+    # candidate walk and hashes every candidate it surfaces (extra candidates can
+    # only force a miss, never a stale reuse). `nil` means this side does not
+    # reproduce that glob shape.
     def self.record(root : String, glob : String) : Record?
       names = expand(root, glob)
       return nil if names.nil?

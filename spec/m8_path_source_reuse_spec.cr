@@ -3,8 +3,10 @@ require "digest/sha256"
 
 # M8 task-572 (roadmap L93/B2, slice B): a `path:` source re-resolves only when
 # the `(name, version, platform)` set or a retained spec's runtime dependency
-# set changes (`bundler/definition.rb:942-950 dependencies_eql?`). A pure
-# gemspec body change keeps the lock byte-identical and exits 0, and the
+# set changes (reference `Bundler::Definition#specs_for_source_changed?`,
+# `vendor/reference/v4.0.24/definition.rb:942-950`, which delegates to
+# `Index#dependencies_eql?`; `dependencies_eql?` is not vendored in this repo).
+# A pure gemspec body change keeps the lock byte-identical and exits 0, and the
 # candidate-set digest produced in slice A is bound into the fast-path reuse key
 # without entering the `celerite-eval-v1` document digest.
 #

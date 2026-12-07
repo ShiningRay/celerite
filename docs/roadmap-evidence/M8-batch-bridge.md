@@ -25,7 +25,7 @@
 | `console_boot.rb`（72 行） | `celerite console` 的一次性 boot（`Bundler.require` + 起 irb），不是 RPC 通道 | 文件头注释 `console_boot.rb:3-10` |
 | `plugin_command.rb`（73 行） | 一次性 helper：`--commands` 列插件命令/hook，或直接 exec 插件命令；独立进程以免污染 bridge 的 stdout | 文件头注释 `plugin_command.rb:2-9` |
 
-**`op_*` 全集（20 个，按行号）**：`op_ruby_environment:122`、`op_evaluate_gemfile:174`、`op_gemspec_paths:227`、`op_bundler_cache_file:240`、`op_installed_specs:277`、`op_default_gem_spec:317`、`op_ssl_openssl_versions:349`、`op_ssl_probe:361`、`op_read_gem_spec:392`、`op_load_installed_spec:422`、`op_write_installed_spec:456`、`op_generate_bin_stubs:489`、`op_generate_plugins:535`、`op_build_extension:556`、`op_load_gemspec_dir_specs:614`、`op_load_gemspec_dir:641`、`op_exec_plugin_hook:698`、`op_plugin_source_specs:789`、`op_plugin_source_install:827`、`op_plugin_gemfile_eval:916`。
+**`op_*` 全集（20 个，按行号）**：`op_ruby_environment:122`、`op_evaluate_gemfile:174`、`op_gemspec_paths:227`、`op_bundler_cache_file:240`、`op_installed_specs:277`、`op_default_gem_spec:317`、`op_ssl_openssl_versions:349`、`op_ssl_probe:361`、`op_read_gem_spec:392`、`op_load_installed_spec:422`、`op_write_installed_spec:456`、`op_generate_bin_stubs:489`、`op_generate_plugins:535`、`op_build_extension:556`、`op_load_gemspec_dir_specs:614`（返回 runtime dependencies，B2，task-572）、`op_load_gemspec_dir:641`、`op_exec_plugin_hook:698`、`op_plugin_source_specs:789`、`op_plugin_source_install:827`、`op_plugin_gemfile_eval:916`。
 
 **载荷形状（代表性 4 个）**：
 
