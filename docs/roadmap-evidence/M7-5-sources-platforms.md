@@ -487,3 +487,61 @@ worktree `C:\temp\celerite-t195`（基线 `e45f671`）；`PATH` 前置 `C:\msys6
 - 中断路径的参考行为只有源码锚点（`worker.rb:115-117`、`friendly_errors.rb:39-41`/`:54-60`），没有对真实 `install` 注入 Ctrl-C 的实测。
 - task-208 的 2.7.2 全量与 task-207 被中断的 4.0.24 全量都不是在含 task-214 的 HEAD 上跑的；本行勾选依赖的是夹具级双 profile PASS，不是全量差分的新基线。
 - 安装顺序仍是字典序，与参考的拓扑序不同；这条归 `C-M7-5-029` 记录已声明差异，不在本行闭合判据内。
+
+## 2026-12-07：task-537 L92/L94 勾选裁定（分诊 hanlin-t529）
+
+### 分诊来源
+
+- 分诊：hanlin-t529 在 HEAD `16777fe` 的复诊（`L81/L82/L92/L94 可勾`）指出 L92、L94 均可按字面勾选并附披露；本任务在 HEAD `df15195` 复核 claim 原文、复跑差分后落勾。
+- claim 原文状态（`docs/compat-claims/M7-5-sources-platforms.md`）：L92 侧 `C-M7-5-002`/`003`/`005` 为**已实现**、`C-M7-5-004`（submodule）为**已声明差异**；L94 侧 `C-M7-5-019`/`020`/`021`（`--local`/vendor cache）为**已实现**、`C-M7-5-030`/`031`/`036`（Linux gnu/musl、多 ABI、平台专有 gem 跨宿主）为**已声明差异**；`C-M7-9-002`（`docs/compat-claims/M7-9-rails-regression.md:15`）为**已实现**。
+- 复跑只覆盖 git 与平台/离线四类场景，**不跑全量差分**，也**不改 `src/**`**。
+
+### 复跑矩阵
+
+oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --detach C:\v537\celerite df15195`，16 字符前缀以避开主仓路径的 MAX_PATH），我方二进制 `C:\v537\celerite\bin\celerite.exe` = 在 df15195 上 `crystal build src/cli.cr -o bin/celerite.exe`（BUILD_EXIT=0，16,984,528 B，仅 2 条 `File.executable?` 弃用警告）；参考 CLI 由装具按 `BUNDLER_REF_VERSION` 选择（未设置 = 4.0.24，`2.7.2` = 2.7.2），两侧共用 `C:\Ruby40-x64` 的 Ruby 4.0.6。命令均在 `C:\v537\celerite` 下执行（`CELERITE_BIN` 指向该树二进制，`PATH` 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`），日志留档 `C:\v537\diff-4024.log`、`C:\v537\diff-272.log`（2.7.2 日志为一次性产物，跑后删除，未入库）。
+
+`bash script/differential git-tag git-glob multi-platform-lock install-local install-local-vendor-cache install-local-no-cache install-local-new-dep-not-installed`
+
+| 场景 | 归属 | 4.0.24 exit | 2.7.2 exit | 关键输出 |
+| --- | --- | --- | --- | --- |
+| `git-tag` | L92 | 0 | 0 | `PASS git-tag (exit=0)`，两侧 stdout/锁文件一致 |
+| `git-glob` | L92 | 0 | 0 | `PASS git-glob (exit=0)` |
+| `multi-platform-lock` | L94 | 0 | 0 | `PASS multi-platform-lock (exit=0)`，PLATFORMS 规范化后一致 |
+| `install-local` | L94 | 7 | 7 | `PASS install-local (exit=7)`（`--local`、`file://` 索引不可达且未安装 → 两侧同 exit 7） |
+| `install-local-vendor-cache` | L94 | 0 | 0 | `PASS install-local-vendor-cache (exit=0)`，stderr 只断言含 N10 行，无 `Fetching` |
+| `install-local-no-cache` | L94 | 7 | 7 | `PASS install-local-no-cache (exit=7)`（仅 N10 stderr 断言） |
+| `install-local-new-dep-not-installed` | L94 | 7 | 7 | `PASS install-local-new-dep-not-installed (exit=7)`，锁未被改写 |
+
+批次汇总：4.0.24 → `differential (4.0.24): 7 passed, 0 failed, 0 skipped`，`DIFF_EXIT=0`；2.7.2 → `differential (2.7.2): 7 passed, 0 failed, 0 skipped`，`DIFF_EXIT=0`。两轮均无 `FAIL`，**没有新失败**，故 L92/L94 可勾。
+
+### 括注全文（与 `docs/roadmap.md:92`、`:94` 逐字一致）
+
+- L92：
+  ```text
+  （task-537 勾选裁定，分诊 hanlin-t529，HEAD df15195：支持面 = `git:` 源可带 `ref/branch/tag/submodules/glob`，源身份比较在 `src/celerite/definition.cr:344-346`（uri/ref/branch/glob/submodules 全同才复用）、`:392-393` 读锁段同名 option；ref 解析在 `src/celerite/git_source.cr:68` `fetch`、`:90` `revision_for`，`revision_target`（`git_source.cr:161-168`）固定 branch→`refs/heads/*`、tag→`refs/tags/*`、ref 原样，`fetch` 用命名空间化 refspec（`:74`）避免同名本地 ref 误取；glob 默认 `{,*,*/*}.gemspec`（`src/celerite/resolution.cr:3499`），只有非默认 glob 才写 `glob:` 行（`:3512`）；锁 revision = `Resolution.git_lock_options`（`resolution.cr:3504-3515`）按 reference `Source::Git#to_lock` 顺序先写 `remote`、`revision`，再按 ref/branch/tag/submodules/glob 出现顺序追加；缓存 = bare mirror `<bundle_root>/cache/bundler/git/<base_name>-<sha1(uri)>/`（`git_source.cr:29-31`），仅当 `git cat-file -e <rev>` 命中 mirror（`git_source.cr:55-61`）时网络失败才降级为 `Using cached git data because of network errors:`（`:82-83`），未命中即重抛；差分复跑（task-537，`bash script/differential git-tag git-glob`，7 场景批，我方二进制由短路径 worktree `C:\v537\celerite` 在 df15195 现构）：git-tag 4.0.24 exit=0 / 2.7.2 exit=0，git-glob 4.0.24 exit=0 / 2.7.2 exit=0，两批次均 `7 passed, 0 failed, 0 skipped`（同批 5 个平台/离线场景见 L94），逐行见 `docs/roadmap-evidence/M7-5-sources-platforms.md`「task-537」节；submodule 为已声明差异（C-M7-5-004，参考侧 git ≥2.38 拒绝 `file://` transport、本机双侧不可过），我方仅按 `info.submodules == true` 渲染 `submodules: true`（`resolution.cr:3510`），`fixtures/differential/git-submodules` 未纳入本批复跑；`--branch` 与 `--ref` 同时给出时的优先级只有 `revision_target` 的固定顺序，spec 只断言源身份复用（`spec/m7_git_source_reuse_spec.cr`）、未断言双给优先级，且仓库无 git-branch/git-ref/git-revision 独立夹具——branch/ref 场景记「未复跑、仅有历史记录」，优先级仅 spec 级、无差分。**L92 勾选≠M4 验收通过**，`docs/roadmap.md:98` 仍为「未完整通过」。）
+  ```
+- L94：
+  ```text
+  （task-537 勾选裁定，分诊 hanlin-t529，HEAD df15195：平台专有 gem 的匹配/规范化在 `src/celerite/gem/platform.cr:171` `match?`、`:198` `normalized_linux_version`、`:212` `self.platform_specificity_match`，本机平台串由 `Platform.local`（`:106`）给出（`ruby 4.0.6 [x64-mingw-ucrt]`）；锁平台 = `PLATFORMS` 段序列化（`src/celerite/lockfile/model.cr:132`）与 `platform_mergeable?`（`src/celerite/resolution.cr:2975`）/`resolution.cr:3621` 复用扩展平台集共同决定，平台变体选择在 `src/celerite/resolver/source.cr:282` `select_variant`（`:239` 按 version 分组、`:252` ruby 候选顺序），判据 spec `spec/m7_platform_variant_selection_spec.cr` 与差分 `platform-variant-fail`/`multi-platform-lock`（C-M7-9-002，`docs/compat-claims/M7-9-rails-regression.md:15`：锁按已声明的本地平台变体物化、不退回 ruby 变体）；离线 cache = 默认 `<project>/vendor/cache`（`src/celerite/cli/commands_install.cr:1553` 缺省值），命中即从 vendor/cache 安装、不打印 `Fetching`、不触索引（`commands_install.cr:799-804`），本地视图由 `resolution.vendor_cache_path`（`resolution.cr:952`）、`vendor_cache_specs`（`resolution.cr:1033`）、`local_index_specs`（`resolution.cr:975`）提供，`index_specs_for` 在 `@local_only` 下直接返回本地集（`resolution.cr:1108-1116`），缺包走 `GemNotFoundError` 并以 exit 7 失败而非先写坏锁（`commands_install.cr:808-810`）；锁内校验走 CHECKSUMS 段（缺失/空条目判定 `src/celerite/definition.cr:584-607`、刷新理由 `ChecksumsRefreshReason` `:615`、条目模型 `src/celerite/lockfile/model.cr:327-335`），下载件按 SHA-256 校验、不匹配抛 `ChecksumMismatchError`（`src/celerite/downloader.cr:15`、`:118` `fetch_with_checksum`、`:161` `fetch_uncached`）；差分复跑（task-537 双 profile）：multi-platform-lock 4.0.24 exit=0 / 2.7.2 exit=0，install-local exit=7 / exit=7，install-local-vendor-cache exit=0 / exit=0，install-local-no-cache exit=7 / exit=7，install-local-new-dep-not-installed exit=7 / exit=7，两批次均 `7 passed, 0 failed, 0 skipped`（exit=7 是两侧一致的预期：`--local` 下缺包即 GemNotFound，非场景失败），逐行见 `docs/roadmap-evidence/M7-5-sources-platforms.md`「task-537」节；Linux gnu/musl、多 Ruby ABI 与平台专有 gem 跨宿主矩阵为已声明差异（C-M7-5-030/031/036）：本机只有一套 ABI 与一套平台串，`BUNDLER_REF_VERSION` 只换参考 Bundler 版本（4.0.24/2.7.2）不换 ABI，无第二宿主。**L94 勾选≠M4 验收通过**，`docs/roadmap.md:98` 仍为「未完整通过」。）
+  ```
+
+### 缺口与已声明差异
+
+- **submodule 端到端（C-M7-5-004，已声明差异）**：参考侧 git ≥2.38 拒绝 `file://` transport（`fatal: transport 'file' not allowed`），本机双侧不可过；我方仅渲染 `submodules: true`（`resolution.cr:3510`）。夹具 `fixtures/differential/git-submodules` 存在但本批**未复跑**，故记「未复跑、仅历史记录」。
+- **branch/ref 优先级**：`revision_target` 固定 branch→tag→ref；`--branch` 与 `--ref` 同时给出的优先级无差分夹具，spec 只断言源身份复用（`spec/m7_git_source_reuse_spec.cr`）未断言双给优先级；仓库无 `git-branch`/`git-ref`/`git-revision` 独立夹具 → 记「未复跑、仅有历史记录」。
+- **Linux gnu/musl 与多 Ruby ABI（C-M7-5-030/031/036）**：本机唯一宿主 `ruby 4.0.6 [x64-mingw-ucrt]`，`BUNDLER_REF_VERSION` 只换参考 Bundler 版本、不产生第二 ABI，无第二宿主可跑。
+- **Windows 差分基线**：本批 7 场景全部在 Windows x64-mingw-ucrt 上跑，POSIX 侧无新增记录（本轮不主张）。
+- 未跑全量 `crystal spec`、未跑全量差分、未重建反假绿旧二进制（本任务只做证据复跑 + 文档收口）。
+
+### 门禁
+
+- `ruby script/compat-claims-index --check` → `compat-claims: 304 claims, index up to date`（exit 0，勾选与证据追加未新增/改动 claim）。
+- `crystal tool format --check src spec` → exit 0（无输出；本任务未改 `src/`、`spec/`）。
+- `git diff --check` → 空（exit 0）。
+- 提交后 `git status --porcelain --untracked-files=no` → 空。
+
+### 未验证
+
+- 复跑矩阵的逐行 stdout 只保留批次日志（`C:\v537\diff-4024.log`），2.7.2 日志已删，故本节的 exit 与 PASS/FAIL 计数为唯一留存证据来源；如需逐字 diffs，需重跑同一批次。
+- `git-submodules`、branch/ref 双给优先级、Linux gnu/musl、多 Ruby ABI 四类**未实测**，仅按已声明差异或历史记录披露。
+- 短路径 worktree 的二进制与主仓 `bin/celerite.exe` 是否同源未做字节比对（同 commit、同 Crystal 1.22.1、同构建命令，但未验证产物哈希一致）。
