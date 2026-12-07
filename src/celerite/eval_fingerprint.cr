@@ -51,6 +51,18 @@ module Celerite
     # that ever names it is structural, not a `role:` miss).
     ROLES = %w(gemfile evalchain gemspec gemspec_candidate source_gemspec)
 
+    # B2 slice B exposes the slice-A candidate set as one digest, so callers
+    # outside the fingerprint can key reuse on it. It stays a *parse-stage key*:
+    # `text`/`digest` are still the `celerite-eval-v1` document and do not fold
+    # `verify["sources"]` in, which keeps GEM-only projects byte-identical.
+    #
+    # A document written before slice A has no `sources` section; that means "no
+    # candidate set was recorded", which is the empty set, never a wildcard.
+    # `Document#verify` rejects a malformed section before this is consulted.
+    def self.source_gemspecs_digest(verify : JSON::Any) : String
+      SourceGemspecs.digest(verify) || Digest::SHA256.hexdigest("")
+    end
+
     # A Gemfile is hashed by the bridge over the LF text the DSL evaluated
     # (`assets/bridge/server.rb` `bridge_gemfile_sha256`): on Windows `File.read`
     # already folds CRLF, so the recorded digest is line-ending independent.

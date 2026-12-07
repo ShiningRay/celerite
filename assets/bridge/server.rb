@@ -629,7 +629,7 @@ def bridge_fingerprint_source_gemspecs(builder, gemfile)
   list = Array(builder.instance_variable_get(:@sources)&.path_sources)
   list = list.select { |source| source.is_a?(Bundler::Source::Path) }
   list = list.reject do |source|
-    source.is_a?(Bundler::Source::Git) || source.is_a?(Bundler::Source::Gemspec)
+    source.is_a?(Bundler::Source::Git) || bridge_source_gemspec_class?(source)
   end
   lock_globs = bridge_source_gemspecs_lock_globs(gemfile)
   total = 0
@@ -639,6 +639,17 @@ def bridge_fingerprint_source_gemspecs(builder, gemfile)
     record
   end
   records.sort_by { |record| [record["root"], record["glob"]] }
+rescue NameError
+  # A Bundler without one of the constants probed above cannot tell us which
+  # sources exist; claim nothing and force a miss instead of aborting the whole
+  # fingerprint (`unreadable` is conservative: it never matches a record).
+  [{ "root" => "-", "glob" => "-", "state" => "unreadable", "entries" => [] }]
+end
+
+# `Bundler::Source::Gemspec` does not exist in every supported Bundler; probing
+# the constant with `defined?` keeps an older runtime from raising NameError.
+def bridge_source_gemspec_class?(source)
+  defined?(Bundler::Source::Gemspec) ? source.is_a?(Bundler::Source::Gemspec) : false
 end
 
 def bridge_fingerprint_one_source_gemspecs(source, lock_globs, total)
@@ -1746,6 +1757,14 @@ SOURCE_DEFAULT_GLOB = "{,*,*/*}.gemspec"
 # `load_spec_files`: deeper gemspecs are inserted first, so a shallower
 # gemspec of the same name replaces them).
 # payload: dir, glob (optional).
+#
+# `dependencies` (B2 slice B) is the runtime dependency set of each candidate,
+# serialized the way a lockfile writes it (`Gem::Dependency#requirement.to_s`,
+# sorted by name) so Crystal can compare a locked spec's dependency set with the
+# one the candidate set would produce. Development dependencies are excluded and
+# `requirements` is kept alongside `requirement` for older readers; a record
+# without the field means "no dependency information" and must fall back to the
+# pre-B2 name/version comparison.
 def op_load_gemspec_dir_specs(payload)
   require "rubygems/specification"
   dir = payload["dir"].tr("\\", "/")
@@ -1760,6 +1779,9 @@ def op_load_gemspec_dir_specs(payload)
       "version"  => spec.version.to_s,
       "platform" => spec.platform.to_s,
       "full_name" => spec.full_name,
+      "dependencies" => spec.runtime_dependencies
+        .sort_by(&:name)
+        .map { |d| { "name" => d.name, "requirement" => d.requirement.to_s } },
     }
   end
   { "specs" => by_name.values }

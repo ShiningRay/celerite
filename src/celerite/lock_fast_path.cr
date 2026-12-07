@@ -205,7 +205,8 @@ module Celerite
 
       verdict = FastPathStore.decision(project_root(definition), entry.not_nil!.digest,
         completed, record, EvalFingerprint::State::Deterministic,
-        expected_command: expected_command, current_lock: lock_identity)
+        expected_command: expected_command, current_lock: lock_identity,
+        source_gemspecs_digest: EvalFingerprint.source_gemspecs_digest(document.not_nil!.verify))
       return {nil, "verdict:#{verdict.reason}"} unless verdict.allowed?
 
       lock_digest = begin
@@ -237,7 +238,8 @@ module Celerite
       abi = abi_from_document(doc)
       return if abi.nil?
 
-      record = FastPathStore.record_from(project_root(definition), facts, runtime, abi)
+      record = FastPathStore.record_from(project_root(definition), facts, runtime, abi,
+        source_gemspecs_digest: EvalFingerprint.source_gemspecs_digest(doc.verify))
       return if record.nil?
       FastPathStore.store(record)
     rescue
@@ -280,7 +282,8 @@ module Celerite
       return unless EvalCacheStore.put_certificate(entry.not_nil!.digest, nonce, certificate)
 
       record = FastPathStore.record_from(project_root(definition), facts, runtime, abi,
-        Time.utc, ruby_identity, entry.not_nil!.digest, nonce)
+        Time.utc, ruby_identity, entry.not_nil!.digest, nonce,
+        EvalFingerprint.source_gemspecs_digest(doc.verify))
       return if record.nil?
       FastPathStore.store(record)
     rescue

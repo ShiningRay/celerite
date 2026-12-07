@@ -10,7 +10,7 @@ require "random/secure"
 # instead of being masked by a cached record.
 private MINT_INDEX  = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
 private MINT_BINARY = File.expand_path("../bin/celerite.exe", __DIR__)
-private MINT_RECORD = "celerite-fast-path/2"
+private MINT_RECORD = "celerite-fast-path/3"
 
 private def mint_bin : String
   ENV["CELERITE_TEST_BINARY"]? || MINT_BINARY

@@ -40,7 +40,7 @@ module Celerite
   # `BUNDLE_*` pairs; no plaintext credential, and no `://user:pass@` string, is
   # ever written.
   module FastPathStore
-    FORMAT        = "celerite-fast-path/2"
+    FORMAT        = "celerite-fast-path/3"
     LEGACY_FORMAT = "celerite-fast-path/1"
     SWITCH        = "CELERITE_FAST_PATH"
     ROOT_ENV      = "CELERITE_CACHE_DIR"
@@ -50,6 +50,13 @@ module Celerite
 
     DIGEST    = /\A[0-9a-f]{64}\z/
     NAMESPACE = /\A[0-9a-f]{16}\z/
+
+    # `SourceGemspecs.digest` over an empty record set: the honest value for a
+    # project with no PATH source, and the default `record_from` uses when its
+    # caller has no evaluation document at hand. It is still a real digest (the
+    # field is never a wildcard), so a caller that *does* know the candidate set
+    # cannot be confused with one that does not.
+    EMPTY_SOURCE_GEMSPECS_DIGEST = Digest::SHA256.hexdigest("")
 
     # Fixed evaluation order. `decision` reports the first unknown or mismatched
     # field in this order, so a reason string is stable across runs and can be
@@ -107,8 +114,9 @@ module Celerite
       getter ruby_identity : CacheIdentity::RubyIdentity
       getter eval_digest : String
       getter certificate_nonce : String
+      getter source_gemspecs_digest : String
 
-      KEYS = %w[format written_at project_digest credential_namespace ruby_version patchlevel engine engine_version platform rubygems_version bundler_version abi ruby_identity eval_digest certificate_nonce]
+      KEYS = %w[format written_at project_digest credential_namespace ruby_version patchlevel engine engine_version platform rubygems_version bundler_version abi ruby_identity eval_digest certificate_nonce source_gemspecs_digest]
 
       def initialize(@format : String, @written_at : String,
                      @project_digest : String, @credential_namespace : String,
@@ -117,7 +125,8 @@ module Celerite
                      @platform : String, @rubygems_version : String,
                      @bundler_version : String, @abi : Abi,
                      @ruby_identity : CacheIdentity::RubyIdentity,
-                     @eval_digest : String, @certificate_nonce : String)
+                     @eval_digest : String, @certificate_nonce : String,
+                     @source_gemspecs_digest : String = EMPTY_SOURCE_GEMSPECS_DIGEST)
       end
 
       def self.from_json(string : String) : self
@@ -131,7 +140,8 @@ module Celerite
           CacheIdentity.string(object, "platform"), CacheIdentity.string(object, "rubygems_version"),
           CacheIdentity.string(object, "bundler_version"), Abi.from_json(object["abi"].to_json),
           CacheIdentity::RubyIdentity.parse(object["ruby_identity"]),
-          CacheIdentity.string(object, "eval_digest"), CacheIdentity.string(object, "certificate_nonce"))
+          CacheIdentity.string(object, "eval_digest"), CacheIdentity.string(object, "certificate_nonce"),
+          CacheIdentity.string(object, "source_gemspecs_digest"))
       end
 
       def complete? : Bool
@@ -143,6 +153,7 @@ module Celerite
           !@platform.empty? && !@rubygems_version.empty? &&
           !@bundler_version.empty? && @abi.complete? &&
           @ruby_identity.known? && @eval_digest.matches?(DIGEST) &&
+          @source_gemspecs_digest.matches?(DIGEST) &&
           CacheIdentity.valid_nonce?(@certificate_nonce)
       end
     end
@@ -279,7 +290,8 @@ module Celerite
                          written_at : Time = Time.utc,
                          ruby_identity : CacheIdentity::RubyIdentity? = nil,
                          eval_digest : String? = nil,
-                         certificate_nonce : String? = nil) : RuntimeRecord?
+                         certificate_nonce : String? = nil,
+                         source_gemspecs_digest : String? = nil) : RuntimeRecord?
       # Facts carry their own conservative identity. An explicit identity may
       # be supplied by a trusted caller, but it must describe the same Ruby.
       identity = ruby_identity || facts.try(&.ruby_identity)
@@ -292,6 +304,11 @@ module Celerite
       return nil if identity.nil? || eval_digest.nil? || certificate_nonce.nil?
       return nil unless identity.known?
       return nil unless eval_digest.matches?(DIGEST)
+      # B2 slice B: what the fast path reuses is not just the evaluation
+      # document but the candidate set its PATH sources resolved from. An absent
+      # value is the empty set, never a wildcard.
+      source_digest = source_gemspecs_digest || EMPTY_SOURCE_GEMSPECS_DIGEST
+      return nil unless source_digest.matches?(DIGEST)
       return nil unless CacheIdentity.valid_nonce?(certificate_nonce)
       return nil if project_root.empty?
       real_abi = abi || bridge.try(&.abi)
@@ -337,7 +354,7 @@ module Celerite
         values["bundler_version"],
         Abi.new(real_abi.ruby_api_version, real_abi.extension_api_version,
           real_abi.rbconfig_ruby_version), identity.not_nil!, eval_digest.not_nil!,
-        certificate_nonce.not_nil!)
+        certificate_nonce.not_nil!, source_digest)
     end
 
     # The structural verdict (see `Verdict`). Checks run in a fixed order, so
@@ -349,9 +366,12 @@ module Celerite
     # 3. fingerprint state must be `deterministic`;
     # 4. the record must exist, carry this format version, belong to this
     #    project and this credential namespace, and be complete;
-    # 5. the seven runtime fields must be known to `Facts` and equal the
+    # 5. the record's PATH-source candidate digest must equal the one the
+    #    caller observed (when the caller supplies it), so a sibling gemspec
+    #    appearing in a glob invalidates reuse exactly like a lock change;
+    # 6. the seven runtime fields must be known to `Facts` and equal the
     #    record, in `FIELDS` order;
-    # 6. the three ABI views must be known to `Facts` and equal the record's
+    # 7. the three ABI views must be known to `Facts` and equal the record's
     #    `ruby_api_version`, `extension_api_version` and
     #    `rbconfig_ruby_version` respectively.
     #
@@ -364,7 +384,8 @@ module Celerite
                       state : EvalFingerprint::State?,
                       fresh_identity : CacheIdentity::RubyIdentity? = nil,
                       expected_command : String? = nil,
-                      current_lock : CacheIdentity::LockIdentity? = nil) : Verdict
+                      current_lock : CacheIdentity::LockIdentity? = nil,
+                      source_gemspecs_digest : String? = nil) : Verdict
       return Verdict.unknown if facts.nil?
       return Verdict.unknown if state.nil?
 
@@ -388,6 +409,13 @@ module Celerite
       end
 
       return Verdict.requires_ruby("eval-digest-mismatch") unless rec.eval_digest == digest
+      # The evaluation digest covers Gemfile inputs and PATH *spec* digests, but
+      # not the candidate set of a glob. Compare it here when the caller observed
+      # one: a new sibling gemspec changes what could be selected and must
+      # invalidate reuse even though no lock line moves.
+      if observed = source_gemspecs_digest
+        return Verdict.requires_ruby("source-gemspecs") unless rec.source_gemspecs_digest == observed
+      end
       identity = fresh_identity || CacheIdentity::RubyIdentity.detect(facts.ruby_exe)
       return Verdict.requires_ruby("ruby-identity-unknown") unless identity.known?
       return Verdict.requires_ruby("ruby-identity-mismatch") unless identity.identity_digest == rec.ruby_identity.identity_digest

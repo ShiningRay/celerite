@@ -2354,7 +2354,11 @@ module Celerite
       @path_specs_changed = !Resolution.stale_path_specs(@definition, @bridge, @evaluation).empty?
     end
 
-    # Locked PATH specs that the source no longer exposes under its LOCKED glob.
+    # Locked PATH specs that the source no longer exposes under its LOCKED glob,
+    # or whose visible identity (name/version/platform) or runtime dependency
+    # set changed (B2 slice B, mirroring `definition.rb:942-950
+    # dependencies_eql?`). A pure gemspec content change — same identity, same
+    # dependencies — is *not* stale: the reference reuses the lock verbatim.
     def self.stale_path_specs(definition : Definition, bridge : Bridge::Client?,
                               evaluation : Bridge::GemfileEvaluation) : Array(Lockfile::Spec)
       stale = [] of Lockfile::Spec
@@ -2373,16 +2377,40 @@ module Celerite
         next unless remote
         glob = section.option("glob").as?(String) || DEFAULT_GLOB
         dir = File.expand_path(remote, root)
-        visible = begin
-          bridge.load_gemspec_dir_specs(dir, glob).map { |spec| "#{spec.name}-#{spec.version}" }
+        candidates = begin
+          bridge.load_gemspec_dir_specs(dir, glob)
         rescue Bridge::BridgeError
           next
         end
+        visible = candidates.to_h { |spec| {spec.full_name, spec} }
         section.specs.each do |locked|
-          stale << locked unless visible.includes?("#{locked.name}-#{locked.version}")
+          candidate = visible[locked.full_name]?
+          stale << locked unless candidate && same_runtime_dependencies?(locked, candidate)
         end
       end
       stale
+    end
+
+    # The dependency-set half of `definition.rb:942-950`: same names, same
+    # requirement strings, order ignored. A bridge that predates B2 sends no
+    # `dependencies`, so the answer is "unchanged" and the caller keeps the old
+    # name/version comparison.
+    private def self.same_runtime_dependencies?(locked : Lockfile::Spec,
+                                                candidate : Bridge::GemSpecSummary) : Bool
+      observed = candidate.dependencies
+      return true if observed.nil?
+      locked_set = locked.dependencies.map { |d| "#{d.name} #{dependency_requirement(d)}" }.sort
+      visible_set = observed.map { |d| "#{d.name} #{d.normalized_requirement}" }.sort
+      locked_set == visible_set
+    end
+
+    # `Lockfile::SpecDependency#requirements` is nil for the default `>= 0`;
+    # `Gem::Dependency#to_s` then omits the requirement, which is also what the
+    # bridge's `requirement.to_s` yields.
+    private def self.dependency_requirement(dep : Lockfile::SpecDependency) : String
+      requirements = dep.requirements
+      return ">= 0" if requirements.nil? || requirements.empty?
+      requirements.join(", ")
     end
 
     # `@missing_lockfile_dep` / `@locked_spec_with_missing_deps` /

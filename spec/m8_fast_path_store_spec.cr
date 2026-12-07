@@ -83,11 +83,13 @@ private def m8_fp_record(project : String, *,
                          project_digest : String? = nil,
                          ruby_identity : Celerite::CacheIdentity::RubyIdentity = m8_fp_identity(project),
                          eval_digest : String = m8_fp_digest(project),
-                         certificate_nonce : String = "11111111111111111111111111111111") : Celerite::FastPathStore::RuntimeRecord
+                         certificate_nonce : String = "11111111111111111111111111111111",
+                         source_gemspecs_digest : String = Celerite::FastPathStore::EMPTY_SOURCE_GEMSPECS_DIGEST) : Celerite::FastPathStore::RuntimeRecord
   Celerite::FastPathStore::RuntimeRecord.new(format, written_at,
     project_digest || Celerite::FastPathStore.project_digest(project), namespace,
     ruby_version, patchlevel, engine, engine_version, platform,
-    rubygems_version, bundler_version, abi, ruby_identity, eval_digest, certificate_nonce)
+    rubygems_version, bundler_version, abi, ruby_identity, eval_digest, certificate_nonce,
+    source_gemspecs_digest)
 end
 
 private def m8_fp_lock(record : Celerite::FastPathStore::RuntimeRecord) : Celerite::CacheIdentity::LockIdentity
@@ -109,10 +111,12 @@ end
 private def m8_fp_decision(project : String, digest : String,
                            facts : Celerite::RuntimeFacts::Facts?,
                            record : Celerite::FastPathStore::RuntimeRecord?,
-                           state : Celerite::EvalFingerprint::State?) : Celerite::FastPathStore::Verdict
+                           state : Celerite::EvalFingerprint::State?,
+                           source_gemspecs_digest : String? = nil) : Celerite::FastPathStore::Verdict
   lock = record.try { |value| m8_fp_lock(value) }
   Celerite::FastPathStore.decision(project, digest, facts, record, state,
-    expected_command: "lock", current_lock: lock)
+    expected_command: "lock", current_lock: lock,
+    source_gemspecs_digest: source_gemspecs_digest)
 end
 
 private def m8_fp_field(value : String?) : Celerite::RuntimeFacts::Field
@@ -212,7 +216,7 @@ describe Celerite::FastPathStore do
       m8_fp_bind(project, record)
       path = Celerite::FastPathStore.default_path(project).not_nil!
       Dir.mkdir_p(File.dirname(path))
-      File.write(path, record.to_json.sub(Celerite::FastPathStore::FORMAT, "celerite-fast-path/3"))
+      File.write(path, record.to_json.sub(Celerite::FastPathStore::FORMAT, "celerite-fast-path/4"))
 
       Celerite::FastPathStore.load(path).should be_nil
       File.exists?(path).should be_false
@@ -403,6 +407,27 @@ describe Celerite::FastPathStore do
       other_namespace = m8_fp_record(project, namespace: "0123456789abcdef")
       m8_fp_decision(project, digest, facts, other_namespace, m8_fp_deterministic)
         .reason.should eq("namespace-mismatch")
+    end
+  end
+
+  it "binds the record to the PATH-source candidate digest it was minted from" do
+    m8_fp_with do |project, _cache|
+      digest = m8_fp_digest(project)
+      record = m8_fp_record(project, source_gemspecs_digest: "a" * 64)
+      m8_fp_bind(project, record)
+
+      # A caller that observed the same candidate set reuses the record.
+      m8_fp_decision(project, digest, m8_fp_facts, record, m8_fp_deterministic,
+        source_gemspecs_digest: "a" * 64).allowed?.should be_true
+
+      # A sibling gemspec appearing under the same glob moves the digest; the
+      # evaluation document is unchanged, so only this key can refuse reuse.
+      m8_fp_decision(project, digest, m8_fp_facts, record, m8_fp_deterministic,
+        source_gemspecs_digest: "b" * 64).reason.should eq("source-gemspecs")
+
+      # Callers that cannot observe the candidate set keep the pre-B2 decision.
+      m8_fp_decision(project, digest, m8_fp_facts, record, m8_fp_deterministic)
+        .allowed?.should be_true
     end
   end
 

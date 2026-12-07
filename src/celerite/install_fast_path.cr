@@ -397,7 +397,8 @@ module Celerite
       end
 
       record = FastPathStore.record_from(definition.project_root, facts, runtime, abi,
-        Time.utc, identity, digest, nonce)
+        Time.utc, identity, digest, nonce,
+        EvalFingerprint.source_gemspecs_digest(document.verify))
       if record.nil?
         rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
         return mint_miss("record")

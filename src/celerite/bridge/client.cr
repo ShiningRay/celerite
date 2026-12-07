@@ -750,14 +750,33 @@ module Celerite
       getter extensions : Array(String)
     end
 
-    # Minimal spec identity returned by `load_gemspec_dir_specs`; the PATH
-    # re-resolve judge only compares names and versions.
+    # Minimal spec identity returned by `load_gemspec_dir_specs`. B2 slice B
+    # widened the PATH re-resolve judge from "name and version" to
+    # "name/version/platform plus the runtime dependency set", so a candidate
+    # also carries `dependencies` when the bridge supplies it. `nil` means the
+    # bridge predates B2 and the caller must keep the old, coarser comparison.
     struct GemSpecSummary
       include JSON::Serializable
       getter name : String
       getter version : String
       getter platform : String
       getter full_name : String
+      getter dependencies : Array(GemSpecDependency)?
+
+      # One runtime dependency as a lockfile would serialize it: `name` plus the
+      # requirement string (`">= 0"`, `"~> 1.2"`, ...).
+      struct GemSpecDependency
+        include JSON::Serializable
+        getter name : String
+        getter requirement : String?
+        getter requirements : Array(String)?
+
+        # The requirement the lockfile semantics apply: a missing requirement
+        # means the default `>= 0` (`Gem::Dependency`'s nil requirement).
+        def normalized_requirement : String
+          requirement || ">= 0"
+        end
+      end
     end
 
     struct GemSpecInfo
