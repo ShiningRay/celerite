@@ -517,7 +517,15 @@ module Celerite
             vparts = version_part.split("-", 2)
             line = VersionLine.new(name, vparts[0], vparts[1]? || "ruby", yanked, checksum || "")
             if yanked
-              bucket.delete(line)
+              # The reference keys a yank on name, version and platform only
+              # (`bundler/compact_index_client/parser.rb`). Comparing whole
+              # `VersionLine` structs here would compare `yanked` and
+              # `info_checksum` too and never match the listed entry.
+              bucket.reject! do |existing|
+                existing.name == line.name &&
+                  existing.version == line.version &&
+                  existing.platform == line.platform
+              end
             else
               bucket << line
             end
