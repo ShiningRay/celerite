@@ -2934,8 +2934,8 @@ module Celerite
     #   setting at all (`settings.rb` has no such key); a client private key
     #   belongs in the same PEM referenced by `ssl_client_cert`. Because some
     #   users write it anyway we keep failing fast with the historical message.
-    # - legacy_index, full_index remain unsupported and fail fast when
-    #   explicitly set.
+    # - legacy_index remains unsupported and fails fast when explicitly set;
+    #   full_index is supported (forces the legacy RubyGems index source).
     def self.unsupported_setting_error(config : Config, stderr : IO) : String?
       if ssl_key = config["ssl_client_key"]
         unless ssl_key.nil? || ssl_key.to_s.empty?

@@ -76,6 +76,10 @@ module Celerite
       LegacyIndex.parse(decompress(body, relative))
     rescue ex : LegacyIndexError
       raise Error.new("Could not fetch specs from #{filtered_remote}: #{relative} is not a valid legacy index (#{ex.message})")
+    rescue ex : IndexError | ArgumentError | OverflowError
+      # The gzip layer already raised `Error`; a malformed Marshal tuple is a
+      # parse failure of the same file and belongs to the same status (17).
+      raise Error.new("Could not fetch specs from #{filtered_remote}: #{relative} is not a valid legacy index (#{ex.message})")
     end
 
     private def spec_for(entry : LegacyIndex::Entry) : Resolver::IndexSpec
@@ -135,15 +139,20 @@ module Celerite
       response.body.to_slice
     end
 
+    # `specs.4.8.gz` is a gzip stream. A mirror (or a proxy) can serve HTML, a
+    # truncated body or plain bytes with a 200; `Gzip::Reader` raises before any
+    # return statement runs, so the old `raise` below was unreachable and the
+    # CLI reported `celerite internal error: Invalid gzip header` (exit 1).
+    # Wrap both the gzip and copy failures in the source's own error (exit 17).
     private def decompress(body : Bytes, relative : String) : Bytes
-      IO::Memory.new(body).tap do |input|
-        Compress::Gzip::Reader.open(input) do |gzip|
-          output = IO::Memory.new
-          IO.copy(gzip, output)
-          return output.to_slice
-        end
+      input = IO::Memory.new(body)
+      Compress::Gzip::Reader.open(input) do |gzip|
+        output = IO::Memory.new
+        IO.copy(gzip, output)
+        output.to_slice
       end
-      raise Error.new("Could not fetch specs from #{filtered_remote}: #{relative} is not gzip compressed")
+    rescue ex
+      raise Error.new("Could not fetch specs from #{filtered_remote}: #{relative} is not a valid gzip file (#{ex.message})")
     end
 
     private def requirement(text : String?) : Gem::Requirement

@@ -230,4 +230,74 @@ describe "L107b S2a legacy index source" do
     requests.should contain("/versions")
     requests.should_not contain("/specs.4.8.gz")
   end
+
+  it "rejects a non-Specification Marshal payload through the real bridge" do
+    payload = File.join(__DIR__, "fixtures", "legacy-quick-spec-not-a-specification.gemspec.rz")
+    with_client do |client|
+      ex = expect_raises(Celerite::Bridge::BridgeError) do
+        client.read_legacy_gemspec(File.read(payload).to_slice)
+      end
+      message = ex.message || ""
+      # Never reached Marshal.load: either the safe unmarshaller refused the
+      # class, or the Ruby has no safe unmarshaller and the bridge refuses.
+      (message.includes?("UnpermittedClass") || message.includes?("safe marshal")).should be_true, message
+    end
+  end
+
+  it "reports a non-Specification quick spec as a legacy index error (exit 17)" do
+    index = File.join(__DIR__, "fixtures", "gem-index-legacy-bad-spec")
+    gemfile = %(source "#{file_source_url(index)}"\n\ngem "evil"\n)
+    with_bridge_env do
+      with_project({"Gemfile" => gemfile}) do
+        code, _, err = run_cli(["lock", "--full-index"])
+        code.should eq(17), err
+        err.should contain("evil-1.0.0")
+        err.should contain("UnpermittedClass")
+        err.should_not contain("internal error")
+      end
+    end
+  end
+
+  it "wraps an invalid gzip index as a legacy index error (exit 17)" do
+    index = File.tempname("celerite-corrupt-index", "dir")
+    Dir.mkdir_p(index)
+    File.write(File.join(index, "specs.4.8.gz"), "not a gzip file")
+    begin
+      gemfile = %(source "#{file_source_url(index)}"\n\ngem "demo"\n)
+      with_bridge_env do
+        with_project({"Gemfile" => gemfile}) do
+          code, _, err = run_cli(["lock", "--full-index"])
+          code.should eq(17), err
+          err.should contain("specs.4.8.gz")
+          err.should contain("gzip")
+          err.should_not contain("internal error")
+        end
+      end
+    ensure
+      FileUtils.rm_rf(index)
+    end
+  end
+
+  it "wraps an unavailable ruby bridge as a legacy index error (exit 17)" do
+    index = File.join(__DIR__, "fixtures", "gem-index-legacy-promotion")
+    gemfile = %(source "#{file_source_url(index)}"\n\ngem "demo"\n)
+    with_bridge_env do
+      with_project({"Gemfile" => gemfile}) do |dir|
+        previous = ENV["CELERITE_RUBY"]?
+        begin
+          ENV["CELERITE_RUBY"] = File.join(dir, "missing-ruby.exe")
+          code, _, err = run_cli(["lock", "--full-index"])
+          code.should eq(17), err
+          err.should contain("ruby bridge unavailable")
+          err.should_not contain("internal error")
+        ensure
+          if previous.nil?
+            ENV.delete("CELERITE_RUBY")
+          else
+            ENV["CELERITE_RUBY"] = previous
+          end
+        end
+      end
+    end
+  end
 end

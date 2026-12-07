@@ -378,7 +378,15 @@ module Celerite
     def initialize(@definition : Definition, @unlock : Bool | Array(String) = false,
                    @bridge : Bridge::Client? = nil, query_cache : Bool = true)
       @owned_bridge = @bridge.nil?
-      @bridge = @bridge || Bridge::Client.shared
+      @bridge = @bridge || begin
+        Bridge::Client.shared
+      rescue ex : File::NotFoundError
+        # A missing `ruby` (`CELERITE_RUBY` or PATH) cannot be reported as a
+        # bare spawn failure: everything the legacy index source needs goes
+        # through the bridge, so the command fails closed with the source's
+        # documented status (17) instead of an internal error (task-598 D3).
+        raise LegacyIndexSource::Error.new("ruby bridge unavailable: #{ex.message}")
+      end
       batch = GemfileEvaluator.fetch(@definition.gemfile_path, client: @bridge)
       @evaluation = batch.evaluation
       @evaluation_fingerprint = batch.fingerprint
@@ -896,6 +904,16 @@ module Celerite
       end
     end
 
+    # Version promotion applies to every candidate source. The compact index
+    # and the legacy `specs.4.8.gz` index both feed the resolver, so the filter
+    # lives here instead of only in `index_specs_from_remote`; otherwise
+    # `--full-index --update <gem> --patch` promoted straight to the newest
+    # major (task-595 D2).
+    private def apply_version_promotion(name : String, specs : Array(Resolver::IndexSpec)) : Array(Resolver::IndexSpec)
+      return specs unless @version_promotion || @version_promotion_strict
+      specs.reject { |spec| promoted_out?(name, spec.version) }
+    end
+
     # Cooldown: gem versions published less than the configured number of
     # days ago are excluded from candidacy (4.0.24 profile, `cooldown`
     # setting). A version already pinned in the lockfile stays exempt unless
@@ -1201,8 +1219,7 @@ module Celerite
           @cooldown_skipped << {name, entry.version, entry.created_at.not_nil!, remote} if cooldown_excluded?(name, version, entry.created_at, remote)
         end
         filtered = entries.reject { |entry| cooldown_excluded?(name, Gem::Version.new(entry.version), entry.created_at, remote) }
-        filtered = filtered.reject { |entry| promoted_out?(name, Gem::Version.new(entry.version)) } if @version_promotion
-        filtered.map do |entry|
+        specs = filtered.map do |entry|
           version = Gem::Version.new(entry.version)
           platform = entry.platform_ruby? ? Gem::Platform::RUBY : Gem::Platform.new(entry.platform.not_nil!)
           deps = entry.dependencies.map do |d|
@@ -1219,6 +1236,7 @@ module Celerite
           checksum = remote.starts_with?("file:") ? nil : entry.checksum
           Resolver::IndexSpec.new(name, version, platform, deps, ruby_req, rubygems_req, checksum, nil, entry.created_at)
         end
+        apply_version_promotion(name, specs)
       rescue ex : CompactIndex::Error
         raise ex
       rescue ex : Celerite::AuthenticationForbiddenError
@@ -1292,7 +1310,10 @@ module Celerite
       cache[{name, remote}] ||= begin
         log_fetch_for(remote, legacy: true)
         ensure_source_index(remote)
-        legacy_source_for(remote).specs_for(name)
+        # The legacy tuples feed the same resolver, so the promotion ceiling
+        # applies here too (task-595 D2). Without it `--patch`/`--minor` were
+        # silently ignored on `--full-index` and the newest major won.
+        apply_version_promotion(name, legacy_source_for(remote).specs_for(name))
       end
     end
 

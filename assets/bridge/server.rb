@@ -1457,36 +1457,53 @@ def op_read_gem_spec(payload)
   }
 end
 
+# Safe unmarshaller for the remote quick-spec payload. The bytes come from the
+# gem server, so `Marshal.load` would execute any gadget chain a mirror (or a
+# MITM) puts in the stream before the `Gem::Specification` check can run.
+# Bundler 4's `safe_load_marshal` (bundler.rb:505) restricts classes through
+# `Gem::SafeMarshal`; older RubyGems expose `Gem::SafeMarshal` directly. When
+# neither exists the caller refuses instead of falling back to `Marshal.load`.
+def bridge_safe_unmarshaller
+  if defined?(Bundler) && Bundler.respond_to?(:safe_load_marshal)
+    return ->(data) { Bundler.safe_load_marshal(data) }
+  end
+  begin
+    require "rubygems/safe_marshal" unless defined?(Gem::SafeMarshal)
+  rescue LoadError
+    # Fall through: the check below refuses instead of using Marshal.load.
+  end
+  return nil unless defined?(Gem::SafeMarshal)
+  ->(data) { Gem::SafeMarshal.safe_load(data) }
+end
+
 # One `quick/Marshal.4.8/<full_name>.gemspec.rz` from a legacy RubyGems index
 # (`Bundler::Fetcher::Index#fetch_spec`, fetcher/index.rb). The payload is a
 # zlib-deflated Marshal 4.8 stream holding a `Gem::Specification`; the index
 # itself stays parsed in Crystal (legacy_index.cr), only the gemspec crosses
-# here because `Marshal.load` is Ruby-only. Errors are returned as structured
-# `{"error" => ...}` data so the Crystal side can fail closed with the reason.
+# here because `Marshal.load` is Ruby-only. The stream is untrusted remote data
+# and is only ever read through `bridge_safe_unmarshaller`. Errors are returned
+# as structured `{"error" => ...}` data so the Crystal side can fail closed with
+# the reason.
 def op_read_legacy_gemspec(payload)
   require "zlib"
+  encoded = payload["bytes"]
+  return { "error" => "read_legacy_gemspec needs bytes" } unless encoded
+  # `pack`/`unpack` instead of the `base64` library: the bridge may run with
+  # GEM_HOME/GEM_PATH pointed at a project, where the bundled gem is not
+  # loadable. `m0` is the strict alphabet the Crystal client emits.
   data =
-    if (encoded = payload["bytes"])
-      # `pack`/`unpack` instead of the `base64` library: the bridge may run with
-      # GEM_HOME/GEM_PATH pointed at a project, where the bundled gem is not
-      # loadable. `m0` is the strict alphabet the Crystal client emits.
-      begin
-        encoded.unpack1("m0")
-      rescue StandardError => e
-        return { "error" => "invalid gemspec bytes: #{e.class}: #{e.message}" }
-      end
-    elsif (path = payload["path"])
-      begin
-        File.binread(path)
-      rescue StandardError => e
-        return { "error" => "could not read #{path}: #{e.class}: #{e.message}" }
-      end
+    begin
+      encoded.unpack1("m0")
+    rescue StandardError => e
+      return { "error" => "invalid gemspec bytes: #{e.class}: #{e.message}" }
     end
-  return { "error" => "read_legacy_gemspec needs a path or bytes" } unless data
+
+  unmarshal = bridge_safe_unmarshaller
+  return { "error" => "safe marshal unavailable" } unless unmarshal
 
   spec =
     begin
-      Marshal.load(Zlib::Inflate.inflate(data))
+      unmarshal.call(Zlib::Inflate.inflate(data))
     rescue StandardError => e
       return { "error" => "could not load the marshalled gemspec: #{e.class}: #{e.message}" }
     end
