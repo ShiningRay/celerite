@@ -16,6 +16,7 @@ module Celerite
     getter port : Int32
     getter requests : Array(String)
     getter paths : Array(String)
+    getter targets : Array(String)
     @server : HTTP::Server
 
     # `sequence` programs one response per request, in order: `{status,
@@ -28,6 +29,7 @@ module Celerite
                    tls_context : OpenSSL::SSL::Context::Server? = nil)
       @requests = [] of String
       @paths = [] of String
+      @targets = [] of String
       @expected_auth = expected_auth
       @body = body
       @status = status
@@ -40,6 +42,7 @@ module Celerite
         auth = context.request.headers["Authorization"]?
         @requests << (auth || "")
         @paths << context.request.path
+        @targets << context.request.resource
         if @expected_auth && auth != @expected_auth
           context.response.status_code = 401
           context.response.print "unauthorized"
@@ -49,7 +52,7 @@ module Celerite
           status_code, location = entry
           context.response.status_code = status_code
           if loc = location
-            context.response.headers["Location"] = loc.gsub("{self}", "http://127.0.0.1:#{self_port}")
+            context.response.headers["Location"] = loc.gsub("{self}", "http://127.0.0.1:#{self_port}").gsub("{host}", "127.0.0.1:#{self_port}")
           end
           context.response.print @body
         elsif @fail_first > 0
@@ -183,6 +186,57 @@ module Celerite
         response.status.should eq(200)
         response.body.should eq("---\n")
         server.paths.should eq(["/versions", "/mirror/versions"])
+      ensure
+        server.close
+      end
+    end
+
+    it "follows a protocol-relative Location on an http source" do
+      target = AuthTestServer.new(nil, "---\n")
+      steps = [] of {Int32, String?}
+      steps << {302, "//127.0.0.1:#{target.port}/versions"}
+      origin = AuthTestServer.new(nil, "origin", sequence: steps)
+      begin
+        fetcher = CompactIndex::HttpFetcher.for("http://127.0.0.1:#{origin.port}/", nil, retries: 0)
+        response = fetcher.call("/versions", {} of String => String)
+        response.status.should eq(200)
+        response.body.should eq("---\n")
+        target.paths.should eq(["/versions"])
+      ensure
+        origin.close
+        target.close
+      end
+    end
+
+    it "inherits the https scheme for a protocol-relative Location" do
+      context = OpenSSL::SSL::Context::Server.new
+      context.certificate_chain = tls_http_fixture("server.pem")
+      context.private_key = tls_http_fixture("server.key")
+      steps = [] of {Int32, String?}
+      steps << {302, "//{host}/mirror/versions"}
+      server = AuthTestServer.new(nil, "---\n", sequence: steps, tls_context: context)
+      begin
+        fetcher = CompactIndex::HttpFetcher.for(
+          "https://127.0.0.1:#{server.port}/", nil, retries: 0,
+          ssl_ca_cert: tls_http_fixture("ca.pem")
+        )
+        response = fetcher.call("/versions", {} of String => String)
+        response.status.should eq(200)
+        server.paths.should eq(["/versions", "/mirror/versions"])
+      ensure
+        server.close
+      end
+    end
+
+    it "keeps the current path when the first redirect is query-only" do
+      steps = [] of {Int32, String?}
+      steps << {302, "?q=1"}
+      server = AuthTestServer.new(nil, "---\n", sequence: steps)
+      begin
+        fetcher = CompactIndex::HttpFetcher.for("http://127.0.0.1:#{server.port}/", nil, retries: 0)
+        response = fetcher.call("/versions", {} of String => String)
+        response.status.should eq(200)
+        server.targets.should eq(["/versions", "/versions?q=1"])
       ensure
         server.close
       end

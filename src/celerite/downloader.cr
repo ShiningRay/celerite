@@ -72,7 +72,7 @@ module Celerite
       @timeout.seconds
     end
 
-    def initialize(@remote : String, cache_root : String, retries : Int32 = 3, mirror_url : String? = nil, ssl_ca_cert : String? = nil, ssl_client_cert : String? = nil, ssl_verify_mode : String? = nil, @credentials : {String, String}? = nil, timeout : Int32 = 30, max_redirects : Int32 = 5, proxy : Proxy? = nil, @warning_io : IO? = nil, @notice : Proc(Nil)? = nil)
+    def initialize(@remote : String, cache_root : String, retries : Int32 = 3, mirror_url : String? = nil, ssl_ca_cert : String? = nil, ssl_client_cert : String? = nil, ssl_verify_mode : String? = nil, @credentials : {String, String}? = nil, timeout : Int32 = 30, max_redirects : Int32 = RedirectPolicy::DEFAULT_MAX_REDIRECTS, proxy : Proxy? = nil, @warning_io : IO? = nil, @notice : Proc(Nil)? = nil)
       @mirror_url = mirror_url
       @ssl_ca_cert = ssl_ca_cert
       @ssl_client_cert = ssl_client_cert
@@ -336,29 +336,32 @@ module Celerite
           end
           @notice.try(&.call)
           raise ForbiddenDownloadError.new(@remote, "#{@remote.chomp("/")}#{remote_path}", name, version)
-        elsif response.status_code == 301 || response.status_code == 302 || response.status_code == 303 || response.status_code == 307 || response.status_code == 308
-          # Follow redirect, honoring BUNDLE_REDIRECT max-redirect limit.
-          if loc = response.headers["Location"]?
-            if @redirect_count >= @max_redirects
-              raise DownloadError.new("Too many redirects (>#{@max_redirects}) for #{@remote}")
-            end
-            @redirect_count += 1
-            # `Location` may be absolute or relative (RFC 9110 §10.2.2);
-            # resolve it against the URL that produced the redirect so the
-            # follow-up request carries a host. The redirect target also
-            # replaces the request path (Bundler requests the Location URL
-            # verbatim); rebuilding "/gems/<full>.gem" would loop forever.
-            # fetcher/downloader.rb:44-48: never leave https for a redirect.
-            resolved = Celerite::RedirectPolicy.resolve(@remote, loc)
-            target = URI.parse(resolved)
-            if Celerite::RedirectPolicy.downgrade?(URI.parse(@remote), target)
-              raise Celerite::RedirectPolicy.non_https_redirect(target)
-            end
-            request = target.request_target
-            request = "/" if request.empty?
-            @remote = resolved
-            return download_to(name, version, platform, path, allow_mirror: false, request_path: request)
+        elsif Celerite::RedirectPolicy.redirect_status?(response.status_code)
+          # Shared redirect semantics with the compact-index fetcher: the same
+          # 5-hop default, the same `Location` resolution and the same
+          # `missing_location`/`too_many_redirects` errors.
+          if @redirect_count >= @max_redirects
+            raise Celerite::RedirectPolicy.too_many_redirects(@max_redirects, URI.parse(@remote))
           end
+          location = response.headers["Location"]?
+          raise Celerite::RedirectPolicy.missing_location(URI.parse(@remote)) if location.nil? || location.strip.empty?
+          @redirect_count += 1
+          # `Location` may be absolute, protocol-relative or relative
+          # (RFC 9110 §10.2.2); resolve it against the URL that produced the
+          # redirect so the follow-up request carries a host. The redirect
+          # target also replaces the request path (Bundler requests the
+          # Location URL verbatim); rebuilding "/gems/<full>.gem" would loop
+          # forever. fetcher/downloader.rb:44-48: never leave https for a
+          # redirect.
+          current = URI.parse(@remote)
+          target = Celerite::RedirectPolicy.resolve(current, location)
+          if Celerite::RedirectPolicy.downgrade?(current, target)
+            raise Celerite::RedirectPolicy.non_https_redirect(target)
+          end
+          request = target.request_target
+          request = "/" if request.empty?
+          @remote = target.to_s
+          return download_to(name, version, platform, path, allow_mirror: false, request_path: request)
         end
         if attempt < max_attempts
           sleep (0.5 * (2 ** (attempt - 1))).seconds

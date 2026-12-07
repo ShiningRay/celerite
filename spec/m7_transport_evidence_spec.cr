@@ -80,6 +80,28 @@ describe "M7(4) transport evidence" do
     end
   end
 
+  it "raises the shared missing-Location error for a 3xx without Location" do
+    attempts = 0
+    server = HTTP::Server.new do |ctx|
+      attempts += 1
+      ctx.response.status = HTTP::Status::FOUND
+    end
+    address = server.bind_tcp("127.0.0.1", 0)
+    spawn { server.listen }
+    begin
+      with_transport_dir do |dir|
+        downloader = Celerite::Downloader.new("http://127.0.0.1:#{address.port}/", dir, 2, timeout: 5)
+        expect_raises(Celerite::DownloadError, /missing a Location header/) do
+          transport_fetch(downloader)
+        end
+        # The redirect-policy error is terminal: no retries, one request.
+        attempts.should eq(1)
+      end
+    ensure
+      server.close
+    end
+  end
+
   it "refuses an https -> http redirect downgrade for gem downloads" do
     plain_requests = 0
     plain = HTTP::Server.new do |ctx|

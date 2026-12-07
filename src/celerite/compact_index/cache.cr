@@ -110,14 +110,18 @@ module Celerite
         attempt = 0
         loop do
           attempt += 1
+          # The base for a relative `Location` is the request URI that produced
+          # the response, not the source root: a query-only `Location` must keep
+          # the current path (`/versions` + `?q=1`, not `/?q=1`).
+          base = request_base(uri, path)
           begin
             response = perform(uri, path, request_headers)
             if Celerite::RedirectPolicy.redirect_status?(response.status_code)
               raise Celerite::RedirectPolicy.too_many_redirects(Celerite::RedirectPolicy::DEFAULT_MAX_REDIRECTS, uri) if redirects >= Celerite::RedirectPolicy::DEFAULT_MAX_REDIRECTS
               location = response.headers["Location"]?
               raise Celerite::RedirectPolicy.missing_location(uri) if location.nil? || location.strip.empty?
-              target = Celerite::RedirectPolicy.resolve(uri, location)
-              raise Celerite::RedirectPolicy.non_https_redirect(target) if Celerite::RedirectPolicy.downgrade?(uri, target)
+              target = Celerite::RedirectPolicy.resolve(base, location)
+              raise Celerite::RedirectPolicy.non_https_redirect(target) if Celerite::RedirectPolicy.downgrade?(base, target)
               redirects += 1
               uri = target
               path = target.request_target
@@ -151,6 +155,12 @@ module Celerite
             raise ex
           end
         end
+      end
+
+      # The URI that produced this request: scheme/host/port from `uri` plus
+      # the request path (which may carry a query).
+      private def request_base(uri : URI, path : String) : URI
+        uri.resolve(path)
       end
 
       # Mirror responses reuse the original remote's TLS/credential settings;

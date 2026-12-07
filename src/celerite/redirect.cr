@@ -18,12 +18,14 @@ module Celerite
       status == 301 || status == 302 || status == 303 || status == 307 || status == 308
     end
 
-    # Resolve one `Location` against the URI that produced it. Absolute
-    # locations win; a malformed location is kept verbatim so the request
+    # Resolve one `Location` against the URI that produced it (RFC 3986 §5.2):
+    # an absolute reference wins, a protocol-relative reference (`//host/path`)
+    # inherits the base scheme, and `?query`/`#fragment`/relative paths merge
+    # into the base path. A malformed location is kept verbatim so the request
     # error names it instead of silently following a different path.
     def self.resolve(base : URI, location : String) : URI
       ref = URI.parse(location)
-      return ref if ref.host
+      return ref if ref.scheme
       base.resolve(ref)
     rescue
       URI.parse(location)
