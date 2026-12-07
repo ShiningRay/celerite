@@ -19,7 +19,7 @@
 | L95 | M4 | 部分达成，建议改写后勾选 | build args 与失败清理已达成，跨 ABI 隔离本机不可验证 |
 | L96 | M4 | 本机不可验证 | CI 矩阵已配置但无运行记录入库；受支持 Ruby 仅 4.0 一档 |
 | L106 | M5 | 不可勾（缺 1 项） | `doctor` 完整诊断面未实现（C-M7-3-031） |
-| L107 | M5 | 不可勾（缺 2 项） | legacy 全量索引回退未实现、`--full-index` 未验证 |
+| L107 | M5 | 部分达成（2026-12-08 task-602 补证据） | legacy 回退与 `--full-index` 已实现（`C-M7-4-032`）；DSL 任意 Ruby 语义与 mirror/proxy/SSL/鉴权面仍缺，整行未勾 |
 | L108 | M5 | 可勾 [x] | 插件面断言已实现，五行有意差异已登记 |
 | L109 | M5 | 不可勾（缺 3 项） | 公开 Ruby API、`bundler/inline`、插件可见对象均走参考 runtime |
 | L111 | M5 | 部分达成，建议改写后勾选 | 64/45 口径成立，但「全部失败」已失真（19 passed） |
@@ -117,10 +117,10 @@
 
 ### L107 M5 Gemfile 任意 Ruby DSL 语义与全部 source 行为
 
-- **判定**：不可勾（缺 2 项：legacy 全量索引回退、`--full-index` 语义）。
-- **依据**：`C-M7-4-020`（**未实现**，紧凑索引不可用时无 legacy `specs.4.8.gz` 回退，判据 `bash script/differential install-platforms-add-local` 与 `spec/m7_forbidden_spec.cr`，边界明写「判据只作回归锚点，不能自证缺口」）；`C-M7-4-011`（**未实现**，紧凑索引 301/302/303/307/308 跟随不计数、无上限）；`C-M7-4-021`（未验证，`--full-index` 被白名单接受但无语义，现有 spec 未直接断言）；source 面见 `C-M7-4-001`（已实现）至 `C-M7-4-019`（已声明差异）区间，以及 `C-M7-6-019`、`C-M7-6-026`（均已实现）所在的插件 source 族。
+- **判定**：部分达成（2026-12-08 task-602）——legacy 全量索引回退与 `--full-index` 语义已实现并有差分/spec 判据；Gemfile 任意 Ruby DSL 语义与 mirror/proxy/SSL/鉴权面按原判仍缺，整行未勾。
+- **依据**：`C-M7-4-032`（**已实现**，判据 `bash script/differential install-local-full-index`、`bash script/differential lock-full-index`、`spec/m7_legacy_fallback_spec.cr`（6 例）、`spec/legacy_index_spec.cr`（14 例）、`spec/legacy_index_source_spec.cr`（11 例），原文见 `M7-legacy-index-fallback.md`）；`C-M7-4-020`/`C-M7-4-021` 已由该断言取代（原「未实现」/「未验证」缺口记录保留，取代指针指向 032）；`C-M7-4-011`（**未实现**，紧凑索引 301/302/303/307/308 跟随不计数、无上限）仍成立；source 面见 `C-M7-4-001`（已实现）至 `C-M7-4-019`（已声明差异）区间，以及 `C-M7-6-019`、`C-M7-6-026`（均已实现）所在的插件 source 族。
 - **建议陈述**：「完成 Gemfile 任意 Ruby DSL 语义与 source 的 mirror/proxy/SSL/鉴权行为；legacy 全量索引回退与 `--full-index` 记为未实现/未验证。」
-- **未验证**：Gemfile DSL 的「任意 Ruby 语义」无单独断言，只由求值夹具与 `C-cross-008` 边界间接覆盖。
+- **未验证**：403 回退只有 loopback HTTP spec 证据（非差分，`file://` 无法复现 403）；真实 rubygems.org 403、2.7.2 profile、POSIX、HTTP 代理下的回退未实测；Gemfile DSL 的「任意 Ruby 语义」无单独断言，只由求值夹具与 `C-cross-008` 边界间接覆盖。
 
 ### L108 M5 插件安装、index、命令分发、hook、自定义 source、PATH fallback
 
@@ -171,7 +171,7 @@
 - **L92（M4）**：缺项——submodule 端到端证据（本机双侧不可验证）。承接——`C-M7-5-004` 已声明差异（参考侧 git ≥2.38 拒 `fatal: transport 'file' not allowed`），需真实网络 URL 或装具级 `protocol.file.allow=always`。
 - **L93（M4）**：缺项——完整本地变更失效指纹。承接——M8 的指纹行，陈述已写「完整失效指纹归 M8」。
 - **L106（M5）**：缺项——`doctor` 完整诊断面。承接——`C-M7-3-031` **未实现**（home 权限、路径组件与 Gem path 规则），另有 `C-M7-3-021`（未验证，IRB 可用时的交互式 console）与 `C-M7-3-033` 等已声明差异；本行不勾。
-- **L107（M5）**：缺项 2——legacy 全量索引回退、`--full-index` 语义。承接——`C-M7-4-020` **未实现**（`specs.4.8.gz` 回退缺失）、`C-M7-4-021` **未验证**（白名单接受但无语义），两项**无里程碑承接**，陈述已写「记为未实现/未验证」；同族缺口 `C-M7-4-011`（紧凑索引重定向不计数、无上限）亦未实现。
+- **L107（M5）**（历史判定；2026-12-08 task-602 已把 legacy 回退与 `--full-index` 补为 `C-M7-4-032`「已实现」并附差分/spec 判据，见本文件 `:22` 与 `:118-123`；整行仍未勾）：原缺项 2——legacy 全量索引回退、`--full-index` 语义。承接——`C-M7-4-020`/`C-M7-4-021` 的缺口记录已由 `C-M7-4-032` 取代；同族缺口 `C-M7-4-011`（紧凑索引重定向不计数、无上限）仍未实现；DSL 语义与 mirror/proxy/SSL/鉴权面不在本笔范围。
 - **L109（M5）**：缺项 3——公开 `Bundler` Ruby API 面、`bundler/inline` 适配、插件可见对象。承接——公开 Ruby API 与 `bundler/inline` 归 M9；插件可见对象在参考 runtime 上做（`C-cross-008` 已声明差异，边界明写「不声称 Crystal 自带 Ruby API」）；陈述已按此收窄。
 
 ### 本机不可验证

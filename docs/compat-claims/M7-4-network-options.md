@@ -194,23 +194,23 @@
 
 ## C-M7-4-020 紧凑索引不可用时没有回退到 legacy 全量索引（`specs.4.8.gz`）的路径
 
-- 状态：未实现
+- 状态：已取代
 - 参考行为（4.0.24）：`lib/bundler/fetcher/compact_index.rb:9-23 compact_index_request` 只让 401 原样抛出，其余 `HTTPError` 记 trace 后返回 nil——紧凑索引 403 时退到 legacy 索引；`lib/bundler/fetcher/index.rb:14-19` 的 legacy `specs` 在 403 时抛 `AuthenticationForbiddenError` 并带完整源 URI
-- 我方行为：`src/celerite/compact_index/cache.cr:46 class FileFetcher < Fetcher` 只读紧凑索引目录（`versions`/`info/<gem>`/`names`）、`:605-612 make_fetcher` 对 `file:` 源同样只造 `FileFetcher`；`src/celerite/resolution.cr:1009 index_specs_from_remote` 走 `client.info(name)`，`:1041` 只在 403 时打印抓取行与完整 URI 后重抛，不解析 legacy 索引
-- 判据：`bash script/differential install-platforms-add-local`；`crystal spec spec/m7_forbidden_spec.cr`
-- 边界：缺口由读源码确认（无 legacy 解析路径），判据只作回归锚点固定现状，不能自证缺口；`fixtures/gem-index-legacy/` 同时含紧凑索引与 legacy 文件，故该夹具靠紧凑读取通过，不能证明 legacy 回退存在；`file://` 源在参考侧只走 legacy marshal 全索引，本产品只走紧凑索引，缺紧凑索引时直接失败（真实 legacy 解析未验证）
+- 我方行为：原有缺口（`src/celerite/resolution.cr` 的 `index_specs_from_remote` 当时只走 `client.info(name)`、403 时打印抓取行后重抛）已由 task-595 的 `src/celerite/legacy_index_source.cr:25-55`（`specs.4.8.gz` 解析 + `quick/Marshal.4.8/*.gemspec.rz` 经 bridge 反序列化）与 task-600 的回退接驳（`src/celerite/resolution.cr:1247-1270`）补齐；本缺口记录由 C-M7-4-032 承接
+- 判据：`bash script/differential install-platforms-add-local`（历史回归锚点，不证明缺口）
+- 边界：本条仅保留缺口史，当前行为与判据见 C-M7-4-032。原前提「`file://` 源本产品只走紧凑索引」已被 task-598 推翻：`--full-index` 下 `file://` 也走 legacy（`src/celerite/resolution.cr:1314-1322`）
 - 生效：M7(4) 期间
-- 取代：无
+- 取代：C-M7-4-032（task-595 解析 / task-600 回退）
 
 ## C-M7-4-021 `--full-index` 开关被接受但没有对应语义
 
-- 状态：未验证
+- 状态：已取代
 - 参考行为（4.0.24）：`lib/bundler/cli.rb:270`/`:323`/`:646` 声明 `method_option "full-index", type: :boolean, banner: "Fall back to using the single-file index of all gems"`；`lib/bundler/cli/install.rb:39 Bundler::Fetcher.disable_endpoint = options["full-index"]`
-- 我方行为：`src/celerite/cli/commands.cr:502`、`:1019 INSTALL_SWITCH_FLAGS`、`:1026 UPDATE_SWITCH_FLAGS`、`:1029 LOCK_SWITCH_FLAGS` 均接受 `--full-index`，但没有下游消费者
-- 判据：`crystal spec spec/m7_install_family_switches_spec.cr`
-- 边界：开关被白名单接受（不报未知开关），语义未逐一复核，也没有对照参考 `disable_endpoint` 的差分用例；现有 spec 只覆盖白名单中的 `--local`/`--all`/`--print`/`--no-install` 与若干值选项，未直接断言 `--full-index`；因此写「未验证」而不是「已实现」
+- 我方行为：原有缺口是开关只进白名单、无下游消费者；task-598 起 `src/celerite/cli/commands.cr:3171`（lock）、`src/celerite/cli/commands_install.cr:485`（install）、`src/celerite/cli/commands_surface.cr:170`（其余安装族）写入 `resolution.full_index`，由 `src/celerite/resolution.cr:1314-1322 legacy_index?` 消费；本缺口记录由 C-M7-4-032 承接
+- 判据：`crystal spec spec/m7_install_family_switches_spec.cr`（历史白名单锚点；当前语义判据见 C-M7-4-032）
+- 边界：本条只记录「接受但无语义」的旧缺口；现行语义、403 回退与差分见 C-M7-4-032
 - 生效：M7(4) 期间
-- 取代：无
+- 取代：C-M7-4-032（task-598 直读 legacy）
 
 ## C-M7-4-022 `path.system` 为真且无显式 `path` 时安装根为 `Gem.dir`，且不追加 `ruby/<abi>` 层
 
@@ -298,7 +298,7 @@
 - 参考行为（4.0.24）：`lib/bundler/fetcher/index.rb:14-19` legacy 索引 403 抛 `AuthenticationForbiddenError` 并带完整源 URI（含尾斜杠）；`lib/bundler/fetcher/downloader.rb:69-75` 的 `HTTPForbidden` 分派取 `uri.host`
 - 我方行为：`src/celerite/resolution.cr:1041 rescue ex : Celerite::AuthenticationForbiddenError` → `:1046 puts "Fetching source index from #{remote}"`、`:1047` 空行、`:1048 raise ex`；错误类 `src/celerite/errors.cr:317 AuthenticationForbiddenError`
 - 判据：`crystal spec spec/m7_forbidden_spec.cr`；`crystal spec spec/m7_network_down_spec.cr`
-- 边界：真正的 legacy 解析未实现（见 C-M7-4-020），此处只复刻「抓取行 + 完整 URI 文案」的顺序
+- 边界：本处只复刻 legacy fetcher 直读路径的「抓取行 + 完整 URI」顺序（`src/celerite/resolution.cr:1041` 起）；紧凑索引 403 后的回退与双源失败文案见 C-M7-4-032
 - 生效：M7(4) 期间
 - 取代：无
 
@@ -311,3 +311,13 @@
 - 边界：参考在 `Bundler::HTTPError` 之后打印约 20 行 Ruby 回溯，本产品不复刻（Crystal 程序没有 Ruby 帧）；`Bundler::Retry` 的 jitter（±0.5）未建模，三次重试总耗时与参考不完全一致；`/quick/` 与 `/gems/` 两个 403 抛出点是否同一路径未分别验证
 - 生效：M7(4) 期间
 - 取代：无
+
+## C-M7-4-032 `--full-index` 与紧凑索引 403 回退都改读 legacy 全量索引（`specs.4.8.gz` + quick gemspecs），401 与损坏载荷不回退
+
+- 状态：已实现
+- 参考行为（4.0.24）：`lib/bundler/cli/install.rb:39 Bundler::Fetcher.disable_endpoint = options["full-index"]`；`lib/bundler/fetcher.rb:271-294` 在 `disable_endpoint` 为真或 `file:` 源时选 `Bundler::Fetcher::Index`（读 `specs.4.8.gz` 与 `quick/Marshal.4.8/*.gemspec.rz`）；`lib/bundler/fetcher/compact_index.rb:9-23 compact_index_request` 吞掉 403 后由同一源回落 legacy；`lib/bundler/fetcher/index.rb:14-19` legacy 索引 403 抛 `AuthenticationForbiddenError` 并带完整源 URI；401（`AuthenticationRequiredError`/`BadAuthenticationError`）属 `FAIL_ERRORS` 直接上抛，不回退
+- 我方行为：`src/celerite/cli/commands.cr:3171`（lock）、`src/celerite/cli/commands_install.cr:485`（install）、`src/celerite/cli/commands_surface.cr:170`（其余安装族）设 `resolution.full_index`；`src/celerite/resolution.cr:1314-1322 legacy_index?` 对 `--full-index` 无条件为真、`:1209-1214` 命中 `legacy_index?` 或 `@compact_forbidden_remotes` 即走 `legacy_index_specs`、`:1247-1270` 仅捕 `AuthenticationForbiddenError`（403）→ 记 remote、`--verbose` 打 `could not fetch from the compact index, trying the full index`、双源失败抛 `LegacyIndexFallbackError`（`src/celerite/errors.cr:349-360`，status 17）；`src/celerite/legacy_index_source.cr:25-55` 解析 `specs.4.8.gz`/`prerelease_specs.4.8.gz` 并经 `src/celerite/bridge/client.cr:1353 read_legacy_gemspec` 反序列化 quick gemspec
+- 判据：`bash script/differential install-local-full-index`；`bash script/differential lock-full-index`；`crystal spec spec/m7_legacy_fallback_spec.cr`；`crystal spec spec/legacy_index_spec.cr`；`crystal spec spec/legacy_index_source_spec.cr`
+- 边界：403 回退只有 loopback HTTP spec 证据（6 例），**不是参考差分**——403 无法用 `file://` 复现；真实 rubygems.org 403、Bundler 2.7.2、POSIX、HTTP 代理未实测；两条差分只覆盖 `file://` 的 `--full-index` 直读、两侧 exit/输出与 `Gemfile.lock` 逐字节相等；`install-local-full-index` 用首行 `install --full-index` 建锁并装入 gem，再跑派单指定的 `install --local --full-index`（空 gem home 单跑后者参考 exit 7，属空跑，故不采用）
+- 生效：task-595（legacy 解析）、task-598（`--full-index` 直读）、task-600（403 回退）
+- 取代：C-M7-4-020、C-M7-4-021

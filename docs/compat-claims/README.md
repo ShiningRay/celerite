@@ -202,8 +202,8 @@
 | C-M7-4-017 | `ssl_client_cert` 指向的同一 PEM 内同时装载证书链与私钥，因而客户端证书认证（mTLS）可用 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_client_cert_spec.cr'` |
 | C-M7-4-018 | `ssl_client_key` 被显式配置时快速失败，因为参考没有该配置键 | 已声明差异 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_build_args_spec.cr'` |
 | C-M7-4-019 | `legacy_index`/`full_index` 被显式配置时快速失败，因为参考没有这两个配置键 | 已声明差异 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_build_args_spec.cr'` |
-| C-M7-4-020 | 紧凑索引不可用时没有回退到 legacy 全量索引（`specs.4.8.gz`）的路径 | 未实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'bash script/differential install-platforms-add-local'；'crystal spec s…` |
-| C-M7-4-021 | `--full-index` 开关被接受但没有对应语义 | 未验证 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_install_family_switches_spec.cr'` |
+| C-M7-4-020 | 紧凑索引不可用时没有回退到 legacy 全量索引（`specs.4.8.gz`）的路径 | 已取代 | [M7-4-network-options.md](M7-4-network-options.md) | `'bash script/differential install-platforms-add-local'（历史回归锚点，不证明缺口）` |
+| C-M7-4-021 | `--full-index` 开关被接受但没有对应语义 | 已取代 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_install_family_switches_spec.cr'（历史白名单锚点；当前语义判据见…` |
 | C-M7-4-022 | `path.system` 为真且无显式 `path` 时安装根为 `Gem.dir`，且不追加 `ruby/<abi>` 层 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_path_system_spec.cr'` |
 | C-M7-4-023 | 显式 `path` 与 `path.system` 同时成立时抛 `PathConflictError`，以 15 退出 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'bash script/differential install-path-conflict'；'crystal spec spec/m7…` |
 | C-M7-4-024 | 完全没有 `path` 配置时仍安装到 `<home>/.bundle/ruby/<abi>`，参考装进系统 gems | 已声明差异 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_path_system_spec.cr'` |
@@ -214,6 +214,7 @@
 | C-M7-4-029 | 同进程内连续调用时，`--retry` 只作用于当次调用，不泄漏到下一次 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_cli_state_isolation_spec.cr'；'crystal spec spec/…` |
 | C-M7-4-030 | 索引返回 403 时先打印 `Fetching source index from <完整源 URI>` 再以 17 退出 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_forbidden_spec.cr'；'crystal spec spec/m7_network…` |
 | C-M7-4-031 | gem 下载遇 403 时重试三次后抛 `Bundler::HTTPError: Could not download gem` 并以 5 退出，但不再打印参考的 Ruby 回溯 | 已声明差异 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_forbidden_download_spec.cr'；'crystal spec spec/m…` |
+| C-M7-4-032 | `--full-index` 与紧凑索引 403 回退都改读 legacy 全量索引（`specs.4.8.gz` + quick gemspecs），401 与损坏载荷不回退 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'bash script/differential install-local-full-index'；'bash script/diffe…` |
 | C-M7-5-001 | 判据装具把 git 源夹具的暂存仓库建在工作目录内并以 Windows 路径交给 `git -C` | 已实现 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'bash script/differential add-git add-ref'` |
 | C-M7-5-002 | GIT 锁段按 `ref, branch, tag, submodules, glob` 的固定顺序写选项，非默认 glob 才写 `glob:` | 已实现 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'crystal spec spec/m7_source_lock_options_spec.cr'；'bash script/differ…` |
 | C-M7-5-003 | git 源 `tag:` 与 `glob:` 的锁段语义已由双 profile 差分判据覆盖 | 已实现 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'bash script/differential git-tag git-glob'` |
@@ -422,5 +423,5 @@
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 | C-cross-016 | 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_yank_resolution_spec.cr'（'keeps a locked yanked …` |
 
-合计 310 条断言（已实现 263 · 已声明差异 37 · 未实现 2 · 未验证 3 · 已取代 5）。
+合计 311 条断言（已实现 264 · 已声明差异 37 · 未实现 1 · 未验证 2 · 已取代 7）。
 <!-- END GENERATED INDEX -->
