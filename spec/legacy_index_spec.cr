@@ -5,6 +5,23 @@ private def legacy_index_fixture(name : String) : String
   File.join(__DIR__, "..", "fixtures", "gem-index", name)
 end
 
+private def legacy_index_stream_fixture(name : String) : String
+  File.join(__DIR__, "..", "fixtures", "legacy-index", name)
+end
+
+# Full rubygems.org index used for the streaming size/performance assertion.
+# Overridable so CI (and other machines) can point at their own copy; `pending`
+# is reported when no copy exists instead of silently skipping the check.
+private def real_legacy_index_path : String?
+  override = ENV["CELERITE_REAL_LEGACY_INDEX"]?
+  return override if override && File.exists?(override)
+
+  local = "C:/Temp/v590/real-specs.4.8.gz"
+  return local if File.exists?(local)
+
+  nil
+end
+
 private def legacy_index_bytes(payload : Bytes) : Bytes
   buffer = IO::Memory.new
   buffer.write_byte(4_u8)
@@ -140,13 +157,15 @@ describe Celerite::LegacyIndex do
   end
 
   it "rejects an oversized entry count before materializing tuples" do
-    # Array tag '[' followed by Marshal long 500001 (0x03, 0x21, 0xA1, 0x07 little-endian).
-    payload = legacy_index_bytes(Bytes[0x5b_u8, 0x03_u8, 0x21_u8, 0xa1_u8, 0x07_u8])
+    # Array tag '[' followed by Marshal long 4_000_001 (0x04, 0x01, 0x09, 0x3D, 0x00 little-endian).
+    payload = IO::Memory.new
+    payload.write_byte(0x5b_u8)
+    payload.write(legacy_index_long(4_000_001))
 
     error = expect_raises(Celerite::LegacyIndexError) do
-      Celerite::LegacyIndex.parse(payload)
+      Celerite::LegacyIndex.parse(legacy_index_bytes(payload.to_slice))
     end
-    error.message.should eq("array length 500001 exceeds limit 500000 at offset 2")
+    error.message.should eq("array length 4000001 exceeds limit 4000000 at offset 2")
   end
 
   it "rejects trailing bytes after the root object" do
@@ -165,5 +184,67 @@ describe Celerite::LegacyIndex do
       Celerite::LegacyIndex.parse(payload)
     end
     error.message.should eq("unsupported marshal version 5.8 at offset 0")
+  end
+
+  it "streams entries in the same order as parse" do
+    path = legacy_index_fixture("specs.4.8.gz")
+    parsed = Celerite::LegacyIndex.parse_gz(path)
+    streamed = [] of Celerite::LegacyIndex::Entry
+    Celerite::LegacyIndex.each_gz(path) { |entry| streamed << entry }
+
+    streamed.should eq(parsed)
+    streamed.size.should eq(5)
+  end
+
+  it "rejects a link to a tuple released after streaming" do
+    path = legacy_index_stream_fixture("shared-tuple-link.gz")
+
+    error = expect_raises(Celerite::LegacyIndexError) do
+      Celerite::LegacyIndex.each_gz(path) { |_entry| }
+    end
+    error.message.should eq("object link to released tuple at offset 79")
+  end
+
+  it "bounds marshal nesting so hostile depth raises instead of overflowing the stack" do
+    nesting = 600
+    payload = IO::Memory.new
+    # Root array of one element, then 600 nested one-element arrays.
+    payload.write_byte(0x5b_u8)
+    payload.write(legacy_index_long(1))
+    nesting.times do
+      payload.write_byte(0x5b_u8)
+      payload.write(legacy_index_long(1))
+    end
+    payload.write_byte(0x5b_u8)
+    payload.write(legacy_index_long(0))
+
+    error = expect_raises(Celerite::LegacyIndexError) do
+      Celerite::LegacyIndex.parse(legacy_index_bytes(payload.to_slice))
+    end
+    error.message.should eq("marshal nesting depth 513 exceeds limit 512 at offset 1028")
+  end
+
+  it "streams the full rubygems.org specs.4.8.gz (1,777,227 entries)" do
+    path = real_legacy_index_path
+    if path.nil?
+      pending "real specs.4.8.gz not found; set CELERITE_REAL_LEGACY_INDEX to run this check"
+    else
+      started = Time.instant
+      count = 0
+      first_entry = nil
+      last_entry = nil
+      Celerite::LegacyIndex.each_gz(path) do |entry|
+        first_entry ||= entry
+        last_entry = entry
+        count += 1
+      end
+      elapsed = Time.instant - started
+
+      count.should eq(1_777_227)
+      # Ruby oracle on the same file: first tuple is `["_", Gem::Version("1.0"), "ruby"]`.
+      first_entry.should eq(Celerite::LegacyIndex::Entry.new("_", "1.0", "ruby"))
+      last_entry.should eq(Celerite::LegacyIndex::Entry.new("zzzzzz", "0.0.3", "ruby"))
+      elapsed.should be < 5.minutes
+    end
   end
 end

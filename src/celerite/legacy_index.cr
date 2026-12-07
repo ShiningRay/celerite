@@ -5,7 +5,8 @@ require "./errors"
 module Celerite
   # Raised when a legacy RubyGems index (`specs.4.8.gz` family) is not in the
   # exact gzip + Marshal 4.8 shape this reader can prove. The reader never
-  # guesses: unknown tags, wrong arities, and truncated streams are fatal.
+  # guesses: unknown tags, wrong arities, truncated streams, runaway nesting and
+  # oversized entry/object tables are all fatal.
   class LegacyIndexError < Error
   end
 
@@ -17,24 +18,56 @@ module Celerite
   # `indexer.rb`. Marshal is a versioned, general-purpose format; this module
   # accepts only the subset those files actually use and fails closed on
   # everything else. It never shells out to Ruby.
+  #
+  # `each_gz` / `each` stream tuples instead of materialising the root array:
+  # a tuple is read, yielded once, and then released from the Marshal object
+  # table, so the real rubygems.org index (1,777,227 entries) can be walked
+  # without keeping every tuple alive. Strings and `Gem::Version` wrappers stay
+  # alive because later `@` links reuse them; a link into a released tuple is an
+  # error rather than a silent resurrection.
   module LegacyIndex
     record Entry, name : String, version : String, platform : String
 
     # Upper bounds keep a hostile or corrupt index from exhausting memory.
     MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
-    MAX_ENTRIES            = 500_000
+    # rubygems.org's real `specs.4.8.gz` carries 1,777,227 tuples; the bound is
+    # deliberately above that so the whole index parses, yet still finite.
+    MAX_ENTRIES = 4_000_000
+    # Real indexes nest three levels (root array, tuple, version payload). A
+    # 100,000-deep array must fail with `LegacyIndexError`, not take the Crystal
+    # runtime stack down with it.
+    MAX_DEPTH = 512
+    # Link-reusable objects (strings and `Gem::Version` wrappers) stay live for
+    # the whole stream; tuples are released after their entry is yielded and do
+    # not count against this bound.
+    MAX_OBJECTS = 4_000_000
 
     MARSHAL_MAJOR = 4_u8
     MARSHAL_MINOR = 8_u8
 
     # Parses a gzip-compressed index file.
     def self.parse_gz(path : String) : Array(Entry)
-      parse(decompress(path))
+      entries = [] of Entry
+      each_gz(path) { |entry| entries << entry }
+      entries
     end
 
     # Parses an already-decompressed Marshal payload.
     def self.parse(bytes : Bytes) : Array(Entry)
-      Reader.new(bytes).read
+      entries = [] of Entry
+      each(bytes) { |entry| entries << entry }
+      entries
+    end
+
+    # Streams a gzip-compressed index file, yielding one entry at a time.
+    def self.each_gz(path : String, & : Entry ->) : Nil
+      Reader.new(decompress(path)).each { |entry| yield entry }
+    end
+
+    # Streams an already-decompressed Marshal payload, yielding one entry at a
+    # time.
+    def self.each(bytes : Bytes, & : Entry ->) : Nil
+      Reader.new(bytes).each { |entry| yield entry }
     end
 
     private def self.decompress(path : String) : Bytes
@@ -63,8 +96,10 @@ module Celerite
     end
 
     private class Reader
-      private abstract class Value
+      abstract class Value
         getter offset : Int32
+        # Index into the Marshal object table, or -1 when the value has no slot.
+        property object_index : Int32 = -1
 
         def initialize(@offset : Int32)
         end
@@ -107,30 +142,53 @@ module Celerite
       def initialize(@bytes : Bytes)
         @offset = 0
         @symbols = [] of String
-        @objects = [] of Value
+        @objects = [] of Value?
+        @retained_objects = 0
       end
 
-      def read : Array(Entry)
+      # Walks the root array one tuple at a time, yielding each `Entry` and then
+      # releasing its tuple slot. Reading lazily is what makes the release
+      # observable: a later `@` link to an already-yielded tuple fails closed.
+      def each(& : Entry ->) : Nil
         read_magic
         root_offset = @offset
-        root = read_value
+        unless @bytes[@offset]? == 0x5b_u8 # [
+          # A non-array root falls through the ordinary reader so an
+          # unsupported root tag still reports as an unsupported tag rather
+          # than as a shape error.
+          read_value
+          fail!("expected Array root", root_offset)
+        end
+
+        @offset += 1
+        length = read_long
+        if length < 0 || length > MAX_ENTRIES
+          fail!("array length #{length} exceeds limit #{MAX_ENTRIES}", root_offset)
+        end
+
+        # Ruby's Marshal gives the root array object slot 0; links in real
+        # indexes are numbered against it, so it must be reserved even though
+        # its elements are streamed rather than stored.
+        root = ArrayValue.new(root_offset, [] of Value)
+        register(root, retained: false, offset: root_offset)
+
+        length.to_i32.times do
+          item = read_value(1)
+          entry = read_entry(item)
+          yield entry
+          release(item)
+        end
 
         if @offset != @bytes.size
           fail!("trailing bytes after marshal root", @offset)
         end
+      end
 
-        case root
-        when ArrayValue
-          if root.items.size > MAX_ENTRIES
-            fail!("index has #{root.items.size} entries (limit #{MAX_ENTRIES})", root_offset)
-          end
+      private def release(value : Value) : Nil
+        index = value.object_index
+        return if index < 0
 
-          entries = Array(Entry).new(root.items.size)
-          root.items.each { |item| entries << read_entry(item) }
-          entries
-        else
-          fail!("expected Array root", root_offset)
-        end
+        @objects[index] = nil
       end
 
       private def read_magic : Nil
@@ -175,27 +233,31 @@ module Celerite
         end
       end
 
-      private def read_value : Value
+      private def read_value(depth : Int32 = 0) : Value
         start = @offset
+        if depth > MAX_DEPTH
+          fail!("marshal nesting depth #{depth} exceeds limit #{MAX_DEPTH}", start)
+        end
+
         tag = read_byte
 
         case tag
         when 0x54_u8 # T
           BoolValue.new(start, true)
         when 0x49_u8 # I
-          value = read_value
+          value = read_value(depth + 1)
           count = read_long
           if count < 0 || count > MAX_IVARS
             fail!("invalid ivar count #{count}", start)
           end
           count.times do
             read_symbol
-            read_value
+            read_value(depth + 1)
           end
           value
         when 0x22_u8 # "
           value = StringValue.new(start, read_string_body(start))
-          @objects << value
+          register(value, retained: true, offset: start)
           value
         when 0x5b_u8 # [
           length = read_long
@@ -205,8 +267,8 @@ module Celerite
 
           items = [] of Value
           value = ArrayValue.new(start, items)
-          @objects << value
-          length.to_i32.times { items << read_value }
+          register(value, retained: false, offset: start)
+          length.to_i32.times { items << read_value(depth + 1) }
           value
         when 0x55_u8 # U
           class_name = read_symbol
@@ -215,22 +277,42 @@ module Celerite
           end
 
           value = VersionValue.new(start, "")
-          @objects << value
-          value.value = read_version_payload(start)
+          register(value, retained: true, offset: start)
+          value.value = read_version_payload(start, depth + 1)
           value
         when 0x40_u8 # @
           index = read_long
           if index < 0 || index >= @objects.size
             fail!("object link #{index} out of range (#{@objects.size} objects)", start)
           end
-          @objects[index.to_i32]
+
+          linked = @objects[index.to_i32]
+          unless linked
+            fail!("object link to released tuple", start)
+          end
+          linked
         else
           fail!("unsupported marshal tag 0x#{tag.to_s(16).rjust(2, '0')}", start)
         end
       end
 
-      private def read_version_payload(offset : Int32) : String
-        payload = read_value
+      private def register(value : Value, retained : Bool, offset : Int32) : Nil
+        if retained
+          @retained_objects += 1
+          if @retained_objects > MAX_OBJECTS
+            fail!(
+              "index retains #{@retained_objects} linkable objects (limit #{MAX_OBJECTS})",
+              offset
+            )
+          end
+        end
+
+        value.object_index = @objects.size
+        @objects << value
+      end
+
+      private def read_version_payload(offset : Int32, depth : Int32) : String
+        payload = read_value(depth)
 
         case payload
         when VersionValue
