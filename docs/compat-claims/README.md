@@ -402,7 +402,7 @@
 | C-M8-1-037 | Linux binstub chmod 参数顺序与跨平台桥测试（M8 L164，task-286） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 首辅在 'C:\Temp\celerite-t286' 独立标准环境复验：format、no-codegen、bina…` |
 | C-M8-1-038 | check 对多平台锁只检查当前最佳可安装变体（task-290） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_check_platform_variants_spec.cr spec/m8_resoluti…` |
 | C-M8-1-039 | ProcessLock 稳定缓存 inode 与关闭不替换竞态收口（M8 L165 G3，task-292；L165 已勾，task-384） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `2026-11-27 在 'C:\Temp\celerite-t292' 标准隔离环境执行 'crystal tool format --c…` |
-| C-M8-1-040 | 求值指纹纳入 gemspec 指令候选集（L93/B1，task-544） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `先红——父提交 '58e6e35' 的干净树加新 spec 'spec/m8_eval_fingerprint_candidates_spe…` |
+| C-M8-1-040 | 求值指纹纳入 gemspec 指令候选集（L93/B1，task-544） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `先红——父提交 '4462828' 的干净树加新 spec 'spec/m8_eval_fingerprint_candidates_spe…` |
 | C-cross-001 | `bundle exec` 的子进程在 POSIX 上转发 INT/TERM/HUP/QUIT，Windows 上共享控制台不 trap | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_exec_spec.cr'；POSIX 差分见 'docs/roadmap-evidence/M…` |
 | C-cross-002 | 可直接加载的 Ruby 脚本走 `Kernel.load` 运行时适配器，`disable_exec_load` 可绕过 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential exec-loader exec-loader-disabled exec-thor-v…` |
 | C-cross-003 | install / update / pristine 在 `<bundle_path>/bundler` 上取独占锁，并发运行串行化 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/process_lock_spec.cr spec/process_race_spec.cr'` |
