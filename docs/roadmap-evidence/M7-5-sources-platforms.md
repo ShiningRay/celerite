@@ -498,7 +498,7 @@ worktree `C:\temp\celerite-t195`（基线 `e45f671`）；`PATH` 前置 `C:\msys6
 
 ### 复跑矩阵
 
-oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --detach C:\v537\celerite df15195`，16 字符前缀以避开主仓路径的 MAX_PATH），我方二进制 `C:\v537\celerite\bin\celerite.exe` = 在 df15195 上 `crystal build src/cli.cr -o bin/celerite.exe`（BUILD_EXIT=0，16,984,528 B，仅 2 条 `File.executable?` 弃用警告）；参考 CLI 由装具按 `BUNDLER_REF_VERSION` 选择（未设置 = 4.0.24，`2.7.2` = 2.7.2），两侧共用 `C:\Ruby40-x64` 的 Ruby 4.0.6。命令均在 `C:\v537\celerite` 下执行（`CELERITE_BIN` 指向该树二进制，`PATH` 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`），日志留档 `C:\v537\diff-4024.log`、`C:\v537\diff-272.log`（2.7.2 日志为一次性产物，跑后删除，未入库）。
+oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --detach C:\v537\celerite df15195`，16 字符前缀以避开主仓路径的 MAX_PATH），我方二进制 `C:\v537\celerite\bin\celerite.exe` = 在 df15195 上 `crystal build src/cli.cr -o bin/celerite.exe`（BUILD_EXIT=0，16,984,528 B，仅 2 条 `File.executable?` 弃用警告）；参考 CLI 由装具按 `BUNDLER_REF_VERSION` 选择（未设置 = 4.0.24，`2.7.2` = 2.7.2），两侧共用 `C:\Ruby40-x64` 的 Ruby 4.0.6。命令均在 `C:\v537\celerite` 下执行（`CELERITE_BIN` 指向该树二进制，`PATH` 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`），日志留档 `C:\v537\diff-4024.log`（912 B）；2.7.2 日志在本地 `C:\v537\diff-272.log` 保留（910 B，mtime 2026-12-07 09:25:48），未入库（两份日志均未入库）。
 
 `bash script/differential git-tag git-glob multi-platform-lock install-local install-local-vendor-cache install-local-no-cache install-local-new-dep-not-installed`
 
@@ -512,7 +512,7 @@ oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --det
 | `install-local-no-cache` | L94 | 7 | 7 | `PASS install-local-no-cache (exit=7)`（仅 N10 stderr 断言） |
 | `install-local-new-dep-not-installed` | L94 | 7 | 7 | `PASS install-local-new-dep-not-installed (exit=7)`，锁未被改写 |
 
-批次汇总：4.0.24 → `differential (4.0.24): 7 passed, 0 failed, 0 skipped`，`DIFF_EXIT=0`；2.7.2 → `differential (2.7.2): 7 passed, 0 failed, 0 skipped`，`DIFF_EXIT=0`。两轮均无 `FAIL`，**没有新失败**，故 L92/L94 可勾。
+批次汇总（日志原文）：4.0.24 → `differential (4.0.24): 7 passed, 0 failed, 0 skipped (documented deferrals)`，`DIFF_EXIT=0`；2.7.2 → `differential (2.7.2): 7 passed, 0 failed, 0 skipped (documented deferrals)`，`DIFF_EXIT=0`。两轮均无 `FAIL`，**没有新失败**，故 L92/L94 可勾。注：`docs/roadmap.md:92`/`:94` 括注及其下节转引把汇总行写作 `7 passed, 0 failed, 0 skipped`，属引用截断；日志原文带 `(documented deferrals)` 后缀。
 
 ### 括注全文（与 `docs/roadmap.md:92`、`:94` 逐字一致）
 
@@ -542,6 +542,8 @@ oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --det
 
 ### 未验证
 
-- 复跑矩阵的逐行 stdout 只保留批次日志（`C:\v537\diff-4024.log`），2.7.2 日志已删，故本节的 exit 与 PASS/FAIL 计数为唯一留存证据来源；如需逐字 diffs，需重跑同一批次。
+- 复跑矩阵的逐行 stdout 未入库，仅留本地批次日志（`C:\v537\diff-4024.log` 912 B、`C:\v537\diff-272.log` 910 B，均未入库）；本节的 exit 与 PASS/FAIL 计数是入库证据的唯一来源，如需逐字 diffs 需重跑同一批次。
 - `git-submodules`、branch/ref 双给优先级、Linux gnu/musl、多 Ruby ABI 四类**未实测**，仅按已声明差异或历史记录披露。
 - 短路径 worktree 的二进制与主仓 `bin/celerite.exe` 是否同源未做字节比对（同 commit、同 Crystal 1.22.1、同构建命令，但未验证产物哈希一致）。
+
+> 局限：逐场景原始 stdout 未入库；2.7.2 侧未由独立核验复跑（仅 t540 抽样复跑 4.0.24 的 git-tag 一次）。
