@@ -510,3 +510,104 @@ $ crystal spec spec/m9_runtime_manifest_spec.cr -e "task-419"
 9. manifest 锁/并发的跨进程压测。
 
 在上述补齐并取得可复现证据前，`docs/roadmap.md:179` 保持 `- [ ]`；本节不构成 L179/L180/L183 达成或 M9 完成的声明。
+
+## task-530 L179 勾选裁定
+
+- 裁定：**A（可勾，条件式）**。L179 的 12 道默认路径闸门在 `16777fe` 上全部满足，无代码补齐项；条件为本批同任务完成 C 收口——`:179` 单段括注、`:184` 改写、`C-cross-008` 就地改写（claim 计数不变）并登记 D-def-9。
+- 依据提交：`27ed4b1`（task-523，最小 `Bundler.definition`，D-def-1..8）、`b7948e2`（task-525，默认 `exec` 转 adapter 优先 + reference 逃生门 + 空格/无锁回落）、`16777fe`（task-527，adapter 错误类继承链对齐 Bundler 4.0.24）。
+- 独立核验：task-524 对 `27ed4b1` 判 PASS-WITH-CAVEATS；task-526 对 `b7948e2` 判 PASS-WITH-CAVEATS（29/0/0、父红 3/4、三态与空格/无锁实测成立）；task-528 对 `16777fe` 判 PASS-WITH-CAVEATS（E1/E2/E3 复现、四 spec 68/0/0、门禁全绿）。三次核验均未推翻。
+
+### A/B/C 判据映射
+
+t521 把 L179 拆为 A（`Bundler.definition` 语义）、B（默认路径切换 + 逃生门）、C（claims/roadmap 收口），要求三者合入才可勾。task-530 按该语义复核：
+
+| 判据 | 内容 | 落点 | 结论 |
+| --- | --- | --- | --- |
+| A | `Bundler.definition`/`setup`/`require` 最小语义与差分 | `assets/runtime/setup.rb`、`spec/m9_runtime_adapter_spec.cr` | 成立（D-def-1..9 已声明） |
+| B | 默认 `exec` 去无条件 `-rbundler/setup`，保留 reference 逃生门与失败回落 | `commands_install.cr`（auto fallback 与选路） | 成立（`b7948e2`，12 道闸全过才走 adapter） |
+| C | claims/roadmap 收口 | 本文件、`docs/roadmap.md:179/:184`、`C-cross-008` | 本任务完成 |
+
+裁定选项（t530 原文用语）：A＝条件式勾选（采纳）；B＝继续留空至 `:183` 达成或 D-def-9 有 spec 覆盖（未采纳）；C＝只登记差异不勾选（未采纳）。
+
+### R1–R12 闸门判定
+
+**R1–R12 编号为按 t521 判据语义重建，原表不在仓库。** 闸门按 `runtime_auto_fallback_reason` 的判定顺序排列；全部满足才加载 adapter，任一不满足回落参考 `-rbundler/setup`。
+
+| 编号 | 闸门 | 代码位置（`src/celerite/cli/commands_install.cr`） | 判定 |
+| --- | --- | --- | --- |
+| R1 | 无 Gemfile/definition | `:2171-2173` | 满足（回落） |
+| R2 | 无 Gemfile.lock | `:2174-2176` | 满足；强制 manifest 时 exit 5（`:2452-2456`） |
+| R3 | Gemfile.lock 不可读 | `:2177-2181` | 满足 |
+| R4 | 非 GEM 源（PATH/GIT/PLUGIN） | `:2185-2187` | 满足 |
+| R5 | manifest 不可读 | `:2190-2193` | 满足 |
+| R6 | Gemfile.lock 哈希失败 | `:2194-2197` | 满足 |
+| R7 | lockfile digest 不符 | `:2198-2200` | 满足 |
+| R8 | manifest 非法（条目/扩展/平台） | `:2204-2207` | 满足 |
+| R9 | runtime scope 不可用 | `:2210-2211` | 满足 |
+| R10 | manifest 条目缺失或 fallback | `:2212-2219` | 满足 |
+| R11 | adapter 缺失 | `:2226-2229` | 满足 |
+| R12 | adapter 路径含空格 | `:2220-2230` | 满足；auto 回落、强制 exit 1 |
+
+验证：`spec/m9_runtime_default_path_spec.cr` 的 E1/E2 证明默认路径实际加载 adapter，E3 覆盖 R12，E4 覆盖无锁回落与强制 exit 5；`spec/m9_runtime_adapter_spec.cr` 覆盖 reference 逃生门（RUBYOPT 含 `/bundler/setup`）与强制 manifest 选路。
+
+### 强制披露（与 `docs/roadmap.md:179` 括注同文）
+
+> （task-530 裁定 A，条件为本批 C 收口：默认 `celerite exec` 在 `CELERITE_RUNTIME` 未设时按 auto 优先 adapter，按序过 12 道闸——无 definition、无 lock、lock 不可读、非 GEM 源、manifest 不可读、lock 哈希失败、lockfile digest 不符、manifest 非法、runtime scope 不可用、manifest 条目缺失/为 fallback、adapter 缺失、adapter 路径含空格——任一不满足即回落参考 `-rbundler/setup`；`CELERITE_RUNTIME=reference` 为无条件逃生门，`manifest` 强制 adapter 失败即关；路径含空格时 auto 回退、强制 exit 1，无 lock 时 auto 回退、强制 exit 5；adapter（`assets/runtime/setup.rb`）提供最小 `Bundler.setup`/`require`/`definition`，错误类仅 BundlerError/GemfileError/GemfileNotFound/InvalidOption/GemRequireError 5 个；definition 已登记 D-def-1..9：1 requirement 由锁合成 `= <version>`；2 `resolve`/`to_lock` 抛 GemfileError；3 `no_resolve_needed?` 恒 true；4 仅接受当前锁且无 unlock，否则 InvalidOption；5 `sources` 为 Array 非 SourceList；6 `requested_groups` 仅按 `BUNDLE_WITH`/`BUNDLE_WITHOUT`/`BUNDLE_ONLY`；7 `specs` 不含运行中 bundler；8 gemfile/lockfile 为 String 非 Pathname；9 `default_gemfile` 不上溯、不认 `gems.rb`，`default_lockfile` 忽略 `BUNDLE_LOCKFILE` 且 `gems.rb` 工程返回 `gems.rb.lock` 而参考为 `gems.locked`（代码级核实、无 spec 覆盖；`celerite exec` 恒导出 `BUNDLE_GEMFILE`/`BUNDLE_LOCKFILE`，Gemfile 工程不受影响）；仅支持 GEM 源，PATH/GIT/PLUGIN 源触发回落；实测矩阵仅 Windows x64-mingw-ucrt + Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1，Linux/macOS/CI 与跨 Ruby/Bundler 版本未验；L179 勾选≠M9 完成，`:183` 验收未达成、L168 未达成、默认路径性能未基准。详见 `docs/roadmap-evidence/M9-l179-runtime-manifest.md` §task-530。）
+
+### `docs/roadmap.md:184` 改后原文
+
+> task-467 状态：Ruby 侧读取已收敛（plain/fallback/native 1/1、4.0.24 插件 0/0、2.7.2 插件 1/0）；L168 未完成；L179 已按 task-530 裁定勾选（默认路径切 adapter，附 D-def-1..9 与强制披露）；L180、L181 已按 task-508/task-519 裁定勾选并附 D1–D9。
+
+### `docs/compat-claims/cross-cutting.md` C-cross-008 改写
+
+改前：
+
+```markdown
+## C-cross-008 Ruby 运行时场景走参考的 `bundler/setup`，不是独立轻量 Ruby 运行时
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`Bundler.setup`
+- 我方行为：运行时兼容路径加载参考 `bundler/setup`；独立轻量适配器排在 M9
+- 判据：`bash script/differential ruby-api`
+- 边界：`ruby-api` 证明的是经由该参考边界的行为等价，不声称 Crystal 自带 Ruby API
+```
+
+改后（状态枚举保持 `已声明差异`）：
+
+```markdown
+## C-cross-008 Ruby 运行时默认优先 manifest 适配层、失败回落参考的 `bundler/setup`，不是独立轻量 Ruby 运行时
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`Bundler.setup`
+- 我方行为：`celerite exec` 在 `CELERITE_RUNTIME` 未设或为 `auto` 时，先按安装期 manifest 与 Gemfile.lock 依次校验 12 道闸，全过则加载 `assets/runtime/setup.rb` 适配层（最小 `Bundler.setup`/`require`/`definition`，definition 已声明差异 D-def-1..9）；任一闸不满足回落参考 `bundler/setup`。`CELERITE_RUNTIME=reference` 无条件走参考，`manifest` 强制适配层、失败即关（无 lock exit 5，adapter 路径含空格 exit 1）。仅支持 GEM 源，PATH/GIT/PLUGIN 源回落参考。
+- 判据：`bash script/differential ruby-api`
+- 边界：适配层不是独立轻量 Ruby 运行时，也不完整实现 Bundler 公共 API；`ruby-api` 证明的是选定场景经适配层或参考边界的行为等价，未覆盖 Linux/macOS/CI、跨 Ruby/Bundler 版本、真实 native `.so` 加载与默认路径性能
+```
+
+改动原因：`b7948e2` 后默认路径已切 adapter，旧文案「运行时兼容路径加载参考 `bundler/setup`」与现码不符。
+
+### 门禁
+
+```text
+compat-claims: 304 claims, index written (13 files)
+compat-claims: 304 claims, index up to date
+```
+
+`ruby script/compat-claims-index --check` exit 0；`crystal tool format --check src spec` exit 0；`git diff --check` 空。`docs/compat-claims/README.md` 的 C-cross-008 行随索引重生更新，属预期，计数仍 304。
+
+### `docs/roadmap.md:183` 仍不可达
+
+判定：**未达成**。理由：install 期仍未做到「常规 `.gem` 安装只需要一次元数据读取」（adapter 仍逐 gem `Gem::Specification.load`），且默认 `exec` 新增闸门开销未基准、真实 native `.so` 加载未验；t446 九条最小补齐仅闭第 4/5 条（definition 语义、默认路径去 `-rbundler/setup`），其余归 `:183`/`:168`。
+
+### 未验证项
+
+- Linux/macOS/CI 与干净机。
+- 跨 Ruby/Bundler 版本矩阵（实测仅 Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1 / Windows x64-mingw-ucrt）。
+- `gems.rb`/`BUNDLE_LOCKFILE` 探针（D-def-9 仅代码级核实，无 spec）。
+- 真实 native `.so` 的编译—安装—`require` 端到端加载。
+- manifest 锁与并发的跨进程压测。
+- 默认路径（含 12 道闸）性能基准。
+
+### 声明边界
+
+本节不得被引用为「M9 完成」「L168 达成」「默认路径性能无回归已证明」；L179 勾选只表示该条的场景证据成立。

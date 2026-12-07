@@ -408,7 +408,7 @@
 | C-cross-005 | `add --group` 在 2.7.2 profile 下 deferred，不是 passed | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential add-group'` |
 | C-cross-006 | 纯 Ruby gem 先于原生扩展 gem 安装，顺序由 `cache-all-platforms` 探针钉住 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential cache-all-platforms'` |
 | C-cross-007 | 安装后的 `.gemspec` 采用 RubyGems stub 格式，与参考模式一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential install-force'` |
-| C-cross-008 | Ruby 运行时场景走参考的 `bundler/setup`，不是独立轻量 Ruby 运行时 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential ruby-api'` |
+| C-cross-008 | Ruby 运行时默认优先 manifest 适配层、失败回落参考的 `bundler/setup`，不是独立轻量 Ruby 运行时 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential ruby-api'` |
 | C-cross-009 | 并发下载按 name/version/platform 做进程内 single-flight 去重，不声称分布式互斥 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/process_lock_spec.cr'` |
 | C-cross-010 | `BUNDLE_GEMFILE` 指向缺失路径时，读类命令统一报单行 `<绝对路径> not found` 并 exit 10 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential gemfile-env-missing'；'crystal spec spec/m7_g…` |
 | C-cross-011 | `BUNDLE_GEMFILE` 指向缺失路径时，写类命令保留 exit 1 的裸 `Errno::ENOENT`，未复刻参考的崩溃报告 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential gemfile-env-missing'` |

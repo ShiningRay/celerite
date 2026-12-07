@@ -72,13 +72,13 @@
 - 生效：M7 期间
 - 取代：无
 
-## C-cross-008 Ruby 运行时场景走参考的 `bundler/setup`，不是独立轻量 Ruby 运行时
+## C-cross-008 Ruby 运行时默认优先 manifest 适配层、失败回落参考的 `bundler/setup`，不是独立轻量 Ruby 运行时
 
 - 状态：已声明差异
 - 参考行为（4.0.24）：`Bundler.setup`
-- 我方行为：运行时兼容路径加载参考 `bundler/setup`；独立轻量适配器排在 M9
+- 我方行为：`celerite exec` 在 `CELERITE_RUNTIME` 未设或为 `auto` 时，先按安装期 manifest 与 Gemfile.lock 依次校验 12 道闸，全过则加载 `assets/runtime/setup.rb` 适配层（最小 `Bundler.setup`/`require`/`definition`，definition 已声明差异 D-def-1..9）；任一闸不满足回落参考 `bundler/setup`。`CELERITE_RUNTIME=reference` 无条件走参考，`manifest` 强制适配层、失败即关（无 lock exit 5，adapter 路径含空格 exit 1）。仅支持 GEM 源，PATH/GIT/PLUGIN 源回落参考。
 - 判据：`bash script/differential ruby-api`
-- 边界：`ruby-api` 证明的是经由该参考边界的行为等价，不声称 Crystal 自带 Ruby API
+- 边界：适配层不是独立轻量 Ruby 运行时，也不完整实现 Bundler 公共 API；`ruby-api` 证明的是选定场景经适配层或参考边界的行为等价，未覆盖 Linux/macOS/CI、跨 Ruby/Bundler 版本、真实 native `.so` 加载与默认路径性能
 - 生效：M7 期间
 - 取代：无
 
