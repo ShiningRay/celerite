@@ -3,6 +3,7 @@ require "../file_url"
 require "../tls"
 require "../proxy"
 require "../http_transport"
+require "../redirect"
 require "digest/md5"
 require "json"
 require "uri"
@@ -104,15 +105,25 @@ module Celerite
         end
 
         max_attempts = {@retries + 1, 1}.max
+        uri = @uri
+        redirects = 0
         attempt = 0
         loop do
           attempt += 1
           begin
-            response = perform(@uri, path, request_headers)
-            if (response.status_code == 301 || response.status_code == 302 || response.status_code == 303 ||
-               response.status_code == 307 || response.status_code == 308) && (loc = response.headers["Location"]?)
-              @uri = URI.parse(loc)
-              return call(remote_path, headers)
+            response = perform(uri, path, request_headers)
+            if Celerite::RedirectPolicy.redirect_status?(response.status_code)
+              raise Celerite::RedirectPolicy.too_many_redirects(Celerite::RedirectPolicy::DEFAULT_MAX_REDIRECTS, uri) if redirects >= Celerite::RedirectPolicy::DEFAULT_MAX_REDIRECTS
+              location = response.headers["Location"]?
+              raise Celerite::RedirectPolicy.missing_location(uri) if location.nil? || location.strip.empty?
+              target = Celerite::RedirectPolicy.resolve(uri, location)
+              raise Celerite::RedirectPolicy.non_https_redirect(target) if Celerite::RedirectPolicy.downgrade?(uri, target)
+              redirects += 1
+              uri = target
+              path = target.request_target
+              path = "/" if path.empty?
+              attempt = 0
+              next
             end
             # Pinned retry policy: 5xx, 429 and 408 are transient; retry them.
             if retryable_status?(response.status_code) && attempt < max_attempts
@@ -127,6 +138,10 @@ module Celerite
           rescue ex : Celerite::AuthenticationRequiredError | Celerite::BadAuthenticationError | Celerite::AuthenticationForbiddenError
             # Authentication failures are terminal in the reference; retrying
             # would only repeat the same rejected request.
+            raise ex
+          rescue ex : Celerite::DownloadError
+            # Redirect-policy violations are terminal; retrying would repeat
+            # the same 3xx chain.
             raise ex
           rescue ex
             if attempt < max_attempts
@@ -200,7 +215,7 @@ module Celerite
           raise Celerite::AuthenticationRequiredError.new(host) unless user || password
           raise Celerite::BadAuthenticationError.new(host)
         elsif status == 403
-          source = @uri.to_s
+          source = uri.to_s
           source = "#{source}/" unless source.ends_with?("/")
           raise Celerite::AuthenticationForbiddenError.new(source)
         end

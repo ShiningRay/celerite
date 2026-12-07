@@ -3,6 +3,7 @@ require "./file_url"
 require "./tls"
 require "./proxy"
 require "./http_transport"
+require "./redirect"
 require "./gem/platform"
 require "./errors"
 require "digest/sha256"
@@ -347,8 +348,12 @@ module Celerite
             # follow-up request carries a host. The redirect target also
             # replaces the request path (Bundler requests the Location URL
             # verbatim); rebuilding "/gems/<full>.gem" would loop forever.
-            resolved = resolve_redirect_location(@remote, loc)
+            # fetcher/downloader.rb:44-48: never leave https for a redirect.
+            resolved = Celerite::RedirectPolicy.resolve(@remote, loc)
             target = URI.parse(resolved)
+            if Celerite::RedirectPolicy.downgrade?(URI.parse(@remote), target)
+              raise Celerite::RedirectPolicy.non_https_redirect(target)
+            end
             request = target.request_target
             request = "/" if request.empty?
             @remote = resolved
@@ -365,17 +370,6 @@ module Celerite
 
     private def basic_authorization(user : String, password : String) : String
       "Basic " + Base64.strict_encode("#{user}:#{password}")
-    end
-
-    # RFC 9110 §10.2.2: `Location` may be relative; resolve it against the
-    # request URL so a subsequent `URI.parse` still has a host (Bundler gets
-    # this for free from URI.join in the reference implementation).
-    private def resolve_redirect_location(base : String, location : String) : String
-      ref = URI.parse(location)
-      return location if ref.host
-      URI.parse(base).resolve(ref).to_s
-    rescue
-      location
     end
   end
 end

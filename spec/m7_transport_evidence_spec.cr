@@ -80,6 +80,40 @@ describe "M7(4) transport evidence" do
     end
   end
 
+  it "refuses an https -> http redirect downgrade for gem downloads" do
+    plain_requests = 0
+    plain = HTTP::Server.new do |ctx|
+      plain_requests += 1
+      ctx.response.print "plain"
+    end
+    plain_address = plain.bind_tcp("127.0.0.1", 0)
+    spawn { plain.listen }
+
+    context = OpenSSL::SSL::Context::Server.new
+    context.certificate_chain = tls_fixture("server.pem")
+    context.private_key = tls_fixture("server.key")
+    secure = HTTP::Server.new do |ctx|
+      ctx.response.status = HTTP::Status::FOUND
+      ctx.response.headers["Location"] = "http://127.0.0.1:#{plain_address.port}/gems/x.gem"
+    end
+    secure_address = secure.bind_tls("127.0.0.1", 0, context)
+    spawn { secure.listen }
+    begin
+      with_transport_dir do |dir|
+        downloader = Celerite::Downloader.new(
+          "https://127.0.0.1:#{secure_address.port}/", dir, 0,
+          ssl_ca_cert: tls_fixture("ca.pem"), timeout: 5)
+        expect_raises(Celerite::DownloadError, /non-https/) do
+          transport_fetch(downloader)
+        end
+        plain_requests.should eq(0)
+      end
+    ensure
+      secure.close
+      plain.close
+    end
+  end
+
   it "retries transient failures and records three server-side requests" do
     bytes = transport_gem_bytes
     attempts = 0

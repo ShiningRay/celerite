@@ -192,7 +192,7 @@
 | C-M7-4-008 | `.bundle/config` 的 `proxy`/`http_proxy` 参与取代理，参考不参与 | 已声明差异 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_proxy_spec.cr'` |
 | C-M7-4-009 | gem 下载路径的重定向次数受 `redirect`（默认 5）限制，超限抛 `DownloadError` | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_transport_evidence_spec.cr'；'crystal spec spec/m…` |
 | C-M7-4-010 | 302 重定向的 `Location` 为相对路径时按 base URI 解析，且跳转后沿用重定向目标路径而非重新拼 `/gems/…` | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_transport_evidence_spec.cr'` |
-| C-M7-4-011 | 紧凑索引路径跟随 301/302/303/307/308 时不计数、无上限 | 未实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/compact_index/http_fetcher_spec.cr'` |
+| C-M7-4-011 | 紧凑索引 3xx 与 gem 下载同语义：最多 5 跳、相对 `Location` 解析、拒绝 https→http、超限报错 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/compact_index/http_fetcher_spec.cr'；'crystal spec s…` |
 | C-M7-4-012 | gem 下载路径对 404 与 5xx 都重试，`retries: 0` 时只请求一次 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_transport_evidence_spec.cr'` |
 | C-M7-4-013 | 紧凑索引只对 408/429/5xx 重试，404 等其余状态立即失败 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/compact_index/http_fetcher_spec.cr'` |
 | C-M7-4-014 | `timeout` 配置映射为连接超时，且小于 1 的值回落到默认值 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_download_settings_spec.cr'` |
@@ -419,5 +419,5 @@
 | C-cross-014 | `GemfileNotFound` 消息按统一的 `word_wrap` 折行：短路径单行、超列宽折行，与参考三形态逐字一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'；'crystal spec spec/m7…` |
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 
-合计 307 条断言（已实现 260 · 已声明差异 35 · 未实现 4 · 未验证 3 · 已取代 5）。
+合计 307 条断言（已实现 261 · 已声明差异 35 · 未实现 3 · 未验证 3 · 已取代 5）。
 <!-- END GENERATED INDEX -->

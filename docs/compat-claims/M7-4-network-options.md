@@ -86,9 +86,9 @@
 
 - 状态：已实现
 - 参考行为（4.0.24）：`lib/bundler/fetcher.rb:131 self.redirect_limit = Bundler.settings[:redirect]`、`:371` 传入 `Downloader.new`；`lib/bundler/fetcher/downloader.rb:29-37` `raise HTTPError, "Too many redirects" if counter >= redirect_limit`；`lib/bundler/settings.rb:44-51` 把 `redirect` 列为数字键
-- 我方行为：`src/celerite/downloader.cr:64 getter max_redirects`（默认 5）、`:280-281` 超限抛 `DownloadError.new("Too many redirects (>#{@max_redirects}) for #{@remote}")`；`src/celerite/errors.cr:520 DownloadError`（status 17）
+- 我方行为：`src/celerite/downloader.cr:65 getter max_redirects`（默认 5）、`:342-343` 超限抛 `DownloadError.new("Too many redirects (>#{@max_redirects}) for #{@remote}")`；`src/celerite/redirect.cr:45 RedirectPolicy.too_many_redirects` 提供同一文案；`src/celerite/errors.cr:545 DownloadError`（status 17）
 - 判据：`crystal spec spec/m7_transport_evidence_spec.cr`；`crystal spec spec/m7_download_settings_spec.cr`
-- 边界：`redirect` 上限只在 gem 下载路径生效，紧凑索引路径没有（见 C-M7-4-011）
+- 边界：`redirect` 上限在 gem 下载路径可配；紧凑索引路径复用同一默认上限 5，但不读 `BUNDLE_REDIRECT`（见 C-M7-4-011）
 - 生效：M7(4) 期间（e6f0086）
 - 取代：无
 
@@ -96,20 +96,20 @@
 
 - 状态：已实现
 - 参考行为（4.0.24）：`lib/bundler/fetcher/downloader.rb:44-58` 用 `Gem::URI.parse(response["location"])` 取新地址后 `fetch(new_uri, headers, counter + 1)`
-- 我方行为：`src/celerite/downloader.cr:312 resolve_redirect_location`（`:313` 有 host 直接用，否则 `URI.parse(base).resolve(ref)`，解析失败退回原串）；`:289` 取解析结果、`:294` 递归时传 `request_path: request`
+- 我方行为：`src/celerite/redirect.cr:14 Celerite::RedirectPolicy`（`:24` URI 版与 `:32` String 版 `resolve`，`:40 downgrade?`，`:49 non_https_redirect`）；`src/celerite/downloader.cr:352` 复用同一解析、`:354-356` 拒绝 https→http 降级
 - 判据：`crystal spec spec/m7_transport_evidence_spec.cr`
-- 边界：未验证跨 host 跳转、空或畸形 `Location`、307/308 的方法保持（端点均为 GET）
+- 边界：未验证跨 host 跳转时的凭据处理、空或畸形 `Location`（下载器无 3xx 时仍按原状态处理，未加新断言）、307/308 的方法保持（端点均为 GET）
 - 生效：M7(4) 期间
 - 取代：无
 
-## C-M7-4-011 紧凑索引路径跟随 301/302/303/307/308 时不计数、无上限
+## C-M7-4-011 紧凑索引 3xx 与 gem 下载同语义：最多 5 跳、相对 `Location` 解析、拒绝 https→http、超限报错
 
-- 状态：未实现
-- 参考行为（4.0.24）：`lib/bundler/fetcher/compact_index.rb:122-130 ClientFetcher#call` 走 `fetcher.downloader.fetch(...)`，即**与 gem 下载共用同一个受 `redirect_limit` 约束的 `Downloader#fetch`**（`lib/bundler/fetcher/downloader.rb:29-37`）
-- 我方行为：`src/celerite/compact_index/cache.cr:112-116` 命中 301/302/303/307/308 时直接 `@uri = URI.parse(loc)` 后递归 `call`，没有 `max_redirects` 计数
-- 判据：`crystal spec spec/compact_index/http_fetcher_spec.cr`
-- 边界：缺口由读源码确认（`cache.cr:112-116` 无计数变量），判据只作回归锚点固定现状，不能自证缺口；参考两条路径共用同一限额，本产品只在下标器设限，`BUNDLE_REDIRECT` 对索引抓取实际无效
-- 生效：M7(4) 期间
+- 状态：已实现
+- 参考行为（4.0.24）：`lib/bundler/fetcher/compact_index.rb:122-130 ClientFetcher#call` 走 `fetcher.downloader.fetch(...)`，与 gem 下载共用受 `redirect_limit`（`lib/bundler/fetcher.rb:131`，默认 5）约束的 `Downloader#fetch`；`lib/bundler/fetcher/downloader.rb:29-37` 超限抛 `HTTPError "Too many redirects"`、`:44-58` 解析 `Location` 并拒绝 https→非 https
+- 我方行为：`src/celerite/compact_index/cache.cr:115-127` 改为非变异循环：`:116` 满 5 跳抛 `DownloadError`、`:118` `Location` 缺失或空串报错、`:119` 相对地址按当前 URI resolve、`:120` 拒绝 https→http、`:122-123` 跳转后以 `target.request_target` 作为请求路径（旧实现重放原 path）；公共逻辑与错误文案在 `src/celerite/redirect.cr:14 Celerite::RedirectPolicy`，错误类型与 gem 侧同为 `DownloadError`（`src/celerite/errors.cr:545`，status 17）
+- 判据：`crystal spec spec/compact_index/http_fetcher_spec.cr`；`crystal spec spec/m7_transport_evidence_spec.cr`
+- 边界：上限 5 与参考一致；https→http 拒绝；相对 Location 支持；镜像回退见 C-M7-4-018。上限固定 5，不读 `BUNDLE_REDIRECT`。未验证：真实 CDN 的 30x 序列、跨域 `Location` 的凭据处理、307/308 方法保持（端点均为 GET）
+- 生效：task-550
 - 取代：无
 
 ## C-M7-4-012 gem 下载路径对 404 与 5xx 都重试，`retries: 0` 时只请求一次
