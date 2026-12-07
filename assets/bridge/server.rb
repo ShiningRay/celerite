@@ -422,6 +422,16 @@ end
 # second Gemfile execution (`assets/bridge/server.rb:230-247`).
 FINGERPRINT_MAGIC = "celerite-eval-v1"
 
+# The `gemspec` directive re-expands its candidate set on every evaluation:
+# `SharedHelpers.glob_files_in_dir("{,*}.gemspec", expanded_path)`
+# (`bundler/dsl.rb:71`), then rejects by `:name` (`:72`) and groups by
+# name+version (`:73`). Adding or losing a candidate therefore flips the
+# directive between 0/1/many gemspecs and changes whether the reference raises
+# (`:93-97`) while every byte the fingerprint used to hash stays the same.
+# `opts[:glob]` does not take part in that discovery (`:82` only forwards it to
+# the generated `path` block), hence the fixed pattern.
+GEMSPEC_DIRECTIVE_GLOB = "{,*}.gemspec"
+
 # `record := key TAB value LF`, so TAB, LF, CR and backslash inside a value are
 # escaped. gsub with a block keeps the replacement literal: no `\1` rewriting.
 def bridge_fingerprint_escape(value)
@@ -516,6 +526,31 @@ end
 def bridge_fingerprint_gemspecs(builder)
   specs = Array(builder.gemspecs).filter_map(&:loaded_from)
   specs.map { |path| bridge_fingerprint_path(path) }.uniq.sort
+end
+
+# Every `{,*}.gemspec` file in the directory of each loaded gemspec, whether or
+# not the directive selected it: a filtered-out candidate still changes the
+# outcome when it appears, disappears or starts colliding with `:name`.
+# Only the directive's root is scanned: no descent, no `{,*,*/*}`, no custom
+# `:glob` (those belong to the path/git source expansion, roadmap L93/B2).
+def bridge_fingerprint_gemspec_candidates(gemspecs)
+  roots = gemspecs.map { |path| File.dirname(path) }.uniq.sort
+  candidates = roots.flat_map do |root|
+    Dir.glob(File.join(root, GEMSPEC_DIRECTIVE_GLOB))
+       .select { |path| File.file?(path) }
+       .map { |path| bridge_fingerprint_path(path) }
+  end
+  candidates.uniq.sort
+end
+
+# The directive root as recorded for the fingerprint: the Gemfile directory is
+# `.`, anything else stays relative to it (and absolute outside it), exactly
+# like `bridge_fingerprint_relative` treats verify paths.
+def bridge_fingerprint_gemspec_root(directory, base)
+  absolute = bridge_fingerprint_path(directory)
+  return "." if absolute == bridge_fingerprint_path(base)
+
+  bridge_fingerprint_relative(directory, base)
 end
 
 # --- Evaluation cache state (roadmap L162, slice F3) ------------------------
@@ -812,10 +847,13 @@ end
 
 # Precedence: a fingerprint that cannot even describe the evaluation ("broken")
 # outranks "unknown", which outranks "deterministic".
-def bridge_fingerprint_state(gemfile, contents, chain, gemspecs)
+def bridge_fingerprint_state(gemfile, contents, chain, gemspecs, candidates)
   entries = [["gemfile", gemfile, contents]]
   chain.each { |path| entries << ["evalchain", path, nil] }
   gemspecs.each { |path| entries << ["gemspec", path, nil] }
+  # A candidate the directive did not load is still read by the glob, so its
+  # Ruby is part of what the evaluation observed.
+  (candidates - gemspecs).each { |path| entries << ["gemspec_candidate", path, nil] }
 
   entries.each do |role, path, text|
     text = bridge_fingerprint_source(path) if text.nil?
@@ -856,6 +894,18 @@ def bridge_fingerprint(builder, gemfile, contents)
   gemspecs.each_with_index do |path, index|
     records << ["gemspec.#{index}.path", path]
     records << ["gemspec.#{index}.sha256", bridge_fingerprint_file_sha256(path)]
+    records << ["gemspec.#{index}.root", bridge_fingerprint_gemspec_root(File.dirname(path), base)]
+    records << ["gemspec.#{index}.glob", GEMSPEC_DIRECTIVE_GLOB]
+  end
+  # A Gemfile without a `gemspec` directive must keep the exact pre-B1 text:
+  # no candidate records, no extra verify files (GEM source stays byte-stable).
+  candidates = gemspecs.empty? ? [] : bridge_fingerprint_gemspec_candidates(gemspecs)
+  unless gemspecs.empty?
+    records << ["gemspec.candidate.count", candidates.length.to_s]
+    candidates.each_with_index do |path, index|
+      records << ["gemspec.candidate.#{index}.path", path]
+      records << ["gemspec.candidate.#{index}.sha256", bridge_fingerprint_file_sha256(path)]
+    end
   end
   records << ["ruby.version", RUBY_VERSION]
   records << ["ruby.patchlevel", RUBY_PATCHLEVEL.to_s]
@@ -887,8 +937,11 @@ def bridge_fingerprint(builder, gemfile, contents)
   gemspecs.each do |path|
     verify_files << { "role" => "gemspec", "path" => bridge_fingerprint_relative(path, base), "sha256" => bridge_fingerprint_file_sha256(path) }
   end
+  candidates.each do |path|
+    verify_files << { "role" => "gemspec_candidate", "path" => bridge_fingerprint_relative(path, base), "sha256" => bridge_fingerprint_file_sha256(path) }
+  end
 
-  state, state_reason = bridge_fingerprint_state(gemfile, contents, chain, gemspecs)
+  state, state_reason = bridge_fingerprint_state(gemfile, contents, chain, gemspecs, candidates)
 
   {
     "text" => text,

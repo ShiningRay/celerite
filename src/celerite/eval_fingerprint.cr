@@ -36,7 +36,15 @@ module Celerite
     MAGIC  = "celerite-eval-v1"
     FORMAT = "1"
 
-    ROLES = %w(gemfile evalchain gemspec)
+    # The `gemspec` directive expands `{,*}.gemspec` on every evaluation
+    # (`bundler/dsl.rb:71`), so the candidate files in the gemspec directory,
+    # not just the gemspecs that ended up loaded, decide whether the directive
+    # loads 0, 1 or several gemspecs and therefore whether the reference raises
+    # (`bundler/dsl.rb:93-97`). `opts[:glob]` does not take part in that
+    # discovery (`dsl.rb:82` only forwards it to the generated `path` block).
+    GEMSPEC_DIRECTIVE_GLOB = "{,*}.gemspec"
+
+    ROLES = %w(gemfile evalchain gemspec gemspec_candidate)
 
     # A Gemfile is hashed by the bridge over the LF text the DSL evaluated
     # (`assets/bridge/server.rb` `bridge_gemfile_sha256`): on Windows `File.read`
@@ -49,6 +57,20 @@ module Celerite
     # in line endings declares the same dependencies.
     def self.normalize_line_endings(text : String) : String
       text.gsub("\r\n", "\n")
+    end
+
+    # Mirrors what `{,*}.gemspec` matches among the children of a directory:
+    # the empty alternative matches the literal `.gemspec` (a leading dot is
+    # fine there), `*` matches every non-hidden name ending in `.gemspec`.
+    # Ruby's `Dir.glob` follows the file system's case rules, so Windows
+    # (case-insensitive) accepts `.GEMSPEC` and `FOO.GEMSPEC` too.
+    def self.gemspec_candidate_name?(name : String) : Bool
+      {% if flag?(:windows) %}
+        folded = name.downcase
+        folded == ".gemspec" || (!folded.starts_with?('.') && folded.ends_with?(".gemspec"))
+      {% else %}
+        name == ".gemspec" || (!name.starts_with?('.') && name.ends_with?(".gemspec"))
+      {% end %}
     end
 
     # The three cacheability verdicts the bridge decides (roadmap L162, slice
@@ -224,6 +246,12 @@ module Celerite
           return "count:#{role}" unless recorded == actual
         end
 
+        if (@records["gemspec.count"]?.try(&.to_i?) || 0) > 0
+          if reason = candidate_structure_reason
+            return reason
+          end
+        end
+
         @files.each do |file|
           return "role:#{file.role}" unless ROLES.includes?(file.role)
           # The bridge writes "-" when it could not hash a file at evaluation
@@ -252,6 +280,10 @@ module Celerite
           unless Digest::SHA256.hexdigest(bytes) == file.sha256
             return "sha256:#{file.role}:#{file.path}"
           end
+        end
+
+        if reason = gemspec_candidate_reason(base_dir)
+          return reason
         end
 
         runtime_records = {
@@ -304,6 +336,65 @@ module Celerite
         )
         return "config.digest" unless config_digest == recomputed
 
+        nil
+      end
+
+      # The `gemspec` directive's candidates are part of the fingerprint (the
+      # handled subset of `bundler/dsl.rb:71`): they decide how many gemspecs
+      # the directive loads and therefore whether the reference raises
+      # (`:93-97`). A record set that does not describe them cannot be
+      # interpreted, but it does not contradict itself either, so this is an
+      # ordinary cache miss (`record:`) rather than a `Broken` entry.
+      private def candidate_structure_reason : String?
+        recorded = @records["gemspec.candidate.count"]?.try(&.to_i?)
+        return "record:gemspec.candidate.count" if recorded.nil?
+        actual = @files.count { |file| file.role == "gemspec_candidate" }
+        return "count:gemspec_candidate" unless recorded == actual
+
+        (@records["gemspec.count"]?.try(&.to_i?) || 0).times do |index|
+          return "record:gemspec.#{index}.root" if @records["gemspec.#{index}.root"]?.nil?
+          unless @records["gemspec.#{index}.glob"]? == GEMSPEC_DIRECTIVE_GLOB
+            return "record:gemspec.glob"
+          end
+        end
+
+        nil
+      end
+
+      # Re-expands each recorded gemspec root with the pattern the DSL uses
+      # (`bundler/dsl.rb:71`) and compares the result with the
+      # `gemspec_candidate` entries of `verify`. The sha256 loop above already
+      # covers content changes of every recorded candidate; this catches a
+      # candidate appearing or disappearing, which flips the directive between
+      # 0/1/many gemspecs without touching any hashed file.
+      private def gemspec_candidate_reason(base_dir : String) : String?
+        gemspec_count = @records["gemspec.count"]?.try(&.to_i?) || 0
+        return nil if gemspec_count == 0
+
+        expected = [] of String
+        gemspec_count.times do |index|
+          root = @records["gemspec.#{index}.root"]?
+          next if root.nil?
+          directory = resolve(base_dir, root)
+          children = begin
+            Dir.children(directory)
+          rescue
+            return "missing:gemspec_candidate_root:#{root}"
+          end
+          children.each do |child|
+            next unless EvalFingerprint.gemspec_candidate_name?(child)
+            path = File.join(directory, child)
+            next unless File.file?(path)
+            expected << File.expand_path(path)
+          end
+        end
+
+        expected_paths = expected.uniq
+        recorded_paths = @files.select { |file| file.role == "gemspec_candidate" }
+          .map { |file| resolve(base_dir, file.path) }.uniq
+
+        return "candidate:missing" unless (recorded_paths - expected_paths).empty?
+        return "candidate:extra" unless (expected_paths - recorded_paths).empty?
         nil
       end
 
