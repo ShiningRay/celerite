@@ -203,3 +203,20 @@
 - L66 维持 `[x]` 的依据：bridge 求值与 gemspec 求值本体已实现（`C-cross-008`、`C-M7-5-007`、`C-M7-5-008`）；其剩余项「稳定求值指纹」由 `docs/roadmap.md:162` 的 `[x]` 覆盖（`C-M8-1-014`，M8 L162 收口）。
 - `L93 仍需补「path-source/monorepo 本地 gemspec 内容级失效指纹」后方可勾选。`
 - 声明：本笔只回退 L93，不改变任何里程碑验收结论；L66 勾选与 M8 整体验收（`docs/roadmap.md:168`）均不受影响。
+
+## L109 复核（task-558）
+
+- 裁定来源：hanlin-t554 只读裁定 A-with-conditions（可勾，必须附披露）。本笔只按该裁定勾选 `docs/roadmap.md:109` 并写入披露括注，不改其它行。
+- 逐子句结论：
+  1. 「在参考 Bundler runtime 上提供插件可见对象」：成立（窄面）。hook 块在真实 Bundler 运行时里执行，`assets/bridge/server.rb:1673-1761` 的 `op_exec_plugin_hook` 负责 `require "bundler"` / `require "bundler/plugin"` 并按事件调用注册块；探针只覆盖 11 行/10 对象。
+  2. 「第三方插件 fixture」：成立。`fixtures/differential/plugin-visible-api/` 提供 path 源 gem 与 hook 插件（离线、无网络），由 `spec/m9_plugin_visible_api_spec.cr` 在两侧 staged 副本中驱动。
+  3. 「公开 Ruby API 与 `bundler/inline` 归 M9」：范围切分，不阻塞本行；`bundler/inline` 已由 C-cross-015 单列（`docs/compat-claims/cross-cutting.md`），对应 L180 已勾。
+- 披露 D1–D4（已写入 `docs/roadmap.md:109` 括注）：
+  - D1 探测面窄：11 行/10 对象（VERSION/definition/root/settings/ui/Source 常量/Plugin::API::Source 常量/api.cache_dir/api.tmp/`respond_to?(:definition)`）。
+  - D2 两侧共用同一份 Bundler 4.0.24 参考库（`CELERITE_REFERENCE_BUNDLER_LIB`）：证明桥接暴露了真实 Bundler 上下文，不等同于两套独立实现的逐字节行为差分。
+  - D3 `PluginHookSpec` 双触发归 C-M7-6-041；Windows Fiddle、其余 SharedHelpers 未覆盖。
+  - D4 「公开 Ruby API 与 `bundler/inline` 归 M9」为范围切分，C-cross-015/L180 已单列。
+- 实跑证据（既有记录，本笔未重跑）：
+  - 绿：`crystal spec spec/m9_plugin_visible_api_spec.cr` → `2 examples, 0 failures, 0 errors`（`docs/roadmap-evidence/M9-plugin-visible-api.md:206-214`）；hanlin-t554 独立复跑同结果。
+  - 反例红：夹具版本改为 `Bundler::VERSION + "-x"` 后同 spec → `2 examples, 1 failures`，失败于 `spec/m9_plugin_visible_api_spec.cr:264` 的版本正则拒绝 `bundler_version=4.0.24-x`（同文件 `:216-234`）。
+- 声明：本笔按 `docs/roadmap.md:5` 的 `[x]` 口径（只表示已有实现或场景证据）勾选，**不视为 M7 验收达成**；`docs/roadmap.md:113` 的 M7 验收仍为「未达到」。
