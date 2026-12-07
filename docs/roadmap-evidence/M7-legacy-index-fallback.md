@@ -161,3 +161,17 @@ bash script/differential install-local-full-index lock-full-index
 crystal spec spec/m7_legacy_fallback_spec.cr spec/legacy_index_spec.cr spec/legacy_index_source_spec.cr
 ruby script/compat-claims-index --check
 ```
+
+## 9. task 索引（587/592/595/598/600，task-605 补）
+
+task-602 在本文件只引用 task-595/598/600；task-587/592 此前于 `docs/` 零命中（`grep -R "task-587|task-592" docs` 无结果），由本表补齐。提交 sha 取自 `git log --oneline --all`。
+
+| task | 提交 | 交付（一句话） | 证据节位置 |
+| --- | --- | --- | --- |
+| task-587 | `a92103e` | `src/celerite/legacy_index.cr` 用 Crystal 原生解析 Marshal 4.8 的 `specs.4.8.gz`（`Entry`/`parse_gz`），不 shell out Ruby | §3；§5（`spec/legacy_index_spec.cr` 14/0） |
+| task-592 | `4e518f6` | `each_gz`/`each` 流式元组读取与 `MAX_DECOMPRESSED_BYTES`/`MAX_ENTRIES`/`MAX_DEPTH`/`MAX_OBJECTS` 上限（`src/celerite/legacy_index.cr:22-43`） | §3；§5 |
+| task-595 | `9dd3bb7` | `src/celerite/legacy_index_source.cr` 读 `specs.4.8.gz`/`prerelease_specs.4.8.gz` 并经 bridge 反序列化 quick gemspec；`--full-index` 与 `file:` 源选 legacy | §2.1、§2.2、§3、§5 |
+| task-598 | `6fe90b6` | quick-spec 加载硬化与 promotion/错误码对齐；`--full-index` 三处 CLI 接线（`commands.cr:3171`、`commands_install.cr:485`、`commands_surface.cr:170`） | §3；§4 情形 5；§5 |
+| task-600 | `e5debcd` | 紧凑索引 403 回退 legacy：`LegacyIndexFallbackError`（status 17）、per-remote 记忆化、401 与损坏载荷不回退 | §4（六例）；§5 |
+
+时点说明：§1、§5、§7 中「不勾选 `docs/roadmap.md:107`」「整行未勾选」「020/021 改『已取代』」是 task-602 当时的结论。task-605 已按 hanlin-t603 裁定勾选该行，并把 C-M7-4-020/021 改判为「已实现」，见 `docs/compat-evidence/2026-12-08.md`。

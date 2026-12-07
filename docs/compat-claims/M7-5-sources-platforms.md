@@ -154,7 +154,7 @@
 - 参考行为（4.0.24）：`lib/bundler/fetcher/compact_index.rb:9-23` 只重抛 401，其余 HTTP 错误记日志后返回 nil，故 403 回退到 legacy `specs` 索引；`lib/bundler/fetcher/index.rb:10-22` 以**完整源 URI**（`remote_uri`，含尾斜杠）抛 `AuthenticationForbiddenError`；文案在 `lib/bundler/fetcher.rb:63-70`
 - 我方行为：`src/celerite/compact_index/cache.cr:198-205` 的 403 分支用补齐尾斜杠的完整 URI；`src/celerite/resolution.cr:781-783` 起在抛出前补印 `Fetching source index from <remote>` 与空行；错误类 `src/celerite/errors.cr:317`
 - 判据：`crystal spec spec/m7_forbidden_spec.cr`；`bash script/differential auth-403-index`（4.0.24 与 2.7.2 双 profile 均 PASS，exit 17，`Fetching source index from <远程>` 加空行，stderr 两行逐字一致）
-- 边界：legacy `specs.4.8.gz` 索引本身未实现；夹具把 `/versions`、`/info/` 与 legacy `/specs.4.8.gz`、`/latest_specs.4.8.gz`、`/prerelease_specs.4.8.gz` 一并置 403，只验证「回退 legacy 后仍 403」的归因与退出码。只让紧凑索引 403 时参考用 legacy 索引成功安装（4.0.24 实测 exit 0），我方 exit 17——回退后成功取到索引的形态属已声明缺口，未实现；403 与凭据组合未测
+- 边界：夹具把 `/versions`、`/info/` 与 legacy `/specs.4.8.gz`、`/latest_specs.4.8.gz`、`/prerelease_specs.4.8.gz` 一并置 403，只验证「回退 legacy 后仍 403」的归因与退出码。原「legacy `specs.4.8.gz` 索引本身未实现」「只让紧凑索引 403 时我方 exit 17」两处记载已被 task-587/592/595/598/600 推翻：legacy 解析见 `src/celerite/legacy_index.cr:28-152` 与 `src/celerite/legacy_index_source.cr:25-69`，403 回退见 `src/celerite/resolution.cr:1247-1272`，「紧凑索引 403 + legacy 200」的成功形态见 `spec/m7_legacy_fallback_spec.cr:109`（exit 0，锁含 `json_pure (2.8.1)`）与 C-M7-4-032。403 与凭据组合、真实 rubygems.org 403 未测
 - 生效：task-5（7f84050）
 - 取代：无
 

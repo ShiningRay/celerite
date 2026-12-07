@@ -104,7 +104,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 任务：
 
 - [ ] 完成内置命令、flags、help 与错误格式；`doctor` 诊断面、console 交互与 option 表记为未实现/已声明差异。
-- [ ] 完成 Gemfile 任意 Ruby DSL 语义与 source 的 mirror/proxy/SSL/鉴权行为；legacy 全量索引回退与 `--full-index` 记为未实现/未验证。
+- [x] 完成 Gemfile 任意 Ruby DSL 语义与 source 的 mirror/proxy/SSL/鉴权行为；legacy 全量索引回退与 `--full-index` 已实现（task-587/592/595/598/600；C-M7-4-020/021 由未实现/未验证改判）。D1 任意 Ruby 语义由桥内真实 `Bundler::Dsl#eval_gemfile` 承担，无独立差分夹具；D2 `legacy_index`/`full_index` 配置键仍显式拒绝（C-M7-4-019）；D3 403 回退按 remote 记忆化、401 不回退、损坏紧凑索引为硬错；D4 未跑真实网络 differential。勾选≠M5 验收通过。
 - [x] 实现插件安装/index、命令分发、生命周期 hook、自定义 source 和 PATH fallback。（命令索引与分发、生命周期 hook、自定义 source、真实打包第三方插件 gem 的端到端安装均有断言；五行有意差异已登记）
 - [x] 在参考 Bundler runtime 上提供插件可见对象与第三方插件 fixture；公开 Ruby API 与 `bundler/inline` 归 M9。（task-546/551：`spec/m9_plugin_visible_api_spec.cr` 2/0；探测面窄，仅 11 行/10 对象：VERSION、definition、root、settings、ui、Source 常量、Plugin::API::Source 常量、api.cache_dir、api.tmp、`respond_to?(:definition)`；两侧共用同一份 Bundler 4.0.24 参考库（`CELERITE_REFERENCE_BUNDLER_LIB`），证明桥接暴露了真实 Bundler 上下文，不等同于两套独立实现的逐字节行为差分；`PluginHookSpec` 双触发归 C-M7-6-041，Windows Fiddle 与其余 SharedHelpers 未覆盖；「公开 Ruby API 与 `bundler/inline` 归 M9」为范围切分，C-cross-015/L180 已单列。裁定 hanlin-t554。）
 - [x] 实现显式 `bundle` shim、`BUNDLED WITH` 版本选择与回退机制。（script/bundle opt-in shim；install 自动切换双向并记录切换版本；update 记录运行版本；回退见 docs/upgrade-and-uninstall.md）
