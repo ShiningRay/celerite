@@ -12,9 +12,9 @@ require "visible_api_plugin"
 # the same call shape works on the reference and on celerite without adding a
 # class-level forwarding that the reference does not have.
 #
-# Values are recorded as `key=value`, sorted, with no absolute path: the two
-# differential sides stage the app in different roots, so only basenames and
-# class names are comparable.
+# Values are recorded as `key=value`, sorted, and free of absolute paths (path
+# shows up only as a basename): the two differential sides stage the app in
+# different roots, so only basenames and class names are comparable.
 module VisibleApiPlugin
   module Marker
     module_function
@@ -26,10 +26,11 @@ module VisibleApiPlugin
         "definition_class" => Bundler.definition.class.name,
         "root_basename" => File.basename(Bundler.root.to_s),
         "settings_class" => Bundler.settings.class.name,
-        # The value may be an absolute install path (e.g. when BUNDLE_PATH is set
-        # by the environment) or a relative default like "bundle"; the spec
-        # normalizes path segments so both sides compare on meaning, not root.
-        "settings_path" => Bundler.settings[:path].inspect,
+        # Bundler.settings[:path] is absolute when BUNDLE_PATH comes from the
+        # environment and may be a relative default like "bundle"; the basename
+        # keeps the value readable while the marker stays free of absolute
+        # paths, which differ per staged root.
+        "settings_path_basename" => File.basename(Bundler.settings[:path].to_s),
         "source_const" => defined?(Bundler::Source),
         "plugin_api_source_const" => defined?(Bundler::Plugin::API::Source),
         "api_cache_dir_basename" => File.basename(api.cache_dir.to_s),

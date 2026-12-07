@@ -127,33 +127,60 @@ private def visible_api_marker_text(app : String) : String?
   File.exists?(marker) ? File.read(marker) : nil
 end
 
-# `settings_path` records the configured install path. The sides stage the app
-# in different roots and the value may be an absolute path or a relative default
-# like "bundle"/"vendor/bundle", so compare the last path segment only; the
-# marker contract is "a path value the hook can read", not "the same root".
-# The tmp name is normalized by the hook itself (pid/timestamp stripped) but the
-# normalizer is idempotent here too for defensive comparison.
+# `settings_path_basename` is recorded as a basename by the hook itself, so the
+# marker never carries an absolute path: the two sides stage the app in
+# different roots and a full path would leak that root. The only value that can
+# still differ between sides is `api_tmp_basename`.
+#
+# `Bundler::Plugin::API#tmp` is `Dir.mktmpdir(["bundler", "plugin-probe"])` in
+# the reference (`bundler.rb:345-347`), so the basename embeds a per-process
+# date/pid/random prefix before the literal "plugin-probe" suffix. Normalize
+# only that prefix and keep the suffix that proves the argument round-trip.
+# Lines keep their order: the hook writes sorted lines and that order is part of
+# the contract, so the comparator must not sort.
+private VISIBLE_API_TMP_SUFFIX = "plugin-probe"
+
+# Lines this contract pins explicitly, in addition to whole-marker equality.
+private VISIBLE_API_EXACT_LINES = {
+  "definition_class"        => "definition_class=Bundler::Definition",
+  "source_const"            => "source_const=constant",
+  "plugin_api_source_const" => "plugin_api_source_const=constant",
+  "respond_definition"      => "respond_definition=true",
+  "ui_class"                => "ui_class=Bundler::UI::Shell",
+}
+
+# `bundler_version` must be exactly `X.Y.Z`: a prefix or a label such as
+# `4.0.24-x` is not a version. `\A`/`\z` pin the whole line body.
+private VISIBLE_API_VERSION_LINE = /\Abundler_version=\d+\.\d+\.\d+\z/
+
 private def visible_api_normalize_marker(text : String) : String
   lines = text.gsub("\r\n", "\n").lines.map(&.chomp)
   lines = lines.map do |line|
-    if line.starts_with?("settings_path=")
-      raw = line.sub("settings_path=", "")
-      value = raw.starts_with?("\"") && raw.ends_with?("\"") && raw.size >= 2 ? raw[1..-2] : raw
-      "settings_path=#{File.basename(value)}"
-    elsif line.starts_with?("api_tmp_basename=")
-      # `Bundler::Plugin::API#tmp` is `Dir.mktmpdir(["bundler", "plugin-probe"])`
-      # in the reference (`bundler.rb:345-347`), so the basename embeds a
-      # per-process date/pid/random prefix before the literal "plugin-probe"
-      # suffix. Only that prefix is process-unique; collapse it and keep the
-      # suffix that proves the argument round-trip.
+    if line.starts_with?("api_tmp_basename=")
       value = line.sub("api_tmp_basename=", "")
-      value = "bundler-TMP-plugin-probe" if value.ends_with?("plugin-probe")
-      "api_tmp_basename=#{value}"
+      if value.ends_with?(VISIBLE_API_TMP_SUFFIX)
+        "api_tmp_basename=bundler-TMP-#{VISIBLE_API_TMP_SUFFIX}"
+      else
+        line
+      end
     else
       line
     end
   end
-  lines.sort.join("\n") + "\n"
+  lines.join("\n") + "\n"
+end
+
+# Pure comparator: two normalized markers match only when every line is
+# identical and in the same order. Kept pure so the tamper example can assert
+# the negative case without re-running either side.
+private def visible_api_markers_equal?(reference : String, celerite : String) : Bool
+  reference == celerite
+end
+
+# The exact `key=value` line for `key`, or nil when absent.
+private def visible_api_line(text : String, key : String) : String?
+  prefix = "#{key}="
+  text.lines(chomp: true).find(&.starts_with?(prefix))
 end
 
 # Runs the fixture on one side: `plugin install` registers the path plugin (and
@@ -220,16 +247,74 @@ describe "plugin-visible Bundler object contract" do
     ref_text = visible_api_normalize_marker(reference.marker.not_nil!)
     cel_text = visible_api_normalize_marker(celerite.marker.not_nil!)
 
-    # Anchor: the probe really observed the pinned reference, not some ambient
-    # Bundler on PATH. The version comes from the marker the reference wrote.
-    ref_text.should contain("bundler_version=#{VISIBLE_API_REFERENCE_VERSION}")
+    # The hook sorts its lines; line order is part of the contract and the
+    # comparator below does not reorder. Assert the property directly so a
+    # fixture that starts emitting unsorted lines fails here first.
+    ref_text.lines(chomp: true).should eq(ref_text.lines(chomp: true).sort)
+    cel_text.lines(chomp: true).should eq(cel_text.lines(chomp: true).sort)
 
-    cel_text.should eq(ref_text),
+    # Anchor: the probe really observed the pinned reference, not some ambient
+    # Bundler on PATH. The line must be exactly `bundler_version=4.0.24`: an
+    # anchored regex on both sides plus whole-line equality. A substring check
+    # for "4.0.24" would also accept "4.0.24-x" (the task-546 counterexample).
+    ref_version = visible_api_line(ref_text, "bundler_version")
+    ref_version.should_not be_nil, "reference marker has no bundler_version line:\n#{ref_text}"
+    cel_version = visible_api_line(cel_text, "bundler_version")
+    cel_version.should_not be_nil, "celerite marker has no bundler_version line:\n#{cel_text}"
+    ref_version.not_nil!.should match(VISIBLE_API_VERSION_LINE)
+    cel_version.not_nil!.should match(VISIBLE_API_VERSION_LINE)
+    ref_version.should eq(cel_version)
+    ref_version.should eq("bundler_version=#{VISIBLE_API_REFERENCE_VERSION}")
+
+    # Exact lines for the objects this contract names explicitly: whole-line
+    # equality, never a substring and never a re-sorted view.
+    VISIBLE_API_EXACT_LINES.each do |key, expected|
+      visible_api_line(ref_text, key).should eq(expected)
+      visible_api_line(cel_text, key).should eq(expected)
+    end
+
+    # The marker must stay root-independent: no absolute path may survive on
+    # either side. Both separators are rejected, since Windows accepts `/`.
+    [ref_text, cel_text].each do |text|
+      text.lines(chomp: true).each do |line|
+        line.should_not contain("/")
+        line.should_not contain("\\")
+      end
+    end
+
+    visible_api_markers_equal?(ref_text, cel_text).should be_true,
       "plugin-visible marker differs\nreference (normalized):\n#{ref_text}\ncelerite (normalized):\n#{cel_text}\n" \
       "reference (raw):\n#{reference.marker}\ncelerite (raw):\n#{celerite.marker}"
 
     # The hook contract is silent: it writes the marker file, never stdout.
     reference.stdout.should_not contain("bundler_version=")
     celerite.stdout.should_not contain("bundler_version=")
+  end
+
+  # In-spec negative case, no process run needed. It fails if the comparator
+  # ever becomes tolerant: one changed line (`4.0.24` -> `4.0.24-x`) or a
+  # re-ordered marker must compare unequal.
+  it "rejects a marker with one tampered line and a reordered marker" do
+    marker = [
+      "api_cache_dir_basename=plugins",
+      "api_tmp_basename=bundler-TMP-plugin-probe",
+      "bundler_version=4.0.24",
+      "definition_class=Bundler::Definition",
+      "plugin_api_source_const=constant",
+      "respond_definition=true",
+      "root_basename=app",
+      "settings_class=Bundler::Settings",
+      "settings_path_basename=bundle",
+      "source_const=constant",
+      "ui_class=Bundler::UI::Shell",
+    ].join("\n") + "\n"
+    tampered = marker.sub("bundler_version=4.0.24\n", "bundler_version=4.0.24-x\n")
+    reordered = marker.lines(chomp: true).reverse.join("\n") + "\n"
+
+    visible_api_markers_equal?(marker, marker).should be_true
+    tampered.should_not eq(marker)
+    visible_api_markers_equal?(marker, tampered).should be_false
+    visible_api_line(tampered, "bundler_version").not_nil!.should_not match(VISIBLE_API_VERSION_LINE)
+    visible_api_markers_equal?(marker, reordered).should be_false
   end
 end
