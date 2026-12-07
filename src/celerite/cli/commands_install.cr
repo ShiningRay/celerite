@@ -480,6 +480,9 @@ module Celerite
         end
         resolution.local_only = rest.includes?("--local")
         resolution.prefer_local = rest.includes?("--prefer-local")
+        # `--full-index` (fetcher.rb:271-294): read the legacy index instead of
+        # the compact index for every GEM remote.
+        resolution.full_index = rest.includes?("--full-index")
 
         # Fetch/install lines are buffered as events and flushed after the
         # resolution decision (see the comment above `install_events`'s later

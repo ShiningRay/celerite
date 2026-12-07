@@ -316,6 +316,11 @@ module Celerite
     @locked_by_name : Hash(String, Array(LockedSpec))?
     @compact_index_client : CompactIndex::Client?
     @index_specs_cache : Hash(Tuple(String, String), Array(Resolver::IndexSpec))?
+    # Legacy-index reads (`--full-index` / `file:`), cached per {name, remote}
+    # like the compact cache, plus the per-remote source so the parsed index and
+    # materialized quick specs survive the whole command.
+    @legacy_index_specs_cache : Hash(Tuple(String, String), Array(Resolver::IndexSpec))?
+    @legacy_sources : Hash(String, LegacyIndexSource)?
     @plugin_specs_cache : Hash(String, Array(Resolver::IndexSpec))?
     @default_gem_specs_cache : Hash(String, Resolver::IndexSpec?)?
     # Cooldown exclusions (name, version, created_at unix seconds, source
@@ -337,6 +342,13 @@ module Celerite
     setter unlock : Bool | Array(String)
     # --ruby: rewrite the RUBY VERSION section to the running environment.
     property ruby_update : Bool = false
+    # `--full-index`: read every GEM remote through the legacy index
+    # (`specs.4.8.gz` + `quick/...gemspec.rz`) instead of the compact index,
+    # matching the reference's `Bundler::Fetcher` selection
+    # (`fetcher.rb:271-294`). A `file:` remote takes that path regardless
+    # (design L107b). The 403 fallback into this path is S2b and is not wired
+    # here.
+    property full_index : Bool = false
 
     # Progress output for "Fetching source index..." / "Resolving dependencies..."
     # lines (stdout for `lock`, stderr for `lock --print` — pinned behavior).
@@ -832,11 +844,11 @@ module Celerite
     # very object `@originally_locked_specs` aliases (`definition.rb:140`).
     @dropped_locked_names = Set(String).new
 
-    private def log_fetch_for(remote : String) : Nil
+    private def log_fetch_for(remote : String, legacy : Bool = false) : Nil
       return unless @fetch_logged_remotes.add?(remote)
       return if remote == primary_remote && @index_fetch_logged
       @index_fetch_logged = true if remote == primary_remote
-      if remote.starts_with?("file:")
+      if legacy || remote.starts_with?("file:")
         @progress.puts "Fetching source index from #{URICredentialsFilter.credential_filtered_uri(remote)}"
       else
         # Bundler renders this line only once the fetch is under way (a
@@ -1174,6 +1186,9 @@ module Celerite
     # Build candidate specs for one gem from the compact index.
     private def index_specs_from_remote(name : String, requested_remote : String? = nil) : Array(Resolver::IndexSpec)
       remote = requested_remote || remote_for(name)
+      # `--full-index` or any `file:` remote: the reference's fetcher picks
+      # `Bundler::Fetcher::Index`, never the compact index (`fetcher.rb`).
+      return legacy_index_specs(name, remote) if legacy_index?(remote)
       key = {name, remote}
       cache = @index_specs_cache ||= {} of Tuple(String, String) => Array(Resolver::IndexSpec)
       cache[key] ||= begin
@@ -1246,6 +1261,60 @@ module Celerite
         sleep 1.second * (2 ** (run - 1))
         run += 1
         return if File.file?(local_path)
+      end
+    end
+
+    # True when this remote must be read through the legacy index: an explicit
+    # `--full-index` (`Bundler::Fetcher.disable_endpoint`) or a `file:` source
+    # that carries a legacy index instead of a compact one. The reference picks
+    # `Bundler::Fetcher::Index` for every `file:` remote (`fetcher.rb:271-280`),
+    # but a directory with both formats resolves the same candidates either
+    # way; Celerite keeps its existing compact read for those (all fixture
+    # indexes and `gem generate_index` trees) and takes the legacy path for
+    # legacy-only trees. `--full-index` is unconditional.
+    private def legacy_index?(remote : String) : Bool
+      return true if @full_index
+      return false unless remote.starts_with?("file:")
+      base = FileURL.local_path(remote)
+      base += "/" unless base.ends_with?("/")
+      return false if Dir.exists?("#{base}info")
+      path = "#{base}specs.4.8.gz"
+      File.file?(path) && File.size(path) > 0
+    end
+
+    # Candidates for one gem from the legacy index. The tuples carry no
+    # dependencies, so `LegacyIndexSource` materializes
+    # `quick/Marshal.4.8/<full_name>.gemspec.rz` through the bridge on demand
+    # and caches it. No compact-index request is made on this path at all, and
+    # no 403 fallback is attempted (that is S2b).
+    private def legacy_index_specs(name : String, remote : String) : Array(Resolver::IndexSpec)
+      cache = @legacy_index_specs_cache ||= {} of Tuple(String, String) => Array(Resolver::IndexSpec)
+      cache[{name, remote}] ||= begin
+        log_fetch_for(remote, legacy: true)
+        ensure_source_index(remote)
+        legacy_source_for(remote).specs_for(name)
+      end
+    end
+
+    private def legacy_source_for(remote : String) : LegacyIndexSource
+      sources = @legacy_sources ||= {} of String => LegacyIndexSource
+      sources[remote] ||= begin
+        fetcher = if remote.starts_with?("file:")
+                    CompactIndex::FileFetcher.new(FileURL.directory(remote))
+                  else
+                    CompactIndex::HttpFetcher.for(
+                      remote,
+                      @definition.config.credentials_for(remote),
+                      Commands.retry_count(@definition.config),
+                      Celerite::Mirror.resolve(@definition.config, remote),
+                      ssl_ca_cert: Commands.ssl_option(@definition.config, "ssl_ca_cert"),
+                      ssl_client_cert: Commands.ssl_option(@definition.config, "ssl_client_cert"),
+                      ssl_verify_mode: Commands.ssl_option(@definition.config, "ssl_verify_mode"),
+                      timeout: Commands.timeout_seconds(@definition.config),
+                      proxy: Celerite::Proxy.resolve(@definition.config),
+                    )
+                  end
+        LegacyIndexSource.new(remote, @bridge.not_nil!, fetcher)
       end
     end
 

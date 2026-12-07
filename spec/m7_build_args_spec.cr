@@ -134,9 +134,12 @@ end
 
 # M7(4) policy: explicitly configured settings that the reference does not
 # implement (`ssl_client_key`) or that Celerite does not implement yet
-# (`legacy_index`/`full_index`) fail fast with a fixed message. `bundler`
-# 4.0.24 has zero source hits for all three keys (verified by grep), so the
-# fast-fail is the intended policy rather than a compatibility gap.
+# (`legacy_index`) fail fast with a fixed message. `full_index` is not a
+# reference setting either, but L107b wires the `--full-index` CLI switch, so
+# the key is accepted and ignored instead of rejected (the switch is the only
+# input, matching `Bundler::Fetcher.disable_endpoint`). `bundler` 4.0.24 has
+# zero source hits for all three keys (verified by grep), so the fast-fail is
+# the intended policy rather than a compatibility gap.
 private def unsupported_config(values : Hash(String, Celerite::Config::Value)) : Celerite::Config
   dir = File.tempname("celerite-unsupported")
   Dir.mkdir_p(dir)
@@ -151,11 +154,16 @@ end
 
 describe "M7(4) unsupported settings" do
   it "returns the exact fast-fail message for each unsupported key" do
-    {"ssl_client_key" => "client.key", "legacy_index" => "true", "full_index" => "true"}.each do |key, value|
+    {"ssl_client_key" => "client.key", "legacy_index" => "true"}.each do |key, value|
       config = unsupported_config(config_values({key => value}))
       Celerite::Commands.unsupported_setting_error(config, IO::Memory.new)
         .should eq("not supported by Celerite: #{key}")
     end
+  end
+
+  it "accepts the full_index configuration key now that --full-index is wired" do
+    config = unsupported_config(config_values({"full_index" => "true"}))
+    Celerite::Commands.unsupported_setting_error(config, IO::Memory.new).should be_nil
   end
 
   it "returns nil for proxy keys and supported TLS settings" do

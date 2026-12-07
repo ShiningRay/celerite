@@ -2943,7 +2943,7 @@ module Celerite
         end
       end
 
-      {"legacy_index", "full_index"}.each do |key|
+      {"legacy_index"}.each do |key|
         if idx_setting = config[key]
           unless idx_setting.nil? || idx_setting == false || idx_setting.to_s.empty?
             return "not supported by Celerite: #{key}"
@@ -3165,6 +3165,10 @@ module Celerite
       # makes `something_changed?` true (`definition.rb:630-645`), so the
       # reference re-resolves and may promote the gem. Opt into that here.
       resolution.drop_incomplete_locked_specs = true
+      # `Bundler::Fetcher.disable_endpoint` (fetcher.rb:271-294): every GEM
+      # remote is read from the legacy `specs.4.8.gz` index instead of the
+      # compact index.
+      resolution.full_index = rest.includes?("--full-index")
       # `cli/lock.rb:47` calls `configure_gem_version_promoter` only when
       # `--update` is given; `common.rb:134-144` then takes the requested level,
       # or `:patch` when no level was asked for and `prefer_patch` is set

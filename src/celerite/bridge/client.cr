@@ -1,3 +1,4 @@
+require "base64"
 require "digest/sha256"
 require "json"
 require "process"
@@ -798,6 +799,37 @@ module Celerite
       getter homepage : String?
     end
 
+    # One `quick/Marshal.4.8/<full_name>.gemspec.rz` from a legacy RubyGems
+    # index. The legacy `specs.4.8.gz` tuples carry no dependencies, so they
+    # must be read back out of the marshalled `Gem::Specification`; only Ruby
+    # can inflate and load that stream, hence the bridge op. Fail-closed: a
+    # missing or corrupt gemspec is an error, never a candidate silently
+    # stripped of its dependencies.
+    struct LegacyGemspec
+      include JSON::Serializable
+      getter name : String
+      getter version : String
+      getter platform : String
+      getter full_name : String?
+      getter dependencies : Array(LegacyGemspecDependency) = [] of LegacyGemspecDependency
+      getter required_ruby_version : String?
+      getter required_rubygems_version : String?
+
+      # One runtime dependency as the legacy gemspec records it.
+      struct LegacyGemspecDependency
+        include JSON::Serializable
+        getter name : String
+        getter requirement : String?
+        getter requirements : Array(String)?
+      end
+    end
+
+    # Narrow seam for `LegacyIndexSource`: production code uses `Client`, and a
+    # spec can substitute a fake reader without spawning a Ruby process.
+    module LegacyGemspecReader
+      abstract def read_legacy_gemspec(bytes : Bytes) : LegacyGemspec
+    end
+
     struct GemfileEvaluation
       include JSON::Serializable
       getter gemfile : String
@@ -915,6 +947,8 @@ module Celerite
     # fresh one. A client built with explicit arguments (spec harnesses) is
     # never shared.
     class Client
+      include LegacyGemspecReader
+
       @process : Process
       @stdin : IO
       @stdout : IO
@@ -1309,6 +1343,19 @@ module Celerite
           @gem_spec_cache[path] = {size, mtime, spec}
           spec
         end
+      end
+
+      # Inflate and load one `quick/Marshal.4.8/<full_name>.gemspec.rz`
+      # payload. `bytes` is the compressed file as the legacy index serves it
+      # (`Zlib::Deflate`), not the raw Marshal stream. Any bridge or decode
+      # failure raises `BridgeError` instead of degrading to a candidate with
+      # no dependencies.
+      def read_legacy_gemspec(bytes : Bytes) : LegacyGemspec
+        result = request("read_legacy_gemspec", {"bytes" => Base64.strict_encode(bytes)})
+        if message = result["error"]?.try(&.as_s?)
+          raise BridgeError.new("LegacyGemspecError", message)
+        end
+        LegacyGemspec.from_json(result.to_json)
       end
 
       # `Gem::Specification.load` for an installed `specifications/*.gemspec`

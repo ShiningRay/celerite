@@ -165,6 +165,9 @@ module Celerite
         resolution = Resolution.new(definition, unlock, bridge)
         resolution.progress = stdout
         resolution.ruby_update = rest.includes?("--ruby")
+        # `--full-index` (fetcher.rb:271-294): read the legacy index instead of
+        # the compact index for every GEM remote.
+        resolution.full_index = rest.includes?("--full-index")
         # `SelfManager#update_bundler_and_restart_with_it_if_needed`
         # (self_manager.rb:33-46): resolve the target against the rubygems
         # remote before any update work; a missing target is a hard error

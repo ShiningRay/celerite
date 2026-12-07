@@ -1457,6 +1457,54 @@ def op_read_gem_spec(payload)
   }
 end
 
+# One `quick/Marshal.4.8/<full_name>.gemspec.rz` from a legacy RubyGems index
+# (`Bundler::Fetcher::Index#fetch_spec`, fetcher/index.rb). The payload is a
+# zlib-deflated Marshal 4.8 stream holding a `Gem::Specification`; the index
+# itself stays parsed in Crystal (legacy_index.cr), only the gemspec crosses
+# here because `Marshal.load` is Ruby-only. Errors are returned as structured
+# `{"error" => ...}` data so the Crystal side can fail closed with the reason.
+def op_read_legacy_gemspec(payload)
+  require "zlib"
+  data =
+    if (encoded = payload["bytes"])
+      # `pack`/`unpack` instead of the `base64` library: the bridge may run with
+      # GEM_HOME/GEM_PATH pointed at a project, where the bundled gem is not
+      # loadable. `m0` is the strict alphabet the Crystal client emits.
+      begin
+        encoded.unpack1("m0")
+      rescue StandardError => e
+        return { "error" => "invalid gemspec bytes: #{e.class}: #{e.message}" }
+      end
+    elsif (path = payload["path"])
+      begin
+        File.binread(path)
+      rescue StandardError => e
+        return { "error" => "could not read #{path}: #{e.class}: #{e.message}" }
+      end
+    end
+  return { "error" => "read_legacy_gemspec needs a path or bytes" } unless data
+
+  spec =
+    begin
+      Marshal.load(Zlib::Inflate.inflate(data))
+    rescue StandardError => e
+      return { "error" => "could not load the marshalled gemspec: #{e.class}: #{e.message}" }
+    end
+  return { "error" => "payload is not a Gem::Specification" } unless spec.is_a?(Gem::Specification)
+
+  {
+    "name" => spec.name,
+    "version" => spec.version.to_s,
+    "platform" => spec.platform.to_s,
+    "full_name" => spec.full_name,
+    "required_ruby_version" => spec.required_ruby_version.to_s,
+    "required_rubygems_version" => spec.required_rubygems_version.to_s,
+    "dependencies" => spec.runtime_dependencies.map { |d|
+      { "name" => d.name, "requirement" => d.requirement.to_s, "requirements" => d.requirement.as_list }
+    },
+  }
+end
+
 # Load an installed `specifications/<full_name>.gemspec` the way Bundler does
 # (`Gem::Specification.load`, cli/info.rb:50-73).  RubyGems evaluates the file
 # as Ruby source, so escaped literals (`\\`, `\n`, `\uXXXX`, ...) arrive here
@@ -2103,6 +2151,7 @@ def bridge_dispatch(id, op, payload, proto)
            when "gemspec_paths"   then op_gemspec_paths(payload)
            when "bundler_cache_file" then op_bundler_cache_file(payload)
            when "read_gem_spec" then op_read_gem_spec(payload)
+           when "read_legacy_gemspec" then op_read_legacy_gemspec(payload)
     when "load_installed_spec" then op_load_installed_spec(payload)
            when "write_installed_spec" then op_write_installed_spec(payload)
            when "generate_bin_stubs" then op_generate_bin_stubs(payload)
