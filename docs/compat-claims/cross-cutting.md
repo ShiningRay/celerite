@@ -141,3 +141,13 @@
 - 边界：三形态（短路径默认宽度单行、`THOR_COLUMNS=40` 两行、60 字符长路径默认宽度两行）两侧逐字一致，唯一字节差是行尾 CRLF 与 LF。`install --gemfile <缺失>` 不在本条：参考走 `bundler.rb:501` 的 ENOENT（C-cross-011）。
 - 生效：task-168（1fc1b9d）、task-171（59c31f0）
 - 取代：C-cross-012
+
+## C-cross-015 `bundler/inline` 的 path 源用例在两侧同形（L180）
+
+- 状态：已实现
+- 参考行为（4.0.24）：`lib/bundler/inline.rb:36,64-66,91` 的 `gemfile` 只构造 definition，仅当 `definition.missing_specs?` 才 install；path 源 gem 已在本机，故 `require: true` 只触发 setup/require，不发网络请求、不建索引
+- 我方行为：inline 面未原生实现，`exec ruby <script>` 走参考 Bundler 运行时（委托边界见 C-cross-008）；两侧差异由 `spec/m9_differential_inline_spec.cr` 钉住 stdout/exit code 同形
+- 判据：`crystal spec spec/m9_differential_inline_spec.cr`
+- 边界：仅 path 源、无网络、无 gem 安装的成功路径；`roadmap.md` L180 的 D2 声明已写明这是同形委托比较，不是原生 inline 实现
+- 生效：task-444 建 spec，task-546 补 claim
+- 取代：无

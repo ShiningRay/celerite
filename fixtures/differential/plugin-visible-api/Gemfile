@@ -1,0 +1,2 @@
+# Path sources only (no network): the plugin-visible API probe must run offline.
+gem "visible_api_app", path: "./visible_api_app"

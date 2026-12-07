@@ -1,0 +1,2 @@
+module VisibleApiApp
+end

@@ -291,6 +291,7 @@
 | C-M7-6-040 | 失败回滚删除 `--path` 源目录只对三类注册失败复刻 | 已声明差异 | [M7-6-plugins.md](M7-6-plugins.md) | `'bash script/differential plugin-conflict-command plugin-conflict-sour…` |
 | C-M7-6-041 | 参考同进程二次加载导致每 spec 触发两次的重复注册未复刻 | 已声明差异 | [M7-6-plugins.md](M7-6-plugins.md) | `'bash script/differential plugin-hook-per-gem'` |
 | C-M7-6-042 | 插件加载失败的 `--- ERROR REPORT TEMPLATE ---` 段未复刻 | 已声明差异 | [M7-6-plugins.md](M7-6-plugins.md) | `'crystal spec spec/m7_plugin_hook_failure_spec.cr'` |
+| C-M7-6-043 | 插件可见对象契约（Bundler 模块 + SharedHelpers + Plugin::API）已与参考差分一致 | 已实现 | [M7-6-plugins.md](M7-6-plugins.md) | `'crystal spec spec/m9_plugin_visible_api_spec.cr'` |
 | C-M7-7-001 | `script/differential` 头部逐条列出 N1–N10 十条归一化规则 | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential env-report install-check'` |
 | C-M7-7-002 | 退出码与 N1–N7 之外的 stdout/stderr 逐字且同序比较 | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential install-fresh'` |
 | C-M7-7-003 | 只有 N7 对连续 `Fetching ` 行排序，其余语义行序不变 | 已取代 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential install-fresh'` |
@@ -416,6 +417,7 @@
 | C-cross-012 | `--gemfile` 指向缺失文件时报单行 `<展开路径> not found` 并 exit 10，折行交给统一的 word_wrap | 已取代 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'` |
 | C-cross-013 | 连续 `Installing` 行的行序在参考侧由并行安装线程决定，差分归一化把 `Fetching` 与 `Installing` 连续行一并排序 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential pristine-named binstubs-shebang'` |
 | C-cross-014 | `GemfileNotFound` 消息按统一的 `word_wrap` 折行：短路径单行、超列宽折行，与参考三形态逐字一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'；'crystal spec spec/m7…` |
+| C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 
-合计 305 条断言（已实现 258 · 已声明差异 35 · 未实现 4 · 未验证 3 · 已取代 5）。
+合计 307 条断言（已实现 260 · 已声明差异 35 · 未实现 4 · 未验证 3 · 已取代 5）。
 <!-- END GENERATED INDEX -->

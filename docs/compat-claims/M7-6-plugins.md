@@ -427,3 +427,13 @@
 - 边界：有意差异；exit 码与首行措辞对齐，报告段不复刻
 - 生效：task-6（`12350ab`）
 - 取代：无
+
+## C-M7-6-043 插件可见对象契约（Bundler 模块 + SharedHelpers + Plugin::API）已与参考差分一致
+
+- 状态：已实现
+- 参考行为（4.0.24）：`lib/bundler/plugin/api.rb:67-78` 的 `method_missing`/`respond_to_missing?` 把 `Bundler` 模块与 `SharedHelpers` 的公开方法转发给插件目标类，故 `Bundler::VERSION`、`Bundler.definition`、`Bundler.root`、`Bundler.settings`、`Bundler.ui`、`Bundler.bundle_path` 等在插件代码里天然可见；`:26` autoload `Plugin::API::Source`，`:33-65` 提供 `command`/`source`/`hook` 与**实例方法** `cache_dir`/`tmp`（类级 `Bundler::Plugin::API.cache_dir` 在参考侧同样抛 `NoMethodError: undefined method 'cache_dir' for class Bundler::Plugin::API`）
+- 我方行为：hook 在真实 Bundler 上下文中执行——`assets/bridge/server.rb:1673-1761` 的 `op_exec_plugin_hook` 先经 `bridge_activate_bundler` 激活并 `require "bundler"`/`require "bundler/plugin"`，再按索引 `require` 各插件 `plugins.rb`，最后以 `Bundler::Dsl.evaluate(...).dependencies` 作 `-all` 事件上下文调用注册块；可见对象因此来自真实 Bundler 运行时，我方无需另建一层 API
+- 判据：`crystal spec spec/m9_plugin_visible_api_spec.cr`
+- 边界：夹具只探测 11 行、覆盖 10 个对象（`Bundler::VERSION`/`definition`/`root`/`settings`/`ui`、`Bundler::Source`、`Plugin::API::Source`、`Plugin::API.new` 的 `cache_dir`/`tmp`、`respond_to?(:definition)`），其余 `SharedHelpers` 方法未探测；`Bundler.definition` 在 hook 内的额外 lock 解析不单独断言；`Bundler.ui` 只断言类名（`Bundler::UI::Shell`），不测交互；hook 上下文对象（`PluginHookSpec`）与参考的差异归 C-M7-6-041（参考同进程二次加载的重复触发）与本条无关；Windows 上 Fiddle 相关面不在探测范围
+- 生效：task-546
+- 取代：无
