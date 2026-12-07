@@ -285,3 +285,89 @@ private def with_tls_gem_server(bytes : Bytes, &)
     server.close
   end
 end
+
+describe "M7(4) relative Location base evidence" do
+  # task-560: a relative `Location` resolves against the URI of the current
+  # request (path and query included), not against the source root. A
+  # query-only reference must keep `/gems/<file>` and a bare relative must
+  # resolve inside `/gems/`; an absolute reference is unaffected.
+  it "keeps the gem request path when Location is query-only" do
+    bytes = transport_gem_bytes
+    targets = [] of String
+    server = HTTP::Server.new do |ctx|
+      targets << ctx.request.resource
+      if ctx.request.path == "/gems/#{TRANSPORT_GEM_FILE}" && ctx.request.query.nil?
+        ctx.response.status = HTTP::Status::FOUND
+        ctx.response.headers["Location"] = "?q=1"
+      else
+        ctx.response.content_type = "application/octet-stream"
+        ctx.response.write(bytes)
+      end
+    end
+    address = server.bind_tcp("127.0.0.1", 0)
+    spawn { server.listen }
+    begin
+      with_transport_dir do |dir|
+        downloader = Celerite::Downloader.new("http://127.0.0.1:#{address.port}/", dir, 0, timeout: 5)
+        File.read(transport_fetch(downloader)).to_slice.should eq(bytes)
+        targets.should eq(["/gems/#{TRANSPORT_GEM_FILE}", "/gems/#{TRANSPORT_GEM_FILE}?q=1"])
+      end
+    ensure
+      server.close
+    end
+  end
+
+  it "resolves a bare relative Location inside the gem directory" do
+    bytes = transport_gem_bytes
+    targets = [] of String
+    server = HTTP::Server.new do |ctx|
+      targets << ctx.request.resource
+      if ctx.request.path == "/gems/#{TRANSPORT_GEM_FILE}"
+        ctx.response.status = HTTP::Status::FOUND
+        ctx.response.headers["Location"] = "sibling"
+      else
+        ctx.response.content_type = "application/octet-stream"
+        ctx.response.write(bytes)
+      end
+    end
+    address = server.bind_tcp("127.0.0.1", 0)
+    spawn { server.listen }
+    begin
+      with_transport_dir do |dir|
+        downloader = Celerite::Downloader.new("http://127.0.0.1:#{address.port}/", dir, 0, timeout: 5)
+        File.read(transport_fetch(downloader)).to_slice.should eq(bytes)
+        targets.should eq(["/gems/#{TRANSPORT_GEM_FILE}", "/gems/sibling"])
+      end
+    ensure
+      server.close
+    end
+  end
+
+  it "keeps following an absolute Location verbatim" do
+    bytes = transport_gem_bytes
+    targets = [] of String
+    port = 0
+    server = HTTP::Server.new do |ctx|
+      targets << ctx.request.resource
+      if ctx.request.path == "/gems/#{TRANSPORT_GEM_FILE}"
+        ctx.response.status = HTTP::Status::FOUND
+        ctx.response.headers["Location"] = "http://127.0.0.1:#{port}/mirror/#{TRANSPORT_GEM_FILE}"
+      else
+        ctx.response.content_type = "application/octet-stream"
+        ctx.response.write(bytes)
+      end
+    end
+    address = server.bind_tcp("127.0.0.1", 0)
+    port = address.port
+    spawn { server.listen }
+    begin
+      with_transport_dir do |dir|
+        downloader = Celerite::Downloader.new("http://127.0.0.1:#{address.port}/", dir, 0, timeout: 5)
+        File.read(transport_fetch(downloader)).to_slice.should eq(bytes)
+        targets.should eq(["/gems/#{TRANSPORT_GEM_FILE}", "/mirror/#{TRANSPORT_GEM_FILE}"])
+      end
+    ensure
+      server.close
+    end
+  end
+end

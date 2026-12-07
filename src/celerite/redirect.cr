@@ -55,5 +55,12 @@ module Celerite
     def self.missing_location(uri : URI) : DownloadError
       DownloadError.new("Redirect response from #{uri} is missing a Location header")
     end
+
+    # The URI that produced a request: scheme/host/port from `uri` plus the
+    # request target actually sent (`path`, which may carry a query). Relative
+    # `Location` values must resolve against this, not against the source root.
+    def self.request_base(uri : URI, path : String) : URI
+      uri.resolve(path)
+    end
   end
 end

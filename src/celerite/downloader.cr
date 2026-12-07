@@ -347,13 +347,13 @@ module Celerite
           raise Celerite::RedirectPolicy.missing_location(URI.parse(@remote)) if location.nil? || location.strip.empty?
           @redirect_count += 1
           # `Location` may be absolute, protocol-relative or relative
-          # (RFC 9110 §10.2.2); resolve it against the URL that produced the
-          # redirect so the follow-up request carries a host. The redirect
-          # target also replaces the request path (Bundler requests the
-          # Location URL verbatim); rebuilding "/gems/<full>.gem" would loop
-          # forever. fetcher/downloader.rb:44-48: never leave https for a
-          # redirect.
-          current = URI.parse(@remote)
+          # (RFC 9110 §10.2.2); resolve it against the URI of the current request
+          # (host plus the request path and query), not the source root, so
+          # `?q=1` keeps `/gems/<file>` and `sibling` becomes `/gems/sibling`.
+          # The redirect target also replaces the request path (Bundler requests
+          # the Location URL verbatim); rebuilding "/gems/<full>.gem" would loop
+          # forever. fetcher/downloader.rb:44-48: never leave https for a redirect.
+          current = Celerite::RedirectPolicy.request_base(URI.parse(@remote), remote_path)
           target = Celerite::RedirectPolicy.resolve(current, location)
           if Celerite::RedirectPolicy.downgrade?(current, target)
             raise Celerite::RedirectPolicy.non_https_redirect(target)

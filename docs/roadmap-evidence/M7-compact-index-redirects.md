@@ -118,3 +118,54 @@ crystal spec spec/m7_transport_evidence_spec.cr        # 11 examples, 0 failures
 - 真实 CDN/镜像站点的协议相对 30x 序列未在公网复测。
 - 跨域协议相对跳转的凭据处理未加限制也未验证：`HttpFetcher#perform` 仍用 `@user || uri.user` 发 Basic 认证。
 - 307/308 的方法保持未验证（被测端点均为 GET）。
+
+## task-560 修正
+
+task-557 核验留下两项：gem 下载侧相对 `Location` 误用源根作 base；C-M7-4-010/011 的行号锚点过期。本任务分别修正。
+
+### 缺陷 1：downloader 相对 `Location` 的 base
+
+父树实测（`C:\Temp\t560\parent`，detached `2f49649`）：dalisi-t557 的现象复现，`?q=1` 请求 `/?q=1`，`sibling` 请求 `/sibling`。任务书写父提交 `ad4cf0c`，但 branch 在核验后推进了 task-555（`2f49649`）；`git diff ad4cf0c 2f49649 -- src/celerite/downloader.cr src/celerite/redirect.cr src/celerite/compact_index/cache.cr spec/m7_transport_evidence_spec.cr` 为空，故两种父树对本缺陷等价。
+
+红（父树覆盖新 spec 后运行，原文）：
+
+```
+crystal spec spec/m7_transport_evidence_spec.cr
+14 examples, 2 failures, 0 errors, 0 pending
+
+  1) M7(4) relative Location base evidence keeps the gem request path when Location is query-only
+     Expected: ["/gems/net-protocol-0.2.2.gem", "/gems/net-protocol-0.2.2.gem?q=1"]
+          got: ["/gems/net-protocol-0.2.2.gem", "/?q=1"]
+
+  2) M7(4) relative Location base evidence resolves a bare relative Location inside the gem directory
+     Expected: ["/gems/net-protocol-0.2.2.gem", "/gems/sibling"]
+          got: ["/gems/net-protocol-0.2.2.gem", "/sibling"]
+```
+
+第三条（绝对 `Location` 行为不变）在父树同样通过，作对照。
+
+修法（不另起解析）：把 `cache.cr` 的私有 `request_base(uri, path) = uri.resolve(path)` 提为 `src/celerite/redirect.cr:62 Celerite::RedirectPolicy.request_base`，紧凑索引 `src/celerite/compact_index/cache.cr:116` 与 gem 下载 `src/celerite/downloader.cr:356` 共用。下载侧原来 `current = URI.parse(@remote)` 只带源根，改为 `request_base(URI.parse(@remote), remote_path)`，`remote_path` 是本跳实际发送的请求目标（首跳 `/gems/<full>.gem`，跳转后来自 `target.request_target`，含 query）；再交给同一 `RedirectPolicy.resolve`（`:357`）与 `downgrade?`（`:358-360`）。递归时 `@remote` 已更新为目标绝对 URI，后续跳的 base 仍对应当前请求。
+
+绿（`C:\Temp\t560\child`，同父树 + 本次源码与 spec）：
+
+```
+crystal spec spec/m7_transport_evidence_spec.cr
+14 examples, 0 failures, 0 errors, 0 pending
+```
+
+新增 3 例在 `spec/m7_transport_evidence_spec.cr` 的 `M7(4) relative Location base evidence`：query-only 保留 `/gems/<file>`、裸相对落在 `/gems/sibling`、绝对 `Location` 原样跟随。
+
+### 缺陷 2：claims 行号锚点订正
+
+以子副本 `git grep -n` 实测为准，`docs/compat-claims/M7-4-network-options.md` 共订正 12 处锚点引用：
+
+- C-M7-4-010：`src/celerite/redirect.cr` `:24/:32/:40/:49` → `:26/:34/:43/:51`（`request_base` 新增于 `:62` 一并列出）；`src/celerite/downloader.cr` `:352` → `:357`、`:354-356` → `:358-360`，并补 `:356` 为 base 行。
+- C-M7-4-011：`src/celerite/compact_index/cache.cr` 循环范围 `115-127` → `119-130`；点锚 `:116` → `:120`（满 5 跳）、`:118` → `:122`（缺 `Location`）、`:119` → `:123`（resolve）、`:120` → `:124`（降级）、`:122-123` → `:125-128`（`request_target`），并补 `:116` 为 base 行。
+
+边界补一条：https 源上的协议相对 `Location` 按 RFC 3986 继承 https scheme 并跟随；参考 4.0.24 的 `Gem::URI.parse` 会拒绝这种无 scheme 引用（有意差异）；显式 `http://` 降级仍拒绝。
+
+### task-557 的其他披露
+
+- 上一轮新增用例实为 +4（紧凑索引 11 → 14 共 +3，gem 侧 10 → 11 共 +1），不是任务书所称 +5。
+- https 源上的协议相对 `Location` 与参考 4.0.24 存在有意差异：参考在解析阶段拒绝无 scheme 引用，我方按 RFC 3986 继承 base.scheme 后跟随；显式 `http://` 降级拒绝不受影响。
+- 真实 CDN/镜像站点、跨域 `Location` 凭据处理、307/308 方法保持仍未验证，理由同前两节。

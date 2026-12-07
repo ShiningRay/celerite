@@ -113,7 +113,7 @@ module Celerite
           # The base for a relative `Location` is the request URI that produced
           # the response, not the source root: a query-only `Location` must keep
           # the current path (`/versions` + `?q=1`, not `/?q=1`).
-          base = request_base(uri, path)
+          base = Celerite::RedirectPolicy.request_base(uri, path)
           begin
             response = perform(uri, path, request_headers)
             if Celerite::RedirectPolicy.redirect_status?(response.status_code)
@@ -155,12 +155,6 @@ module Celerite
             raise ex
           end
         end
-      end
-
-      # The URI that produced this request: scheme/host/port from `uri` plus
-      # the request path (which may carry a query).
-      private def request_base(uri : URI, path : String) : URI
-        uri.resolve(path)
       end
 
       # Mirror responses reuse the original remote's TLS/credential settings;
