@@ -120,6 +120,25 @@ private def selected_version(resolution : Celerite::Resolution, name : String) :
   spec.not_nil!.version.to_s
 end
 
+# Runs the real `lock` command against the loopback fixture. The bridge script
+# is resolved before `with_project` chdirs into the temporary project.
+private def with_lock_project(remote : String, lockfile : String?, & : String ->) : Nil
+  server = File.expand_path("../assets/bridge/server.rb", __DIR__)
+  previous = ENV["CELERITE_BRIDGE_SERVER"]?
+  ENV["CELERITE_BRIDGE_SERVER"] = server
+  files = {"Gemfile" => predemo_gemfile(remote)}
+  files["Gemfile.lock"] = lockfile if lockfile
+  begin
+    with_project(files) { |dir| yield dir }
+  ensure
+    if previous
+      ENV["CELERITE_BRIDGE_SERVER"] = previous
+    else
+      ENV.delete("CELERITE_BRIDGE_SERVER")
+    end
+  end
+end
+
 describe "prerelease resolution" do
   it "ignores prerelease versions by default and selects the stable one" do
     pending! "ruby not available" unless ruby_available?
@@ -193,6 +212,72 @@ describe "prerelease resolution" do
       resolve_with_prerelease(remote, predemo_gemfile(remote, ">= 1.0.0")) do |resolution|
         selected_version(resolution, "predemo").should eq("1.0.0")
         resolution.generated_lockfile.to_lock.should contain("predemo (1.0.0)")
+      end
+    end
+  end
+end
+
+# `cli/lock.rb:47` calls `configure_gem_version_promoter` only when `--update`
+# is given, and the 4.0.24 help for `--pre` reads "If updating, ...". Measured
+# on Bundler 4.0.24 against the same fixture: bare `lock --pre` keeps 1.0.0,
+# `lock --update --pre` selects 1.1.0.rc1, and a prerelease already in the
+# lockfile survives a plain `lock --pre`.
+describe "lock --pre gating" do
+  it "ignores --pre without --update and selects the stable version" do
+    pending! "ruby not available" unless ruby_available?
+    with_prerelease_index do |remote|
+      with_lock_project(remote, nil) do |dir|
+        code, _out, err = run_cli(["lock", "--pre"])
+        code.should eq(0), err
+        lock = File.read(File.join(dir, "Gemfile.lock"))
+        lock.should contain("predemo (1.0.0)")
+        lock.should_not contain("predemo (1.1.0.rc1)")
+      end
+    end
+  end
+
+  it "keeps the stable version for lock without --pre" do
+    pending! "ruby not available" unless ruby_available?
+    with_prerelease_index do |remote|
+      with_lock_project(remote, nil) do |dir|
+        code, _out, err = run_cli(["lock"])
+        code.should eq(0), err
+        lock = File.read(File.join(dir, "Gemfile.lock"))
+        lock.should contain("predemo (1.0.0)")
+        lock.should_not contain("predemo (1.1.0.rc1)")
+      end
+    end
+  end
+
+  it "honours --pre together with --update and selects the prerelease" do
+    pending! "ruby not available" unless ruby_available?
+    with_prerelease_index do |remote|
+      with_lock_project(remote, nil) do |dir|
+        code, _out, err = run_cli(["lock", "--update", "--pre"])
+        code.should eq(0), err
+        File.read(File.join(dir, "Gemfile.lock")).should contain("predemo (1.1.0.rc1)")
+      end
+    end
+  end
+
+  it "keeps a locked stable version for lock --pre without --update" do
+    pending! "ruby not available" unless ruby_available?
+    with_prerelease_index do |remote|
+      with_lock_project(remote, locked_predemo(remote, "1.0.0")) do |dir|
+        code, _out, err = run_cli(["lock", "--pre"])
+        code.should eq(0), err
+        File.read(File.join(dir, "Gemfile.lock")).should contain("predemo (1.0.0)")
+      end
+    end
+  end
+
+  it "keeps a locked prerelease for lock --pre without --update" do
+    pending! "ruby not available" unless ruby_available?
+    with_prerelease_index do |remote|
+      with_lock_project(remote, locked_predemo(remote, "1.1.0.rc1")) do |dir|
+        code, _out, err = run_cli(["lock", "--pre"])
+        code.should eq(0), err
+        File.read(File.join(dir, "Gemfile.lock")).should contain("predemo (1.1.0.rc1)")
       end
     end
   end

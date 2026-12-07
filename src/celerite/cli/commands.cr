@@ -3181,7 +3181,10 @@ module Celerite
         # `prefer_patch` (which selects the level instead).
         resolution.version_promotion_strict = rest.includes?("--strict")
       end
-      resolution.prerelease = rest.includes?("--pre")
+      # Reference `cli/lock.rb:47` configures the gem version promoter (which
+      # carries `--pre`) only for `--update`; a bare `lock --pre` must not
+      # opt the resolver into prereleases.
+      resolution.prerelease = (update || !update_names.empty?) && rest.includes?("--pre")
       resolution.conservative_update = rest.includes?("--conservative")
       # Nothing to unlock and `DEPENDENCIES` already matches the Gemfile: the
       # reference resolves nothing, so plain `lock` prints only "Writing
