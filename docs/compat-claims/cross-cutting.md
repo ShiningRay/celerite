@@ -32,14 +32,14 @@
 - 生效：M2–M6 期间
 - 取代：无
 
-## C-cross-004 `--cooldown` 只校验数值与主远程的 Gemfile per-source，非适用命令未单独加固
+## C-cross-004 cooldown 按候选所属源生效（CLI > config > 源级），但主远程为 `file:` 时仍全局短路
 
 - 状态：已声明差异
-- 参考行为（4.0.24）：`--cooldown` 按命令适用面分别生效，非法值报 `Expected numeric value for '--cooldown'`
-- 我方行为：数值与非负校验已对齐（`src/celerite/config.cr:453-455` 取 `cooldown` 设置）；`exec` 等非适用命令不做额外加固；Gemfile per-source `cooldown:` 只对主远程强制，多源 fan-in 按规范源优先级解析
-- 判据：`bash script/differential outdated-cooldown-http outdated-cooldown-table`
-- 边界：多源 cooldown 的取舍未逐源验证
-- 生效：M7 期间
+- 参考行为（4.0.24）：cooldown 按候选所属源取数；优先级 CLI `--cooldown` > config `BUNDLE_COOLDOWN` > Gemfile `source ... cooldown:`（bundle-config(1)）；非法值报 `Expected numeric value for '--cooldown'`
+- 我方行为：`src/celerite/resolution.cr:891` 的 `cooldown_excluded?(name, version, created_at, remote)` 接收候选 `remote`；`:900` 取 `@cooldown_days || @definition.config.cooldown_days || source_cooldown(remote)`；`:920-933` 的 summary 按条目 `remote` 重算天数；`:1175-1191` 的 `index_specs_from_remote` 把 `remote` 传进 `cooldown_excluded?`，旧「只对 primary 求值」已解除。残差：`:896-898` 仍 `return false if primary_remote.starts_with?("file:")`，按主远程而非候选源短路；`exec` 等非适用命令不做额外加固
+- 判据：`crystal spec spec/m7_cooldown_resolution_spec.cr`（`source-level cooldown` 5 例：源级 30 天过滤+summary、config 覆盖、CLI 覆盖、源级 0=off、scoped 源优先于主源）；`bash script/differential outdated-cooldown-http outdated-cooldown-table`（数值/非法值面）
+- 边界：CLI 端到端优先级只在 Resolution 层断言，未跑 `outdated`/`install` 全命令面；`.tmp-t589/reference-results.jsonl`、`reference-multisource-results.jsonl` 未入库；2.7.2/POSIX/真实索引/CDN 未测。保持 `已声明差异` 而非 `已实现`：源级语义已实现并有 spec 钉住，但 `file:` 主源短路仍是按主远程的未对齐面，且参考侧 CLI 端到端优先级未入库，不足以声明逐命令等价
+- 生效：task-589（83191b8）
 - 取代：无
 
 ## C-cross-005 `add --group` 在 2.7.2 profile 下 deferred，不是 passed
@@ -150,4 +150,14 @@
 - 判据：`crystal spec spec/m9_differential_inline_spec.cr`
 - 边界：仅 path 源、无网络、无 gem 安装的成功路径；`roadmap.md` L180 的 D2 声明已写明这是同形委托比较，不是原生 inline 实现
 - 生效：task-444 建 spec，task-546 补 claim
+- 取代：无
+
+## C-cross-016 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：自造锁 `yankme (1.1.0)`、`/info/yankme` 剔除 1.1.0、`install` 不 unlock → stderr `Your bundle is locked to yankme (1.1.0) ... but that version can no longer be found in that source.`，exit 7，锁文件不变
+- 我方行为：同输入 exit 0，锁保持 `yankme (1.1.0)`，实际安装 `yankme-1.1.0`；同目录第二次 `install` 只打印 `Bundle complete!`，0 次请求（fast path）。实现未改：锁内版本被信任，不再向源确认可用性
+- 判据：`crystal spec spec/m7_yank_resolution_spec.cr`（`keeps a locked yanked version on install without unlocking` 钉住 celerite 侧）；参考侧复现实验与 stdout/stderr 原文见 `../roadmap-evidence/M7-cooldown-prerelease-yank.md`
+- 边界：只覆盖锁内 yanked + 无 unlock + 自造紧凑索引；未跑 unlock/`update` 变体、2.7.2、真实 rubygems.org/CDN；参考 jsonl 未入库
+- 生效：task-591（348c1e5）
 - 取代：无

@@ -7,7 +7,7 @@
 | 行号 | 里程碑 | 判定 | 一句话理由 |
 | --- | --- | --- | --- |
 | L53 | M1 | 可勾 [x] | 五类负向场景均有 spec 级判据，Ruby 不匹配另有差分级判据 |
-| L65 | M2 | 不可勾（缺 4 项证据） | yank 全库零判据；预发布只有版本排序 unit；source 优先级仅已声明差异；engine/ABI 矩阵本机不可验证 |
+| L65 | M2 | 条件勾选 [x]（2026-12-08 task-594） | 场景已补（`c2e2104` lock --pre 5 例、`83191b8` cooldown 5 例、`348c1e5` yank 4 例）；D4 锁内 yanked 分歧登记 `C-cross-016`，D5 残差见 `docs/roadmap.md:65`；不表示 M2 验收通过（`:70` 仍未完整通过） |
 | L66 | M2 | 不可勾（缺 1 项） | 稳定求值指纹无任何断言，随 M8 第二行未开工（task-386 勾选，见文末） |
 | L67 | M2 | 部分达成，建议改写后勾选 | 差分夹具齐备，残留的 Ruby/ABI 跨宿主矩阵属已声明差异 |
 | L68 | M2 | 可勾 [x] | Rails 规模锁逐字节比对 + 安装树差异全归因、未解释差异 0 |
@@ -33,10 +33,10 @@
 
 ### L65 M2 Ruby/RubyGems 约束、预发布、yank、source 优先级、cooldown
 
-- **判定**：不可勾（缺 4 项证据：① yank ② 预发布的解析/锁场景 ③ source 优先级的独立判据 ④ engine/ABI/Gemfile 目标 Ruby 的完整矩阵）。括号内「预发布、yank 和 cooldown 已有场景」只在 cooldown 一侧成立。
-- **依据**：已达成部分——`C-M7-1-002`/`C-M7-1-003`（已实现，required_ruby / required_rubygems 候选排除）、`C-M7-1-005`（已实现）、`C-cross-004`（已声明差异，`--cooldown` 只校验数值与主远程 per-source）。缺口：`yank` 在 `docs/compat-claims/`、`docs/compat-report.md`、`docs/roadmap-evidence/` 全目录零命中（`anked` 仅出现在 `docs/architecture.md` 的 fixture 覆盖要求里），即**无判据**；`预发布`/`prerelease` 在 claims 零命中，只有 `spec/m7_resolver_ruby_constraints_spec.cr` 的 `still honors prerelease-style gem requirements using RubyGems ordering` 与 `spec/m7_resolver_version_union_intersect_spec.cr` 的版本排除用例（纯排序，无解析与锁结果）；source 优先级无独立断言，只有 `C-cross-004` 的多源注入口径；完整 Ruby/ABI 矩阵为 `C-M7-1-015`、`C-M7-1-016`（均已声明差异）。
-- **建议陈述**：「接入 Ruby/RubyGems 约束与 cooldown；预发布与 yank 仅有版本排序层判据，无解析与锁场景。」
-- **未验证**：未读 `src/` 复核 yank 是否已有实现代码；本报告只断言「无判据」，未断言「未实现」。
+- **判定**：条件勾选 [x]（task-594，2026-12-08，依据 hanlin-t593 的 A-with-conditions）。2026-11-24 原判「缺 4 项证据」；其中 yank、预发布的解析/锁场景、cooldown 源级三项已由三提交补场景。残留 D4/D5 披露于 `docs/roadmap.md:65`，**不表示 M2 验收通过**（`:70` 仍「未完整通过」）。
+- **依据**：`c2e2104`（task-588）`lock --pre` gating 5 例、`83191b8`（task-589）`source-level cooldown` 5 例、`348c1e5`（task-591）yank 解析/锁场景 4 例；原文与三情形对照见 `M7-cooldown-prerelease-yank.md`。约束面仍引 `C-M7-1-002`/`C-M7-1-003`/`C-M7-1-005`；cooldown 边界改由 `C-cross-004`（已声明差异，按候选源生效 + `primary_remote file:` 残差）承接；锁内 yanked 安装分歧由 `C-cross-016`（已声明差异，参考 4.0.24 exit 7 / celerite exit 0）承接。
+- **建议陈述**：已按 t593 草案改写为单行并勾选，保留 D1–D7 括注与「L65 勾选≠M2 验收通过（`:70` 仍未完整通过）」。
+- **未验证 / 残差**：D4 锁内 yanked + `install` 无 unlock 的参考 exit 7 vs celerite exit 0；D5 `primary_remote` 为 `file:` 时 cooldown 全局短路、2.7.2/POSIX/CLI 端到端优先级/真实索引/CDN/参考 jsonl 未入库；D6 `--pre --conservative`/`--patch --pre` 未证；D7 engine/ABI 矩阵未关（`C-M7-1-015`/`C-M7-1-016`）。
 
 ### L66 M2 Gemfile bridge 求值、gemspec 求值与稳定指纹
 
@@ -164,7 +164,7 @@
 
 ### 暂不勾选
 
-- **L65（M2）**：缺项 4——yank（claims / compat-report / roadmap-evidence 全目录零命中）、预发布的解析与锁场景（只有版本排序 unit）、source 优先级的独立判据、engine/ABI/Gemfile 目标 Ruby 的完整矩阵。承接：engine/ABI 由 `C-M7-1-015`/`C-M7-1-016`（已声明差异）承接；yank、预发布解析与 source 优先级三项**无里程碑承接**（缺判据），陈述已收窄为「预发布与 yank 仅有版本排序层判据，无解析与锁场景」。
+- **L65（M2）**（历史判定；2026-12-08 task-594 已按 A-with-conditions 条件勾选，见本文件 `:10` 与 `:34-39`，D4/D5 残差记于 `docs/roadmap.md:65`）：原缺项 4——yank（claims / compat-report / roadmap-evidence 全目录零命中）、预发布的解析与锁场景（只有版本排序 unit）、source 优先级的独立判据、engine/ABI/Gemfile 目标 Ruby 的完整矩阵。承接：engine/ABI 由 `C-M7-1-015`/`C-M7-1-016`（已声明差异）承接；yank、预发布解析与 source 优先级三项现由 `C-cross-016`、`M7-cooldown-prerelease-yank.md` 与 `C-cross-004` 承接，不再无判据。
 - **L66（M2）**：缺项——稳定求值指纹（claims 检索「指纹」零命中）。承接——M8 的求值指纹行（该行仍未勾选），陈述已写「稳定指纹归 M8」。
 - **L81（M3）**：缺项 2——信号覆盖、独立 runtime setup。承接——信号随 `C-cross-001`（Windows 共享控制台，INT/TERM 不随父进程）与 `C-M7-5-035` 记已声明差异；独立轻量 runtime 归 M9；陈述已按此收窄。
 - **L82（M3）**：缺项——中断与安装失败原子清理的中断侧 oracle。承接——中断清理记已声明差异（Windows 无 INT 捕获）；磁盘错误已由 task-214 补为差分级（`C-M7-5-035`，`install-lockfile-path-is-directory` exit 32 / `install-bundle-path-is-file` exit 13 双 profile PASS），ENOSPC / EROFS / 只读锁文件形态仍在 `C-M7-5-035` 边界内造不出。

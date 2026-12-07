@@ -80,11 +80,16 @@ every normalization rule (not yet complete).
   than corrupt it. `spec/process_lock_spec.cr` proves a second nonblocking
   holder is excluded until release, and `spec/process_race_spec.cr` proves a
   separate OS process holding the lock blocks the contender until it exits.
-- `--cooldown` flag values are validated per Bundler (`Expected numeric value
-  for '--cooldown'`, non-negative check), but `--cooldown` on `exec` or other
-  non-applicable commands is not separately hardened; Gemfile per-source
-  `cooldown:` is enforced for the primary remote only (multi-source fan-in
-  across remotes is resolved by canonical source priority).
+- `--cooldown` values are validated per Bundler (`Expected numeric value for
+  '--cooldown'`, non-negative check), and `--cooldown` on `exec` or other
+  non-applicable commands is not separately hardened. Cooldown is applied per
+  candidate source with CLI `--cooldown` > `BUNDLE_COOLDOWN` > Gemfile
+  per-source `cooldown:` precedence in the Resolution layer
+  (`src/celerite/resolution.cr:891`, `:900`, `:1175-1191`;
+  `spec/m7_cooldown_resolution_spec.cr` 5 source-level examples). Residual: a
+  global short-circuit when the *primary* remote is `file:`
+  (`src/celerite/resolution.cr:896-898`), and CLI end-to-end precedence plus the
+  reference jsonl are not in the repository (C-cross-004).
 - `add --group` on Bundler 2.7.2 (`add-group` fixture) is deferred, not passed:
   the 2.7.2 reference auto-installs Bundler 4.0.24 from rubygems.org for the
   lockfile it was generated with, and the offline sandbox has no network.

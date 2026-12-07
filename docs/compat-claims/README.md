@@ -408,7 +408,7 @@
 | C-cross-001 | `bundle exec` 的子进程在 POSIX 上转发 INT/TERM/HUP/QUIT，Windows 上共享控制台不 trap | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_exec_spec.cr'；POSIX 差分见 'docs/roadmap-evidence/M…` |
 | C-cross-002 | 可直接加载的 Ruby 脚本走 `Kernel.load` 运行时适配器，`disable_exec_load` 可绕过 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential exec-loader exec-loader-disabled exec-thor-v…` |
 | C-cross-003 | install / update / pristine 在 `<bundle_path>/bundler` 上取独占锁，并发运行串行化 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/process_lock_spec.cr spec/process_race_spec.cr'` |
-| C-cross-004 | `--cooldown` 只校验数值与主远程的 Gemfile per-source，非适用命令未单独加固 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential outdated-cooldown-http outdated-cooldown-tab…` |
+| C-cross-004 | cooldown 按候选所属源生效（CLI > config > 源级），但主远程为 `file:` 时仍全局短路 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_cooldown_resolution_spec.cr'（'source-level coold…` |
 | C-cross-005 | `add --group` 在 2.7.2 profile 下 deferred，不是 passed | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential add-group'` |
 | C-cross-006 | 纯 Ruby gem 先于原生扩展 gem 安装，顺序由 `cache-all-platforms` 探针钉住 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential cache-all-platforms'` |
 | C-cross-007 | 安装后的 `.gemspec` 采用 RubyGems stub 格式，与参考模式一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential install-force'` |
@@ -420,6 +420,7 @@
 | C-cross-013 | 连续 `Installing` 行的行序在参考侧由并行安装线程决定，差分归一化把 `Fetching` 与 `Installing` 连续行一并排序 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential pristine-named binstubs-shebang'` |
 | C-cross-014 | `GemfileNotFound` 消息按统一的 `word_wrap` 折行：短路径单行、超列宽折行，与参考三形态逐字一致 | 已实现 | [cross-cutting.md](cross-cutting.md) | `'bash script/differential check-gemfile-missing'；'crystal spec spec/m7…` |
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
+| C-cross-016 | 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_yank_resolution_spec.cr'（'keeps a locked yanked …` |
 
-合计 309 条断言（已实现 263 · 已声明差异 36 · 未实现 2 · 未验证 3 · 已取代 5）。
+合计 310 条断言（已实现 263 · 已声明差异 37 · 未实现 2 · 未验证 3 · 已取代 5）。
 <!-- END GENERATED INDEX -->

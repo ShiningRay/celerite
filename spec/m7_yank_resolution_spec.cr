@@ -17,9 +17,12 @@ require "http/server"
 #     ("Your bundle is locked to yankme (1.1.0) ... but that version can no
 #     longer be found in that source").
 # celerite matches the first two and, for the third, trusts the lock and
-# installs 1.1.0 (exit 0) — a registered divergence (see
-# `docs/compat-claims/M8-batch-bridge.md:225` for the batch-bridge install
-# fast path); the example below pins celerite's actual behavior.
+# installs 1.1.0 (exit 0). The reference exits 7 with the message above; the
+# divergence is registered as C-cross-016 in
+# `docs/compat-claims/cross-cutting.md`, with the measured runs (reference
+# exit 7 / celerite exit 0) transcribed in
+# `docs/roadmap-evidence/M7-cooldown-prerelease-yank.md`; the example below
+# pins celerite's actual behavior.
 private class YankIndexServer
   getter port : Int32
   getter requests : Array(String)

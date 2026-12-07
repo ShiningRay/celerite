@@ -62,7 +62,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 
 - [x] 实现 Compact Index parser、持久化缓存、ETag、Range、206/200 和 `Repr-Digest`。（`spec/compact_index` 覆盖 parser/created_at 解析；HTTP cooldown 差分走真实增量缓存路径。）
 - [x] 实现 PubGrub solver、候选分组、锁版本偏好、冲突推导、可解释错误和有界放宽重试。（`spec/resolver/solver_spec` + lock/update 大组差分双 profile 通过。）
-- [ ] 接入 Ruby/RubyGems 约束与 cooldown；预发布与 yank 仅有版本排序层判据，无解析与锁场景。
+- [x] 接入 Ruby/RubyGems 约束与 cooldown；预发布与 yank 已有解析/锁场景证据（D1 `lock --pre` 仅在 `--update`/`--update <gems>` 语境启用，`spec/m7_prerelease_resolution_spec.cr` 的 `lock --pre gating` 5 例；D2 cooldown 按候选所属源取数，CLI(`--cooldown`) > config(`BUNDLE_COOLDOWN`) > 源级，`spec/m7_cooldown_resolution_spec.cr` 的 `source-level cooldown` 5 例；D3 yank `/info` 权威、`/info` 剔除回退、锁内 yanked install 三情形实测，`spec/m7_yank_resolution_spec.cr` 4 例；D4 锁内 yanked + `install` 无 unlock：celerite exit 0 信任锁并安装，参考 4.0.24 exit 7 报 `can no longer be found in that source`，已登记 `C-cross-016`；D5 残差：`primary_remote` 为 `file:` 时 cooldown 全局短路、2.7.2/POSIX/CLI 端到端优先级/真实索引/CDN/参考 jsonl 未入库；D6 `--pre --conservative` 与 `--patch --pre` 未证；D7 engine/ABI 矩阵未关（`C-M7-1-015`/`C-M7-1-016` 已声明差异））。**L65 勾选≠M2 验收通过（`:70` 仍未完整通过）**。
 - [x] 实现 Gemfile bridge 求值与 gemspec 求值；稳定指纹归 M8。
 - [x] 实现 `lock`、`install` 的解析阶段、`update --conservative` 与平台管理；Ruby/ABI 跨宿主矩阵记为已声明差异（多 ABI 本机不可验证）。
 - [x] 用真实项目锁文件做解与 diff 回归，不将结果差异常化忽略。（差异按 N1–N10 归一化规则登记，不静默忽略）（实证流水逐字迁出至 `docs/roadmap-evidence/M2-lockfile-diff-regression.md`）
