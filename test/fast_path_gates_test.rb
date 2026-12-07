@@ -186,6 +186,52 @@ check("runtime manifest parity ignores only the install root and write time") do
   end
 end
 
+check("malformed runtime manifest stays raw and fails parity as a gate failure") do
+  Dir.mktmpdir("celerite-gate-malformed") do |root|
+    fast = File.join(root, "lock-fast")
+    compat = File.join(root, "lock-compat")
+    relative = File.join("bundle", "ruby", "4.0.0", ".celerite-runtime-manifest.json")
+    [fast, compat].each do |project|
+      FileUtils.mkdir_p(File.dirname(File.join(project, relative)))
+      File.write(File.join(project, "Gemfile.lock"), "lock\n")
+    end
+    File.write(File.join(fast, relative), JSON.generate("schema_version" => 2))
+    File.write(File.join(compat, relative), "{not json")
+
+    assert(FastPathGates.normalize_manifest("{not json", compat) == "{not json",
+      "malformed manifest was not returned verbatim")
+
+    status = Struct.new(:exitstatus, :termsig).new(0, nil)
+    result = FastPathGates::Result.new(stdout: "", stderr: "", status: status, stats: [0, 0, 0, 0])
+    begin
+      FastPathGates.assert_parity("malformed", fast: result, compat: result,
+        fast_project: fast, compat_project: compat, artifacts: root)
+    rescue FastPathGates::GateFailure => error
+      assert(error.message.include?("manifest differs"),
+        "parity failed for an unrelated field: #{error.message}")
+    else
+      raise "assert_parity accepted a manifest that differs"
+    end
+  end
+end
+
+check("runtime manifest snapshot includes hidden directories") do
+  Dir.mktmpdir("celerite-gate-hidden") do |project|
+    hidden = File.join(project, ".bundle", "hidden", ".celerite-runtime-manifest.json")
+    FileUtils.mkdir_p(File.dirname(hidden))
+    File.write(hidden, JSON.generate(
+      "install_root" => File.join(project, "bundle"),
+      "generated_at" => "2026-12-07T00:00:00Z"
+    ))
+    snapshot = FastPathGates.manifest_snapshot(project)
+    key = ".bundle/hidden/.celerite-runtime-manifest.json"
+    assert(snapshot.key?(key), "hidden manifest missing from snapshot: #{snapshot.keys.inspect}")
+    normalized = JSON.parse(snapshot.fetch(key))
+    assert(normalized["install_root"] == "{PROJECT}/bundle", "hidden manifest install root was not normalized")
+    assert(normalized["generated_at"] == "{GENERATED_AT}", "hidden manifest timestamp was not normalized")
+  end
+end
+
 check("lock byte and comment mutations change raw bytes") do
   Dir.mktmpdir("celerite-gate-lock") do |project|
     path = File.join(project, "Gemfile.lock")

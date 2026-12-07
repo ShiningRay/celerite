@@ -174,7 +174,9 @@ module FastPathGates
   def self.manifest_snapshot(project)
     prefix = File.expand_path(project).tr("\\", "/")
     snapshot = {}
-    Dir.glob(File.join(project, "**", MANIFEST_BASENAME)).sort.each do |path|
+    # FNM_DOTMATCH: the manifest can live under hidden directories (for example
+    # `.bundle/...`), which the default glob silently skips.
+    Dir.glob(File.join(project, "**", MANIFEST_BASENAME), File::FNM_DOTMATCH).sort.each do |path|
       normalized = path.tr("\\", "/")
       relative = if normalized[0, prefix.length].casecmp?(prefix)
                    normalized[prefix.length..].sub(%r{\A/}, "")
@@ -195,7 +197,10 @@ module FastPathGates
       parsed["generated_at"] = "{GENERATED_AT}"
     end
     JSON.generate(parsed)
-  rescue JSON::ParseError
+  rescue JSON::ParserError
+    # Ruby has no JSON::ParseError; JSON::ParserError is the documented class
+    # and it also covers JSON::NestingError. A malformed manifest is compared
+    # as raw bytes so parity fail-closes instead of the gate crashing.
     source
   end
 
