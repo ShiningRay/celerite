@@ -95,7 +95,12 @@ module Celerite
                      # a row the `reresolve_without` heal removed from the base
                      # (definition.rb:782-785) and the promoter keeps preferring it
                      # (gem_version_promoter.rb:134-145).
-                     @locked_versions : Hash(String, Gem::Version)? = nil)
+                     @locked_versions : Hash(String, Gem::Version)? = nil,
+                     # `--pre`: `definition.rb:1323` passes
+                     # `gem_version_promoter.pre?` into `Resolver::Base`, and
+                     # `resolver/package.rb:26` ORs it into the package's
+                     # prerelease mode, so every package considers prereleases.
+                     @prerelease : Bool = false)
         @root = RootPackage.new(@root_name)
         @packages = {} of String => Package
         @all_versions = {} of Package => Array(Candidate)
@@ -119,7 +124,7 @@ module Celerite
       def package_for(dependency : DepSpec, top_level : Bool = false) : Package
         pkg = @packages[dependency.name]?
         unless pkg
-          prerelease_specified = dependency.requirement.prerelease?
+          prerelease_specified = dependency.requirement.prerelease? || @prerelease
           locked_version = locked_version_for(dependency.name)
           platforms = top_level ? resolution_platforms : [@local_platform]
           pkg = Package.new(dependency.name, platforms, locked_version, @unlock, dependency, prerelease_specified)
@@ -577,7 +582,7 @@ module Celerite
         deps.each do |dep|
           package = @packages[dep.name]?
           package ||= begin
-            prerelease_specified = dep.requirement.prerelease?
+            prerelease_specified = dep.requirement.prerelease? || @prerelease
             locked_version = locked_version_for(dep.name)
             Package.new(dep.name, resolution_platforms, locked_version, @unlock, dep, prerelease_specified).tap do |pkg|
               @packages[dep.name] = pkg

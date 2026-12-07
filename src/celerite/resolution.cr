@@ -2933,6 +2933,9 @@ module Celerite
         # `@originally_locked_specs`, so a row the heal removed from the
         # candidate list still supplies the preferred version.
         preferred_locked_versions,
+        # `definition.rb:1323` also forwards `gem_version_promoter.pre?`
+        # (`bundle update --pre`), which lets prereleases through the filter.
+        @prerelease,
       )
       prerelease_exceptions.each { |name| source.package_consider_prereleases(name) }
       source
