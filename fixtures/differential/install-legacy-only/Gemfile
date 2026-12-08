@@ -1,0 +1,3 @@
+source "file:///@LEGACY_ONLY_INDEX_DIR@"
+
+gem "json_pure"

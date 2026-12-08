@@ -314,6 +314,7 @@
 | C-M7-7-018 | 空的 `file-absent`/`stderr-contains` 标记等同「未提供该标记」 | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential harness-assert-selftest'` |
 | C-M7-7-019 | `stderr-contains` 命中后跳过逐字 stderr 比较并打印 N10 提示 | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential plugin-hook-raise'` |
 | C-M7-7-020 | `deferred-<profile>` 标记把夹具在该 profile 记为 skipped | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'BUNDLER_REF_VERSION=2.7.2 bash script/differential add-group'` |
+| C-M7-7-021 | `file-same-bytes` 标记断言两侧文件逐字节相等，失败报告两侧 sha256 与首个差异 | 已实现 | [M7-7-differential-harness.md](M7-7-differential-harness.md) | `'bash script/differential lock-full-index'` |
 | C-M7-8-001 | 套件经 PATH 上的 `bundle` shim 把上游例内的 `bundle` 调用真实路由到 Celerite | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `'bash script/upstream-specs'` |
 | C-M7-8-002 | `CELERITE_BUNDLE_HELPER_OVERRIDE=0` 退回基线驱动，报告打印 `WARNING: NOT driving celerite` | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `'CELERITE_BUNDLE_HELPER_OVERRIDE=0 bash script/upstream-specs'` |
 | C-M7-8-003 | rspec 的非零退出经 `pipefail` 传成 harness 的退出码 | 已实现 | [M7-8-upstream-specs.md](M7-8-upstream-specs.md) | `'bash script/upstream-specs'` |
@@ -423,5 +424,5 @@
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 | C-cross-016 | 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_yank_resolution_spec.cr'（'keeps a locked yanked …` |
 
-合计 311 条断言（已实现 266 · 已声明差异 37 · 未实现 1 · 未验证 2 · 已取代 5）。
+合计 312 条断言（已实现 267 · 已声明差异 37 · 未实现 1 · 未验证 2 · 已取代 5）。
 <!-- END GENERATED INDEX -->

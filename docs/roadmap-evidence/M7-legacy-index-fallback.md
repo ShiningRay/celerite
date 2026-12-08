@@ -36,7 +36,7 @@ PASS lock-full-index (exit=0)
 differential (4.0.24): 2 passed, 0 failed, 0 skipped (documented deferrals)
 ```
 
-两场景的 stdout/stderr 逐字比较（harness 归一化 N1–N11，含把两侧各自的 sandbox 绝对路径替换为占位）；项目树 `diff -r --brief` 比较，两侧 `Gemfile.lock` 逐字节相等。
+两场景的 stdout/stderr 逐字比较（harness 归一化 N1–N11，含把两侧各自的 sandbox 绝对路径替换为占位）。项目树 `diff -r --brief` 比较只锚定路径集合，`Files … differ` 行被既有过滤剔除，**不断言内容**；`Gemfile.lock` 的字节相等由 task-607 新增的 `file-same-bytes` 通道断言（四个场景各一个标记文件，见 §10）——task-602 时并无此断言，原文「两侧 Gemfile.lock 逐字节相等」属过度表述，已订正。
 
 ### 2.1 `install-local-full-index`
 
@@ -136,7 +136,7 @@ claims 变更：新增 `C-M7-4-032`（状态「已实现」）；`C-M7-4-020`/`C
 | --- | --- |
 | `crystal tool format --check src spec` | 见交付回报 |
 | `shards build`（PATH `C:\msys64\ucrt64\bin;C:\msys64\usr\bin` 在前） | 见交付回报 |
-| `ruby script/compat-claims-index --check` | 311 claims, index up to date，exit 0 |
+| `ruby script/compat-claims-index --check` | 312 claims, index up to date，exit 0 |
 | `git diff --check` | 见交付回报 |
 | `git status` | 只含本任务文件（另有仓库历次遗留未跟踪 `.tmp-*`/`.d` 等，非本任务产生，未纳入提交） |
 
@@ -157,7 +157,7 @@ L107 边界（`docs/roadmap.md:107`）：整行**未勾选**。该行同时含 A
 
 ```sh
 export PATH="/c/msys64/ucrt64/bin:/c/msys64/usr/bin:$PATH"
-bash script/differential install-local-full-index lock-full-index
+bash script/differential install-local-full-index lock-full-index install-legacy-only lock-legacy-only
 crystal spec spec/m7_legacy_fallback_spec.cr spec/legacy_index_spec.cr spec/legacy_index_source_spec.cr
 ruby script/compat-claims-index --check
 ```
@@ -175,3 +175,70 @@ task-602 在本文件只引用 task-595/598/600；task-587/592 此前于 `docs/`
 | task-600 | `e5debcd` | 紧凑索引 403 回退 legacy：`LegacyIndexFallbackError`（status 17）、per-remote 记忆化、401 与损坏载荷不回退 | §4（六例）；§5 |
 
 时点说明：§1、§5、§7 中「不勾选 `docs/roadmap.md:107`」「整行未勾选」「020/021 改『已取代』」是 task-602 当时的结论。task-605 已按 hanlin-t603 裁定勾选该行，并把 C-M7-4-020/021 改判为「已实现」，见 `docs/compat-evidence/2026-12-08.md`。
+
+## 10. task-607：锁字节断言与 legacy-only 场景
+
+### 10.1 `file-same-bytes` 通道
+
+`script/differential:620-664` 新增 `file-same-bytes` 标记：每行一个相对 **sandbox 根**的路径（本项目统一写 `project/Gemfile.lock`），两侧都存在时用 `cmp -s` 比较；不等则打印 `file-same-bytes differs ($rel):`、两侧 `sha256=`、`first difference: byte=<n> line=<n>`，任一缺失打印 `file-same-bytes missing ($rel): ref_exists=… cel_exists=…`。sha256 优先 `sha256sum`，缺失时回退 `ruby -rdigest`。四个夹具 `fixtures/differential/{install-local-full-index,lock-full-index,install-legacy-only,lock-legacy-only}/file-same-bytes` 各列一行。
+
+不复用派单所称的 `file-equals`：该名称在 harness 中已是「首行路径、其余行黄金正文」语义（约 50 个夹具在用，C-M7-7-014），改名会波及无关场景；新语义记为 C-M7-7-021。树比较 `diff -r --brief | grep -v '^Files .* differ$'` 的既有过滤语义未改。
+
+### 10.2 反向自检（原文）
+
+临时用 `.d/tamper-celerite.sh` 包装 `bin/celerite`，在运行后向 celerite 侧 `Gemfile.lock` 追加 `# tampered-after-run`：
+
+```
+FAIL lock-full-index (lock --full-index)
+  file-same-bytes differs (project/Gemfile.lock):
+    ref sha256=4206360f1270fa7e80e0b7e01735bbcaab891b4883580300e4dc1e24ecb15c15
+    cel sha256=93d964cb7a5548d52fbea58f17a2b81a9a213ab9b28f00a6b30f11a9ac6fa3a1
+    first difference: byte=329 (EOF) line=17
+```
+
+删除包装后复原：
+
+```
+PASS lock-full-index (exit=0)
+
+differential (4.0.24): 1 passed, 0 failed, 0 skipped (documented deferrals)
+```
+
+### 10.3 四场景门禁（原文）
+
+```
+PASS install-local-full-index (exit=0)
+PASS lock-full-index (exit=0)
+PASS install-legacy-only (exit=0)
+PASS lock-legacy-only (exit=0)
+
+differential (4.0.24): 4 passed, 0 failed, 0 skipped (documented deferrals)
+```
+
+### 10.4 `gem-index-legacy-only` 与无旗标实测
+
+`fixtures/gem-index-legacy-only/` 从 `fixtures/gem-index-legacy/` 复制 `specs.4.8.gz`、`quick/` 与 `gems/json_pure-2.8.1.gem`（install 需要包），**不含 `info/`、不含 `versions`**。`install-legacy-only`/`lock-legacy-only` 的 Gemfile 用 `source "file:///@LEGACY_ONLY_INDEX_DIR@"`，命令仍为 `install --full-index`/`lock --full-index`。
+
+临时夹具（command 仅 `install`，不带旗标）实测两侧 **PASS 且 stdout 逐字相同**：
+
+```
+Fetching source index from file:///…/fixtures/gem-index-legacy-only/
+Resolving dependencies...
+Fetching json_pure 2.8.1
+Installing json_pure 2.8.1
+Bundle complete! 1 Gemfile dependency, 1 gem now installed.
+Bundled gems are installed into `SANDBOX/bundle`
+```
+
+结论：`file://` 源上参考对所有源无条件选 legacy，celerite 的 `legacy_index?` 对「无 `info/` 且有 `specs.4.8.gz`」也自动选 legacy，故**不带旗标同样成功**。派单前提「celerite 不带 `--full-index` 在 legacy-only file 源上失败」被实测推翻；`file://` 场景不能提供旗标区分力，新场景的价值是把「legacy-only 索引可读且锁字节相等」固定为回归锚点。
+
+### 10.5 旗标区分力的实测证据
+
+HTTP legacy-only 源（harness `http-index`，目录同上，Gemfile `http://127.0.0.1:8765/`）的 celerite-only 探针：不带旗标 exit 17，stderr `Could not find gem 'json_pure (= 2.8.1)' in rubygems repository http://127.0.0.1:8765/ or installed locally.`；带 `--full-index` exit 0。参考侧无旗标即回退（stdout 直接 `Fetching source index from http://127.0.0.1:8765/` + `Resolving dependencies...`），故同一命令无法写成参考差分。区分力的 unit 证据为 `spec/m7_legacy_fallback_spec.cr:181`「never asks the compact index under --full-index」（断言含 `/specs.4.8.gz`、不含 `/versions`、无 `/info/`）。
+
+### 10.6 文档订正
+
+- 本文件 §1 原文「两侧 `Gemfile.lock` 逐字节相等」改为「树比较只锚定路径；字节相等由 `file-same-bytes` 断言」。
+- `C-M7-4-032` 判据补 `install-legacy-only`/`lock-legacy-only`，边界写明四场景的字节断言、`file://` 不具区分力、区分力证据与 403 仍为 loopback spec 证据、非参考差分。
+- `C-M7-4-020`/`021` 末尾加「历史记录」blockquote，恢复 `e5debcd` 的原始详细正文（状态分别为未实现/未验证），当前状态仍为 task-605 改判的「已实现」，避免「标题保留、原文丢失」。
+- `C-M7-7-021` 记录 `file-same-bytes` 通道；claims 总数 311 → 312。

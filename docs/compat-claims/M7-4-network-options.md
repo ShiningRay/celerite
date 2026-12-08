@@ -202,15 +202,39 @@
 - 生效：task-587/592/595/598/600；原记「未实现」，task-605 按 hanlin-t603 改判；合并判据与边界见 C-M7-4-032
 - 取代：无（task-602 曾以 C-M7-4-032 承接本缺口并置「已取代」；task-605 改判为「已实现」，历史保留）
 
+- 历史记录（task-602 缺口正文，取自 `e5debcd`；task-605 改判后仍保留原文，避免「标题保留、正文丢失」）：
+>
+> ## C-M7-4-020 紧凑索引不可用时没有回退到 legacy 全量索引（`specs.4.8.gz`）的路径
+>
+> - 状态：未实现
+> - 参考行为（4.0.24）：`lib/bundler/fetcher/compact_index.rb:9-23 compact_index_request` 只让 401 原样抛出，其余 `HTTPError` 记 trace 后返回 nil——紧凑索引 403 时退到 legacy 索引；`lib/bundler/fetcher/index.rb:14-19` 的 legacy `specs` 在 403 时抛 `AuthenticationForbiddenError` 并带完整源 URI
+> - 我方行为：`src/celerite/compact_index/cache.cr:46 class FileFetcher < Fetcher` 只读紧凑索引目录（`versions`/`info/<gem>`/`names`）、`:605-612 make_fetcher` 对 `file:` 源同样只造 `FileFetcher`；`src/celerite/resolution.cr:1009 index_specs_from_remote` 走 `client.info(name)`，`:1041` 只在 403 时打印抓取行与完整 URI 后重抛，不解析 legacy 索引
+> - 判据：`bash script/differential install-platforms-add-local`；`crystal spec spec/m7_forbidden_spec.cr`
+> - 边界：缺口由读源码确认（无 legacy 解析路径），判据只作回归锚点固定现状，不能自证缺口；`fixtures/gem-index-legacy/` 同时含紧凑索引与 legacy 文件，故该夹具靠紧凑读取通过，不能证明 legacy 回退存在；`file://` 源在参考侧只走 legacy marshal 全索引，本产品只走紧凑索引，缺紧凑索引时直接失败（真实 legacy 解析未验证）
+> - 生效：M7(4) 期间
+> - 取代：无
+
 ## C-M7-4-021 `--full-index` 开关改读 legacy 全量索引（lock/install/其余安装族）
 
 - 状态：已实现
 - 参考行为（4.0.24）：`lib/bundler/cli.rb:270`/`:323`/`:646` 声明 `method_option "full-index", type: :boolean, banner: "Fall back to using the single-file index of all gems"`；`lib/bundler/cli/install.rb:39 Bundler::Fetcher.disable_endpoint = options["full-index"]`
 - 我方行为：`src/celerite/resolution.cr:355 property full_index` 承接开关，`:1306-1315 legacy_index?` 对 `--full-index` 无条件为真并由 `:1214` 分流到 `legacy_index_specs`；赋值点 `src/celerite/cli/commands.cr:3171`（lock）、`src/celerite/cli/commands_install.cr:485`（install）、`src/celerite/cli/commands_surface.cr:170`（其余安装族）
-- 判据：`crystal spec spec/m7_legacy_fallback_spec.cr`（`spec/m7_legacy_fallback_spec.cr:181`「never asks the compact index under --full-index」）；`bash script/differential install-local-full-index`；`bash script/differential lock-full-index`
-- 边界：两条差分只覆盖 `file://` 的 `--full-index` 直读与两侧 exit/输出/`Gemfile.lock` 逐字节相等；真实 rubygems.org 的 `--full-index`、代理/SSL 组合未实测。原缺口「开关只进白名单、无下游消费者」保留为历史（task-598 起接线）
+- 判据：`crystal spec spec/m7_legacy_fallback_spec.cr`（`spec/m7_legacy_fallback_spec.cr:181`「never asks the compact index under --full-index」）；`bash script/differential install-local-full-index`；`bash script/differential lock-full-index`；`bash script/differential install-legacy-only`；`bash script/differential lock-legacy-only`
+- 边界：四条差分都覆盖 `file://` 的 `--full-index` 直读与两侧 exit/输出；其中四条场景均以 `file-same-bytes` 标记断言 `project/Gemfile.lock` 逐字节相等（`install-local-full-index`、`lock-full-index`、`install-legacy-only`、`lock-legacy-only` 各一个标记文件，内容为 `project/Gemfile.lock`）。`file://` 的 `legacy-only` 索引**不能**证明 `--full-index` 有区分力：参考对所有 `file:` 源无条件选 legacy，celerite 的 `legacy_index?` 对「无 `info/` 且有 `specs.4.8.gz`」的 `file:` 源也自动选 legacy，故不带旗标两侧同样成功（实测见 `docs/roadmap-evidence/M7-legacy-index-fallback.md` §10）。旗标区分力的实测证据是 `spec/m7_legacy_fallback_spec.cr:181`（带旗标时请求不含 `/versions`、`/info/*`）与 HTTP `legacy-only` 源上的 celerite-only 探针（不带旗标 exit 17，带旗标 exit 0）；后者参考侧无需旗标即回退，无法写成差分。真实 rubygems.org 的 `--full-index`、代理/SSL 组合未实测。原缺口「开关只进白名单、无下游消费者」保留为历史（task-598 起接线）
 - 生效：task-598（`6fe90b6`）；原记「未验证」，task-605 按 hanlin-t603 改判；合并判据与边界见 C-M7-4-032
 - 取代：无（task-602 曾以 C-M7-4-032 承接本缺口并置「已取代」；task-605 改判为「已实现」，历史保留）
+
+- 历史记录（task-602 缺口正文，取自 `e5debcd`；task-605 改判后仍保留原文，避免「标题保留、正文丢失」）：
+>
+> ## C-M7-4-021 `--full-index` 开关被接受但没有对应语义
+>
+> - 状态：未验证
+> - 参考行为（4.0.24）：`lib/bundler/cli.rb:270`/`:323`/`:646` 声明 `method_option "full-index", type: :boolean, banner: "Fall back to using the single-file index of all gems"`；`lib/bundler/cli/install.rb:39 Bundler::Fetcher.disable_endpoint = options["full-index"]`
+> - 我方行为：`src/celerite/cli/commands.cr:502`、`:1019 INSTALL_SWITCH_FLAGS`、`:1026 UPDATE_SWITCH_FLAGS`、`:1029 LOCK_SWITCH_FLAGS` 均接受 `--full-index`，但没有下游消费者
+> - 判据：`crystal spec spec/m7_install_family_switches_spec.cr`
+> - 边界：开关被白名单接受（不报未知开关），语义未逐一复核，也没有对照参考 `disable_endpoint` 的差分用例；现有 spec 只覆盖白名单中的 `--local`/`--all`/`--print`/`--no-install` 与若干值选项，未直接断言 `--full-index`；因此写「未验证」而不是「已实现」
+> - 生效：M7(4) 期间
+> - 取代：无
 
 ## C-M7-4-022 `path.system` 为真且无显式 `path` 时安装根为 `Gem.dir`，且不追加 `ruby/<abi>` 层
 
@@ -317,7 +341,7 @@
 - 状态：已实现
 - 参考行为（4.0.24）：`lib/bundler/cli/install.rb:39 Bundler::Fetcher.disable_endpoint = options["full-index"]`；`lib/bundler/fetcher.rb:271-294` 在 `disable_endpoint` 为真或 `file:` 源时选 `Bundler::Fetcher::Index`（读 `specs.4.8.gz` 与 `quick/Marshal.4.8/*.gemspec.rz`）；`lib/bundler/fetcher/compact_index.rb:9-23 compact_index_request` 吞掉 403 后由同一源回落 legacy；`lib/bundler/fetcher/index.rb:14-19` legacy 索引 403 抛 `AuthenticationForbiddenError` 并带完整源 URI；401（`AuthenticationRequiredError`/`BadAuthenticationError`）属 `FAIL_ERRORS` 直接上抛，不回退
 - 我方行为：`src/celerite/cli/commands.cr:3171`（lock）、`src/celerite/cli/commands_install.cr:485`（install）、`src/celerite/cli/commands_surface.cr:170`（其余安装族）设 `resolution.full_index`；`src/celerite/resolution.cr:1314-1322 legacy_index?` 对 `--full-index` 无条件为真、`:1209-1214` 命中 `legacy_index?` 或 `@compact_forbidden_remotes` 即走 `legacy_index_specs`、`:1247-1270` 仅捕 `AuthenticationForbiddenError`（403）→ 记 remote、`--verbose` 打 `could not fetch from the compact index, trying the full index`、双源失败抛 `LegacyIndexFallbackError`（`src/celerite/errors.cr:349-360`，status 17）；`src/celerite/legacy_index_source.cr:25-55` 解析 `specs.4.8.gz`/`prerelease_specs.4.8.gz` 并经 `src/celerite/bridge/client.cr:1353 read_legacy_gemspec` 反序列化 quick gemspec
-- 判据：`bash script/differential install-local-full-index`；`bash script/differential lock-full-index`；`crystal spec spec/m7_legacy_fallback_spec.cr`；`crystal spec spec/legacy_index_spec.cr`；`crystal spec spec/legacy_index_source_spec.cr`
-- 边界：403 回退只有 loopback HTTP spec 证据（6 例），**不是参考差分**——403 无法用 `file://` 复现；真实 rubygems.org 403、Bundler 2.7.2、POSIX、HTTP 代理未实测；两条差分只覆盖 `file://` 的 `--full-index` 直读、两侧 exit/输出与 `Gemfile.lock` 逐字节相等；`install-local-full-index` 用首行 `install --full-index` 建锁并装入 gem，再跑派单指定的 `install --local --full-index`（空 gem home 单跑后者参考 exit 7，属空跑，故不采用）
+- 判据：`bash script/differential install-local-full-index`；`bash script/differential lock-full-index`；`bash script/differential install-legacy-only`；`bash script/differential lock-legacy-only`；`crystal spec spec/m7_legacy_fallback_spec.cr`；`crystal spec spec/legacy_index_spec.cr`；`crystal spec spec/legacy_index_source_spec.cr`
+- 边界：差分现在**确实**断言四条场景的 `project/Gemfile.lock` 逐字节相等：夹具 `fixtures/differential/{install-local-full-index,lock-full-index,install-legacy-only,lock-legacy-only}/file-same-bytes` 各列一行 `project/Gemfile.lock`，`script/differential`（`file-same-bytes` 块）用 `cmp -s` 比较，不等时输出两侧 sha256 与首个差异字节/行（自检：篡改 celerite 侧锁尾 → `FAIL`，ref `4206360f…` vs cel `93d964cb…`；复原 → `PASS`）。`install-legacy-only`/`lock-legacy-only` 把同一 Gemfile 的索引目录切到无 `info/`、无 `versions` 的 `fixtures/gem-index-legacy-only`（含 `specs.4.8.gz`、`quick/`、`gems/`），命令仍为 `install --full-index`/`lock --full-index`。但 `file://` 的 legacy-only **不能**证明 `--full-index` 的区分力：参考对所有 `file:` 源无条件选 legacy，celerite 的 `legacy_index?` 对「无 `info/` 且有 `specs.4.8.gz`」的 `file:` 源也不带旗标自动选 legacy，实测两侧无旗标同样成功且输出逐字一致。旗标区分力的实测证据是 `spec/m7_legacy_fallback_spec.cr:181`「never asks the compact index under --full-index」（带旗标请求不含 `/versions`、`/info/*`，含 `/specs.4.8.gz`）与 HTTP legacy-only 源的 celerite-only 探针（无旗标 exit 17 且 stderr 报找不到 gem，带 `--full-index` exit 0；参考侧无旗标即回退，故无法写成差分）。403 回退仍是 loopback HTTP spec 证据（`spec/m7_forbidden_spec.cr` 等 6 例），**不是参考差分**——403 无法用 `file://` 复现；真实 rubygems.org 403、Bundler 2.7.2、POSIX、HTTP 代理未实测。`install-local-full-index` 用首行 `install --full-index` 建锁并装入 gem，再跑 `install --local --full-index`（空 gem home 单跑后者参考 exit 7，属空跑，故不采用）。原缺口「开关只进白名单、无下游消费者」保留为 C-M7-4-020/021 的历史记录
 - 生效：task-595（legacy 解析）、task-598（`--full-index` 直读）、task-600（403 回退）
 - 取代：无（task-602 曾以本条承接 C-M7-4-020/021 的缺口；task-605 按 hanlin-t603 将三者同记「已实现」，本条保留为合并判据与边界汇总）

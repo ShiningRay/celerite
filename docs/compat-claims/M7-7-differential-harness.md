@@ -201,3 +201,13 @@
 - 边界：延后项不计入通过，只是不计入失败；每项须在夹具目录留下 `deferred-<profile>` 文件说明原因。
 - 生效：task-3（M7(7) 于 2026-11-14 验收）
 - 取代：无
+
+## C-M7-7-021 `file-same-bytes` 标记断言两侧文件逐字节相等，失败报告两侧 sha256 与首个差异
+
+- 状态：已实现
+- 参考行为（4.0.24）：不适用（本通道是 harness 自身的断言能力）；它服务的行为对比由夹具命令决定，例如 `lock --full-index` 在 `file://` 源上写锁，参考与产品必须产出同一字节序列。
+- 我方行为：`script/differential:620-664` 逐行读 `file-same-bytes`（每行一个相对 sandbox 根的路径，如 `project/Gemfile.lock`；空格与 CRLF 按行读取、去掉行尾 `\r`），两侧路径都存在时用 `cmp -s` 比较，不等则打印 `file-same-bytes differs ($rel):`、`ref sha256=…`、`cel sha256=…`、`first difference: byte=<n> line=<n>`；任一缺失则打印 `file-same-bytes missing ($rel): ref_exists=… cel_exists=…`。sha256 优先 `sha256sum`，缺失时回退 `ruby -rdigest`（`cygpath -w` 转原生路径）。无该标记时不产生任何断言，`diff -r --brief` 的既有路径过滤语义不变。
+- 判据：`bash script/differential lock-full-index`
+- 边界：与 `file-equals` 语义不同——后者首行是路径、其余行是期望正文（黄金文件），本标记只要求两侧一致，不存期望副本；因此不复用 `file-equals` 名称。只断言显式列出的文件，不替代树比较；路径相对 sandbox 根而非 `project/`，便于断言写锁外的产物。`file://` 的 legacy-only 场景证明字节相等，但不证明 `--full-index` 有区分力（见 C-M7-4-032）。
+- 生效：task-607
+- 取代：无
