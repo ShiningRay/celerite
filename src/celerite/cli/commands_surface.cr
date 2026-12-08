@@ -3467,7 +3467,7 @@ module Celerite
               bundle_root = InstallPaths.gem_root(definition.config, bridge.ruby_environment.default_gem_dir, abi)
               checkout_root = File.join(bundle_root, "bundler", "gems")
               FileUtils.rm_rf(Glob.paths(checkout_root, "#{GitSource.base_name(source.remote)}-*").first? || "")
-              ext_dir = File.join(install_root, "extensions", Gem::Platform.local.to_s, abi, spec.full_name)
+              ext_dir = File.join(install_root, "extensions", bridge.ruby_environment.platform, abi, spec.full_name)
               FileUtils.rm_rf(ext_dir)
               resolution.ensure_source_dir(spec.name, source)
             end

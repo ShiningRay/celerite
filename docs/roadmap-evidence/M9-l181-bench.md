@@ -858,11 +858,11 @@ S6d 样本（run 1）：
 - 未验证/缺口：仅 `--runs 1`；仅 Ruby 4.0（未测 3.2）；macOS 无采集器能力（null collector）；Linux `ruby_process_count` capability_unavailable 与零进程断言口径未对齐；macOS 原生扩展 fixture 工具链未通过；本次 artifact 上传配置存在但未产出可下载文件（工作目录/产物路径待查）；未在本机实跑 `script/bench_m9.rb`（按任务约束）；未验证 plugin/source 组合、跨 ABI、Ruby 2.7.2。
 
 
-## task-637 POSIX I/O 能力诚实化 + Linux ruby 进程分类（HEAD 7a3db9e）
+## task-637 POSIX I/O 能力诚实化 + Linux ruby 进程分类（HEAD 73a869a）
 
 - 背景：task-635（7a3db9e）修好 POSIX `exit_status`→`exit_code` 映射后，CI run `48122521715` 两条 POSIX 腿仍红——ubuntu 侧 `S1.io_read_measured: [0]`、`S2.io_read_measured: [nil]`、`unmeasured read_bytes: Linux collector missing metric`、`S5d.zero_ruby_processes: [nil]`；macOS 侧该 job 被运行器取消（原因未定，不在本任务范围）。根因：`/proc/<pid>/io` 的 rchar/wchar 只在进程存活时可读，0.2 s 级场景被采样时通常已退出，字节级 I/O 在语义上无法可靠采样；`BenchM8::LinuxCollector` 当时不做 ruby 进程分类，`ruby_process_count` 只能按 capability 声明。
 - 方案（二选一，本任务取**方案 1 真值分类**）：Linux 采样器按 `/proc/<pid>/comm`（匹配 `\Aruby`）与 `/proc/<pid>/exe` basename（含 `ruby`）判定，按 pid 去重累计并暴露为 `ruby_process_count`。理由：L168 的「0 Ruby 进程」断言在 Linux 上因此有真实语义；退路（只声明 `capability_unavailable` 并把 `zero_ruby_processes` 设 `known_gap`）会让该断言永久不可测，故未采用。
-- 改动（仅 `script/**`、`spec/**`）：
+- 改动（`script/**`、`spec/**`；commit `73a869a` 同时更新了本证据文档）：
   - `script/bench_m8_collector.rb`：新增 `self.ruby_process_name?(comm, exe)`（:593）与 `self.ruby_process?(pid, proc_root: "/proc")`（:599，comm/exe 读取失败一律回 ""）；`TreeSampler#initialize(clock_ticks:, page_size:, classifier: nil)`（:618）注入分类器、新增 `@ruby_pids`/`@classified` 去重，`#ruby_process_count`（:671）在从未采样到进程时返回 nil（不伪造 0），采样循环内 `@ruby_pids[stat.pid] = true if @classifier.call(stat.pid)`（:649）；run 结果新增 `ruby_process_count: sampler.ruby_process_count`（:220）。
   - `script/bench_m9.rb`：`linux_collector_result`（:511）改用 `capabilities = linux_unavailable_io_capabilities(read:, write:)`（:529），`unmeasured` 只补未被 capability 声明的缺失指标（已声明项不重复）；新增 `self.linux_unavailable_io_capabilities`（:569，reason 原文 `no reliable byte-level counter without ptrace/eBPF; /proc/<pid>/io is only readable while the process lives`）；新增 `self.linux_host?`（:789）；`io_assertion_expectation(darwin:, linux:)`（:824）在 linux/darwin 均返回 `known_gap`、Windows 仍 `pass`；`declared_expectation`（:828）透传 `linux:`。`contract_violations` 与本文件头注释同步，未放宽。
 - 本机门禁（Windows，工作树 = 7a3db9e + 本次改动，Ruby 4.0.0，Crystal 1.22.1，PATH 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`）：

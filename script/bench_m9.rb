@@ -607,7 +607,10 @@ module BenchM9
       "read_bytes" => read,
       "write_bytes" => write,
     }.filter_map do |metric, value|
-      next if value.is_a?(Numeric) && value.positive?
+      # read_bytes assertions require > 0, so a 0 read is a sentinel too.
+      # write_bytes assertions accept any numeric value (including 0), so a
+      # numeric write is a real measurement and must not be declared.
+      next if value.is_a?(Numeric) && (metric == "write_bytes" || value.positive?)
 
       reason =
         if value.is_a?(Numeric)
@@ -1417,7 +1420,7 @@ module BenchM9
       rss_values = samples.map { |sample| sample["rss_peak_kb"] }
       read_values = samples.map { |sample| sample["read_bytes"] }
 
-      # task-625: "cpu_user_s + cpu_system_s > 0, or 采样器明确给出了值".
+      # task-625: CPU 用户态+内核态 > 0，或采样器明确给出了值；极快运行允许总和为 0.0。
       # Accept explicit numeric samples (sum may be 0.0 on a very fast run).
       # task-635: macOS ps only reports combined CPU time, so the measured
       # criterion is the total (cpu_seconds accepts cpu_total_s or the split).

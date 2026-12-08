@@ -348,9 +348,11 @@ describe "M9 collector adapters" do
     expectation["expectation"].as_s.should eq("pass")
   end
 
-  # task-640: a zero byte counter is the collector's "no live sample" sentinel,
+  # task-640: a zero read counter is the collector's "no live sample" sentinel,
   # not a real zero-byte measurement; it must be declared, not asserted.
-  it "declares zero byte counters as capability gaps instead of measured zeros" do
+  # A numeric write counter is a legitimate measurement even when it is 0,
+  # because S8.io_measured only requires a numeric write value.
+  it "declares zero read counters but keeps a numeric zero write as measured" do
     mapped = ruby_json(<<-RUBY)
       r = BenchM9.linux_collector_result({
         wall_s: 1.0, exit_status: 0,
@@ -359,14 +361,16 @@ describe "M9 collector adapters" do
         capabilities: []
       })
       { caps: r["capabilities"].select { |c| %w[read_bytes write_bytes].include?(c["metric"]) },
+        write: r["write_bytes"],
         unmeasured: r["unmeasured"].map { |m| m["metric"] } }.to_json
       RUBY
     caps = mapped["caps"].as_a
-    caps.map { |entry| entry["metric"].as_s }.should eq(%w[read_bytes write_bytes])
+    caps.map { |entry| entry["metric"].as_s }.should eq(%w[read_bytes])
     caps.each do |entry|
       entry["status"].as_s.should eq("capability_unavailable")
       entry["reason"].as_s.should contain("0 is not a real zero-byte count")
     end
+    mapped["write"].as_i.should eq(0)
     mapped["unmeasured"].as_a.map(&.as_s).should_not contain("read_bytes")
     mapped["unmeasured"].as_a.map(&.as_s).should_not contain("write_bytes")
   end

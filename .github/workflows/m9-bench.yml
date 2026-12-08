@@ -14,6 +14,7 @@ on:
     paths:
       - ".github/workflows/m9-bench.yml"
       - "script/bench_m9.rb"
+      - "script/bench_m8_collector.rb"
       - "src/**"
 
 permissions:
