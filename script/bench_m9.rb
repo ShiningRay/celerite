@@ -43,9 +43,17 @@
 # <scenario>.io_read_measured. S3 asserts the post-task-525 default: the default
 # exec path uses the runtime adapter and does not load the real bundler/setup.rb
 # (S3.default_exec_uses_adapter, same mechanism as S2, detail keeps
-# loaded/defined/setup_source_file verbatim). On Linux, binding.ruby_process_count
-# is a platform capability annotation ("capability_unavailable"), not a generic
-# missing metric; null collectors still report nil/unmeasured.
+# loaded/defined/setup_source_file verbatim).
+#
+# task-637: byte-level I/O is a declared capability gap on both POSIX hosts.
+# /proc/<pid>/io only answers while the process lives, so a 0.2 s scenario is
+# usually sampled after exit, and macOS has no /proc at all.
+# <scenario>.io_read_measured is therefore known_gap on linux and darwin and
+# "pass" only on Windows; read_bytes/write_bytes stay honest (a sample or nil).
+# The Linux collector classifies Ruby processes from /proc/<pid>/comm + exe, so
+# ruby_process_count is a real sample there (0 when no Ruby process was seen).
+# A metric declared in `capabilities` is never repeated as an `unmeasured` entry;
+# undeclared metrics still are. Null collectors still report nil/unmeasured.
 
 require "digest"
 require "fileutils"
@@ -515,16 +523,10 @@ module BenchM9
     exit_code = raw.key?(:exit_status) ? raw[:exit_status] : raw[:exit_code]
     ruby_count = raw[:ruby_process_count]
 
-    capabilities = []
-    # ruby_process_count is not sampled on Linux by this collector; keep it as an explicit
-    # capability annotation instead of a generic missing-metric failure.
-    if ruby_count.nil?
-      capabilities << {
-        "metric" => "ruby_process_count",
-        "status" => "capability_unavailable",
-        "reason" => "Linux collector does not classify Ruby processes on this platform",
-      }
-    end
+    # task-637: the byte counters are a declared capability gap, not a harness
+    # failure; declaring them keeps the value honest without emitting a second
+    # generic `unmeasured` entry for the same metric.
+    capabilities = linux_unavailable_io_capabilities(read: read, write: write)
 
     mapped = {
       "cpu_user_s" => cpu_user,
@@ -536,8 +538,9 @@ module BenchM9
       "ruby_process_count" => ruby_count,
     }
     unmeasured = []
+    declared = capabilities.map { |entry| entry["metric"] }
     mapped.each do |metric, value|
-      next if metric == "ruby_process_count" && ruby_count.nil? && capabilities.any? { |entry| entry["metric"] == metric }
+      next if declared.include?(metric)
 
       unmeasured << { "metric" => metric, "reason" => "Linux collector missing metric" } unless value.is_a?(Numeric)
     end
@@ -558,6 +561,18 @@ module BenchM9
       "unmeasured" => unmeasured,
       "capabilities" => capabilities,
     }
+  end
+
+  # task-637: /proc/<pid>/io only yields byte counters while the process lives,
+  # so a short-lived scenario is sampled after exit; this harness has no
+  # ptrace/eBPF fallback. Declare the gap instead of failing the whole run.
+  def self.linux_unavailable_io_capabilities(read:, write:)
+    reason = "no reliable byte-level counter without ptrace/eBPF; /proc/<pid>/io is only readable while the process lives"
+    entries = [
+      { "metric" => "read_bytes", "status" => "capability_unavailable", "reason" => reason },
+      { "metric" => "write_bytes", "status" => "capability_unavailable", "reason" => reason },
+    ]
+    entries.reject { |entry| (entry["metric"] == "read_bytes" ? read : write).is_a?(Numeric) }
   end
 
   class MacCollector
@@ -771,6 +786,10 @@ module BenchM9
     RbConfig::CONFIG["host_os"].to_s.match?(/darwin/i)
   end
 
+  def self.linux_host?
+    RbConfig::CONFIG["host_os"].to_s.match?(/linux/i)
+  end
+
   def self.build_collector(sample_ms:)
     if Gem.win_platform?
       Win32Collector.new(sample_ms: sample_ms)
@@ -799,16 +818,17 @@ module BenchM9
     }
   end
 
-  # task-635: macOS has no reliable source for IO byte counters, so the IO
-  # assertion is a declared known gap there; on every other platform it must pass.
-  def self.io_assertion_expectation(darwin: darwin_host?)
-    darwin ? "known_gap" : "pass"
+  # task-635/task-637: neither macOS nor Linux can sample byte-level IO
+  # reliably, so the IO assertion is a declared known gap on both POSIX hosts;
+  # only Windows must pass it.
+  def self.io_assertion_expectation(darwin: darwin_host?, linux: linux_host?)
+    darwin || linux ? "known_gap" : "pass"
   end
 
-  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?)
+  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?)
     scenario = SCENARIO_BY_ID[scenario_id]
     return "pass" unless scenario
-    return io_assertion_expectation(darwin: darwin) if assertion_id.end_with?(".io_read_measured")
+    return io_assertion_expectation(darwin: darwin, linux: linux) if assertion_id.end_with?(".io_read_measured")
 
     Array(scenario[:known_gaps]).include?(assertion_id) ? "known_gap" : "pass"
   end

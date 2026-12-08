@@ -217,6 +217,7 @@ module BenchM8
         root_pid: sampler.root_identity&.first,
         root_starttime: sampler.root_identity&.last,
         observed_process_count: sampler.observed_count,
+        ruby_process_count: sampler.ruby_process_count,
         poll_ms: @poll_ms,
         collector: "linux-proc-tree+gnu-time",
         coverage: "sampled descendants + root lower-bound normalization; short-lived processes may be missed"
@@ -586,13 +587,40 @@ module BenchM8
       end
     end
 
+    # task-637: classify processes from /proc/<pid>/comm and exe so the Linux
+    # collector can report a real ruby_process_count. The helpers are plain
+    # functions over an injectable proc_root, so specs can use a fake /proc.
+    def self.ruby_process_name?(comm, exe)
+      return true if comm.to_s.strip.match?(/\Aruby/i)
+
+      File.basename(exe.to_s).match?(/ruby/i)
+    end
+
+    def self.ruby_process?(pid, proc_root: "/proc")
+      dir = File.join(proc_root.to_s, pid.to_s)
+      comm = begin
+        File.read(File.join(dir, "comm"))
+      rescue SystemCallError, IOError
+        ""
+      end
+      exe = begin
+        File.readlink(File.join(dir, "exe"))
+      rescue SystemCallError, IOError
+        ""
+      end
+      ruby_process_name?(comm, exe)
+    end
+
     class TreeSampler
       attr_accessor :root_identity
       attr_reader :observed_count, :missed_descendants
 
-      def initialize(clock_ticks:, page_size:)
+      def initialize(clock_ticks:, page_size:, classifier: nil)
+        @classifier = classifier || ->(pid) { LinuxCollector.ruby_process?(pid) }
         @clock_ticks = clock_ticks
         @page_size = page_size
+        @ruby_pids = {}
+        @classified = {}
         @cpu_user = Hash.new(0)
         @cpu_system = Hash.new(0)
         @io = {}
@@ -616,6 +644,10 @@ module BenchM8
           visited[identity] = true
           @seen_pids[stat.pid] = true
           @observed_count += 1
+          unless @classified.key?(stat.pid)
+            @classified[stat.pid] = true
+            @ruby_pids[stat.pid] = true if @classifier.call(stat.pid)
+          end
           @cpu_user[identity] = [@cpu_user[identity], stat.utime].max
           @cpu_system[identity] = [@cpu_system[identity], stat.stime].max
           io = read_io(stat.pid)
@@ -632,6 +664,14 @@ module BenchM8
           queue.concat(child_stats(stat.pid))
         end
         @rss_peak_kb = [@rss_peak_kb, rss_kb].max
+      end
+
+      # task-637: distinct Ruby pids seen while sampling. nil means no process
+      # was sampled at all (unknown), never a fabricated zero.
+      def ruby_process_count
+        return nil if @observed_count.zero?
+
+        @ruby_pids.size
       end
 
       def tree_cpu_user
