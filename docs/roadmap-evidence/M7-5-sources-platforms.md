@@ -656,3 +656,80 @@ bridge: procs=1 rpc=1 req_bytes=80 resp_bytes=1986
 - macOS 根因具体分支未定位：下一刀在 `src/celerite/fast_path_store.cr` 的 `record_from` 每个 nil 返回点加 debug token（`identity`/`eval-digest`/`nonce`/`project`/`abi-real`/`facts-abi`/`field:<name>`），重跑 CI 取 macOS 原文。
 - 未跑全量 `crystal spec`；按约束未跑 bench。
 - 未修 `script/fast-path-gates` 断言、未放宽任何校验；`docs/roadmap.md:96` 未勾选。
+
+## task-613
+
+### 结论
+- macOS 根因已定位并修复：**facts 的 `platform` 视图与 bridge 上报的 `Gem::Platform.local.to_s` 拼写不同**。`RuntimeFacts` 直接上报 `RbConfig::CONFIG["arch"]` 原文（`arm64-darwin24`），RubyGems 的 `Gem::Platform` 在 Darwin 上把平台版本拆成独立的 `-` 段（`arm64-darwin-24`）。`FastPathStore.record_from` 的 FIELDS 逐项比对因此在最后一项 `platform` 上恒失败，record 从不落盘，macOS 每次 `hot` 调用都回退 Ruby。
+- 提交：`0cf2ca3`（`chore(m8): pinpoint fast-path store record nil branches (task-613)`，只在 `record_from` 各 nil 返回点加 debug token）、`3497b1a`（`fix(m8): reconstruct the RubyGems platform spelling on Darwin (task-613)`，两文件 +45/−16）。
+- 修复后 run `47997625777`（head `3497b1a`）：macOS 两腿的 `Run fast-path CI gates` 由红转绿（`summary.json status: passed`，`lock`/`install` 的 `hot_stats` 均为 `[0, 0, 0, 0]`，`bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0`），ubuntu/windows 四腿仍绿。
+- 六腿仍未同时全绿，但剩余红点与本缺陷无关：workflow 第 13 步「Build old binary in detached worktree」只给 Linux 打 `Errno::ENOTSUP → EOPNOTSUPP` 兼容补丁，macOS 上旧基线 `d9009b1` 编不过（`undefined constant Errno::ENOTSUP`）。该步在 macOS 从未通过过（task-611/task-612 的 run 里两腿都倒在第 9 步之前，未走到第 13 步），属独立缺口；`.github/**` 本任务禁改，故未改，见下「缺口」。
+
+### 命中 token（第 1 段，run `47995484622` / head `0cf2ca3`）
+macOS 两腿日志逐字一致（`gh run view 47995484622 --log-failed`），原文四条：
+
+```
+fast-path-gates: FAIL: FastPathGates::GateFailure: lock fast hot: expected [0, 0, 0, 0], got [1, 1, 80, 1986]
+fast-path: lock miss (record)
+fast-path: store record miss (field:platform facts=arm64-darwin24 recorded="arm64-darwin-24")
+fast-path: lock record miss (record)
+```
+
+- 只有 `field:platform` 命中，说明 identity/eval-digest/nonce/source-digest/project/real-ABI 三视图/facts-ABI 一致性全部通过；`platform` 是 `FIELDS` 的最后一项，前六项（`ruby_version`/`patchlevel`/`engine`/`engine_version`/`rubygems_version`/`bundler_version`）都相等。
+- 诊断插桩（`0cf2ca3`）不改任何判定：每个 nil 返回点改为 `return record_miss(<token>)`，`record_miss` 在 `CELERITE_FAST_PATH_DEBUG != "1"` 时直接返回，成功路径不新增输出。
+
+### 根因与佐证
+- `src/celerite/runtime_facts.cr` 的 `platform_field` 原先把 `CONFIG["arch"]` 原样上报（只给 `mswin32`/`mswin64` 追加 `_60`）；bridge（`assets/bridge/server.rb`）上报的是 `Gem::Platform.local.to_s`，即 `Gem::Platform.new(RbConfig::CONFIG["arch"]).to_s`。
+- 本机实测（ruby 4.0.6 / RubyGems 4.0.16，`Gem::Platform.new(x).to_s`）：`arm64-darwin24 → arm64-darwin-24`、`arm64-darwin23 → arm64-darwin-23`、`x86_64-darwin23 → x86_64-darwin-23`；`x86_64-linux → x86_64-linux`、`x86_64-linux-gnu → x86_64-linux-gnu`、`x64-mingw-ucrt → x64-mingw-ucrt`、`x64-mingw32 → x64-mingw32` 原样。CI 实测值 `facts=arm64-darwin24 recorded="arm64-darwin-24"` 与该规则一致（macOS 腿装的是 Ruby 4.0.10 / arm64，`summary.json` 的 `reference_lib` 与 `platform: darwin24` 佐证）。
+- 被推翻的假设：
+  - 「`project_root` 的 `/var` → `/private/var` 符号链接差异」：用 `sha256("/private/var/.../lock-fast")` 复算得 `da6f51627a5a6f9413e695173e9a28a60cd24f666153dba301a070c529c076c1`，与 `lock load miss` 里的记录文件名完全一致，warm/hot 同 digest，故路径不是根因。
+  - 「record 落盘后被 `load` 删除」：写侧同样返回 nil，属确定性的值比较失败，与 parse/删除无关。
+
+### 修法 diff 摘要（`3497b1a`）
+- `src/celerite/runtime_facts.cr`
+  - `platform_field` 末尾改为 `Field.new(rubygems_platform(value), Source::Rbconfig)`，注释写明 `Gem::Platform.local` 等价于 `Gem::Platform.new(RbConfig::CONFIG["arch"]).to_s`。
+  - 新增 `private def self.rubygems_platform(arch : String) : String`：`match = /\A(.+)-darwin(\d+)\z/.match(arch)`，命中则返回 `"#{match[1]}-darwin-#{match[2]}"`，否则原样返回（`_60` 的 Windows 语义不变）。
+  - 未放宽任何校验：仍逐项 `==`；未加 `if darwin?` 分支绕过，而是把 **facts 侧重建成 RubyGems 的拼写**，与 bridge 侧同源同值。
+- `spec/m8_runtime_facts_spec.cr`
+  - `with_fake_ruby` 增 `arch : String = "fake-arch"` 参数，假 `rbconfig.rb` 的 `CONFIG["arch"]` 与 arch 目录名可注入，不依赖宿主平台。
+  - 新增 2 例：`reports the RubyGems spelling of the Darwin platform`（`arm64-darwin24 → arm64-darwin-24`、`x86_64-darwin23 → x86_64-darwin-23`）、`keeps arch strings that RubyGems round-trips unchanged`（`x86_64-linux`/`x86_64-linux-gnu`/`x64-mingw-ucrt`/`arm64-darwin` 原样；`mswin64 → mswin64_60`）。
+
+### 修复前后 macOS 对照
+| 项 | 修复前（`47995484622` / `0cf2ca3`） | 修复后（`47997625777` / `3497b1a`） |
+| --- | --- | --- |
+| `Run fast-path CI gates` | failure | success（`fast-path-gates: PASS profile=4.0.24` / `2.7.2`） |
+| `lock` hot stats | `[1, 1, 80, 1986]` | `[0, 0, 0, 0]` |
+| `install` hot stats | `[1, 1, 80, 1986]` | `[0, 0, 0, 0]` |
+| hot stderr | `bridge: procs=1 rpc=1 req_bytes=80 resp_bytes=1986` + `store record miss (field:platform …)` | `bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0` |
+| `summary.json` | `status: failed`（`GateFailure: lock fast hot`） | `status: passed`，`negatives` 四条仍回退、`stats_off.parser_rejected: true` |
+| 第一处红步 | 第 9 步 | 第 13 步（旧基线构建，与快路径无关） |
+
+断言产物：artifact `fast-path-macos-latest-bundler-4.0.24`（id `16139459802`），`lock-fast-hot.stdout` = `Writing lockfile to /private/var/folders/.../lock-fast/Gemfile.lock`，`lock_sha256 bf62634d…`，`parity: ["exit","stdout","stderr_without_stats","lock_bytes","tree","manifest"]`。
+
+### 六腿矩阵（本轮全部 run）
+| run | head | macOS 2腿 | ubuntu 2腿 | windows 2腿 |
+| --- | --- | --- | --- | --- |
+| [47989696790](https://github.com/ShiningRay/celerite/actions/runs/47989696790) | `bca9f40` | 红（第 9 步 `store record nil`） | 绿 | 绿 |
+| [47995484622](https://github.com/ShiningRay/celerite/actions/runs/47995484622) | `0cf2ca3` | 红（第 9 步，命中 `field:platform`） | 绿 | 绿 |
+| [47997625777](https://github.com/ShiningRay/celerite/actions/runs/47997625777) | `3497b1a` | 第 9 步绿、**第 13 步红**（旧基线 `Errno::ENOTSUP`） | 绿 | 绿 |
+
+job id：`47997625777` → macOS 4.0.24 `147244746492`、macOS 2.7.2 `147244746486`、windows 4.0.24 `147244746127`、ubuntu 4.0.24 `147244746467`、windows 2.7.2 `147244746471`、ubuntu 2.7.2 `147244746557`。
+
+### 本地门禁
+- `shards build` → exit 0（仅既有 `File.executable?` 弃用警告）。
+- `crystal tool format --check src spec` → exit 0；`git diff --check` → 空。
+- `crystal spec spec/m8_runtime_facts_spec.cr` → `15 examples, 0 failures`（原 13 + 新 2）。
+- `crystal spec spec/m8_fast_path_mint_spec.cr spec/m8_lock_fast_path_spec.cr` → `46 examples, 0 failures, 0 errors, 0 pending`。
+- 本机限制（不影响 CI）：DSH 沙箱下 Crystal 产物无法在 `%TEMP%` 建目录（`File::AccessDeniedError: Unable to create directory: ...: 拒绝访问。`，`git stash` 后 pristine HEAD 同样失败），故本地 spec 以 `TMPDIR/TMP/TEMP=<repo>/.tmp-t613-tmp` 运行；另需把 `C:\msys64\usr\bin` 前置 PATH，否则 stdlib openssl 宏的 `sh -c` 失败。
+
+### 缺口与 L96
+- **尚未连续一次六腿全绿**，卡点唯一：`.github/workflows/fast-path-gates.yml` 第 13 步的兼容补丁形如
+  `if [[ "$RUNNER_OS" == "Linux" ]]; then … sed -i 's/os == Errno::ENOTSUP/os == Errno::EOPNOTSUPP/' src/celerite/filesystem_errors.cr; fi`。
+  旧基线 `d9009b1:src/celerite/filesystem_errors.cr:30` 是 `… if os == Errno::ENOTSUP`，当前 HEAD 已在 `1a81392`（`src/celerite/filesystem_errors.cr:30`）改成 `Errno::EOPNOTSUPP`；macOS 的 Crystal 没有 `Errno::ENOTSUP`，故旧基线在 Darwin 编不过。建议把条件改为 `[[ "$RUNNER_OS" != "Windows" ]]`（或 `Linux|macOS`）。可行性依据：同一次 run 里 macOS 用 `EOPNOTSUPP` 编当前二进制成功；`EOPNOTSUPP` 在 Linux/macOS 都有，Windows Crystal 需要保留原字面量，故不能无差别替换。`.github/**` 本任务禁改，未改。
+- `docs/roadmap.md:96` 未勾选（macOS 两腿尚未在「六腿全绿」意义上收口，且第 13 步缺口未修）。
+
+### 未验证
+- `macos-15-intel`（x86_64）腿：矩阵里只有 `macos-latest`（arm64，`darwin24`）。`Gem::Platform.new("x86_64-darwin23").to_s == "x86_64-darwin-23"` 已在本机 RubyGems 上验证，但未在 Intel macOS runner 上实跑。
+- 其它 Darwin 版本号（`darwin22`/`darwin25` 等）：规则 `\A(.+)-darwin(\d+)\z` 与实测 `arm64-darwin24`/`arm64-darwin23`/`x86_64-darwin23` 一致，但未逐一实跑。
+- 旧基线在 macOS 上的第 13 步能否在补丁后通过：未实测（需改 `.github/**`）。
+- 未跑全量 `crystal spec`；按约束未跑 bench。
