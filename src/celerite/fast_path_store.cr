@@ -47,6 +47,7 @@ module Celerite
     LAYOUT        = "fast-path/v2"
     DIRECTORY     = ".celerite"
     SUFFIX        = ".json"
+    DEBUG_SWITCH  = "CELERITE_FAST_PATH_DEBUG"
 
     DIGEST    = /\A[0-9a-f]{64}\z/
     NAMESPACE = /\A[0-9a-f]{16}\z/
@@ -296,39 +297,58 @@ module Celerite
       # be supplied by a trusted caller, but it must describe the same Ruby.
       identity = ruby_identity || facts.try(&.ruby_identity)
       if facts_identity = facts.try(&.ruby_identity)
-        return nil if facts_identity.known? && identity.try(&.identity_digest) != facts_identity.identity_digest
+        if facts_identity.known? && identity.try(&.identity_digest) != facts_identity.identity_digest
+          return record_miss("identity",
+            "explicit=#{identity.try(&.identity_digest)} facts=#{facts_identity.identity_digest}")
+        end
       end
       # Old callers cannot mint a v2 success proof. Until task-273 supplies the
       # certificate nonce, preserve the source API but never write an unbound
       # record.
-      return nil if identity.nil? || eval_digest.nil? || certificate_nonce.nil?
-      return nil unless identity.known?
-      return nil unless eval_digest.matches?(DIGEST)
+      return record_miss("identity") if identity.nil?
+      return record_miss("eval-digest") if eval_digest.nil?
+      return record_miss("nonce") if certificate_nonce.nil?
+      return record_miss("identity", "unknown") unless identity.known?
+      return record_miss("eval-digest", "malformed=#{eval_digest.inspect}") unless eval_digest.matches?(DIGEST)
       # B2 slice B: what the fast path reuses is not just the evaluation
       # document but the candidate set its PATH sources resolved from. An absent
       # value is the empty set, never a wildcard.
       source_digest = source_gemspecs_digest || EMPTY_SOURCE_GEMSPECS_DIGEST
-      return nil unless source_digest.matches?(DIGEST)
-      return nil unless CacheIdentity.valid_nonce?(certificate_nonce)
-      return nil if project_root.empty?
+      return record_miss("source-digest", "malformed=#{source_digest.inspect}") unless source_digest.matches?(DIGEST)
+      return record_miss("nonce", "malformed=#{certificate_nonce.inspect}") unless CacheIdentity.valid_nonce?(certificate_nonce)
+      return record_miss("project", "empty") if project_root.empty?
       real_abi = abi || bridge.try(&.abi)
-      return nil if real_abi.nil?
+      return record_miss("abi-real", "absent") if real_abi.nil?
       # A "real" tag without three concrete values proves nothing; an older
       # bridge that omits the ABI fields cannot seed a record.
       if real_abi.ruby_api_version.empty? ||
          real_abi.extension_api_version.empty? ||
          real_abi.rbconfig_ruby_version.empty?
-        return nil
+        return record_miss("abi-real",
+          "ruby_api=#{real_abi.ruby_api_version.inspect} " \
+          "extension_api=#{real_abi.extension_api_version.inspect} " \
+          "rbconfig=#{real_abi.rbconfig_ruby_version.inspect}")
       end
 
       if facts
         local = facts.not_nil!
-        return nil unless local.ruby_api_version.known? &&
-                          local.ruby_api_version.value == real_abi.ruby_api_version
-        return nil unless local.extension_api_version.known? &&
-                          local.extension_api_version.value == real_abi.extension_api_version
-        return nil unless local.abi.known? &&
-                          local.abi.value == real_abi.rbconfig_ruby_version
+        unless local.ruby_api_version.known? &&
+               local.ruby_api_version.value == real_abi.ruby_api_version
+          return record_miss("facts-abi",
+            "ruby_api_version facts=#{local.ruby_api_version.value || "unknown"} " \
+            "recorded=#{real_abi.ruby_api_version}")
+        end
+        unless local.extension_api_version.known? &&
+               local.extension_api_version.value == real_abi.extension_api_version
+          return record_miss("facts-abi",
+            "extension_api_version facts=#{local.extension_api_version.value || "unknown"} " \
+            "recorded=#{real_abi.extension_api_version}")
+        end
+        unless local.abi.known? && local.abi.value == real_abi.rbconfig_ruby_version
+          return record_miss("facts-abi",
+            "rbconfig_ruby_version facts=#{local.abi.value || "unknown"} " \
+            "recorded=#{real_abi.rbconfig_ruby_version}")
+        end
       end
 
       values = {} of String => String
@@ -337,12 +357,12 @@ module Celerite
         recorded = bridge.try { |b| value_of(b, name) }
         if local.try(&.known?)
           value = local.not_nil!.value.not_nil!
-          return nil if recorded && recorded != value
+          return record_miss("field:#{name}", "facts=#{value} recorded=#{recorded.inspect}") if recorded && recorded != value
           values[name] = value
         elsif recorded
           values[name] = recorded
         else
-          return nil
+          return record_miss("field:#{name}", "facts=unknown recorded=absent")
         end
       end
 
@@ -504,6 +524,18 @@ module Celerite
         end
         false
       end
+    end
+
+    # Diagnostic only, and only under `CELERITE_FAST_PATH_DEBUG=1`: names the
+    # `record_from` branch that refused to mint a record, with the two values
+    # that disagreed when there are two. It returns `nil` so each branch keeps
+    # exactly the verdict it had before — this never changes a decision, and a
+    # silent run (switch dark) is byte-for-byte the old behaviour.
+    private def self.record_miss(token : String, detail : String? = nil) : Nil
+      return unless ENV[DEBUG_SWITCH]? == "1"
+      message = "fast-path: store record miss (#{token}"
+      message += " #{detail}" if detail
+      STDERR.puts message + ")"
     end
 
     private def self.field_of(facts : RuntimeFacts::Facts, name : String) : RuntimeFacts::Field
