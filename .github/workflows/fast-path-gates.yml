@@ -13,7 +13,7 @@ env:
 
 jobs:
   gates:
-    name: ${{ matrix.os }} / Bundler ${{ matrix.bundler_ref }}
+    name: ${{ matrix.os }} / Ruby ${{ matrix.ruby }} / Bundler ${{ matrix.bundler_ref }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,6 +25,13 @@ jobs:
         # action resolves the official darwin tarball for the runner arch
         # (macos-latest is arm64), which keeps the leg reproducible.
         os: [windows-latest, ubuntu-latest, macos-latest]
+        # Supported Ruby comes from celerite.gemspec:26
+        # (`required_ruby_version = ">= 3.2"`), so the two legs are the lowest
+        # supported series plus the newest one. Bundler 4.0.24 does not raise
+        # that floor: .upstream-specs/v4.0.24/bundler/bundler.gemspec:32 pins
+        # `>= 3.2.0` and :35 `required_rubygems_version >= 3.4.1`, so Ruby 3.2
+        # is in the matrix rather than being excluded upstream.
+        ruby: ["3.2", "4.0"]
         bundler_ref: ["4.0.24", "2.7.2"]
     defaults:
       run:
@@ -40,12 +47,20 @@ jobs:
 
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: ${{ matrix.ruby }}
 
       - name: Install reference Bundlers
         run: |
           gem install bundler -v 4.0.24
           gem install bundler -v 2.7.2
+
+      - name: Record Ruby and Bundler versions
+        run: |
+          ruby -v
+          gem -v
+          gem list -e bundler
+          bundle _4.0.24_ -v
+          bundle _2.7.2_ -v
 
       - name: Lightweight driver checks
         run: |
@@ -175,7 +190,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fast-path-${{ matrix.os }}-bundler-${{ matrix.bundler_ref }}
+          name: fast-path-${{ matrix.os }}-ruby-${{ matrix.ruby }}-bundler-${{ matrix.bundler_ref }}
           path: |
             fast-path-gates-artifacts/
             fast-path-stats-off-artifacts/
