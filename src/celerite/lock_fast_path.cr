@@ -81,6 +81,22 @@ module Celerite
       ENV[DEBUG_SWITCH]? == "1"
     end
 
+    private def self.record_lock_debug(message : String) : Nil
+      STDERR.puts message if debug?
+    end
+
+    private def self.record_lock_miss(reason : String) : Nil
+      record_lock_debug("fast-path: lock record miss (#{reason})")
+    end
+
+    private def self.record_lock_error(error : Exception) : Nil
+      record_lock_debug("fast-path: lock record error (#{error.class}: #{error.message})")
+    end
+
+    private def self.record_load_miss(path : String?) : Nil
+      record_lock_debug("fast-path: lock load miss (no-record #{path || "unset"})")
+    end
+
     # Both switches are required. The fingerprint can only come from the
     # persistent evaluation cache (`CELERITE_EVAL_CACHE=1`) and the runtime
     # record only from the fast-path store (`CELERITE_FAST_PATH=1`); a
@@ -176,7 +192,10 @@ module Celerite
       return {nil, "plugin-index"} unless plugin_root_absent?(definition, expected_command == "install")
 
       record = load_record(definition)
-      return {nil, "record"} if record.nil?
+      if record.nil?
+        record_load_miss(FastPathStore.default_path(project_root(definition)))
+        return {nil, "record"}
+      end
 
       entry, document = find_entry(definition.gemfile_path, runtime_for(record))
       return {nil, "entry"} if entry.nil? || document.nil?
@@ -256,38 +275,43 @@ module Celerite
                                  expected_sha256 : String,
                                  expected_byte_size : Int64) : Nil
       return unless enabled?
+
       actual = File.read(write_path)
-      return unless Digest::SHA256.hexdigest(actual) == expected_sha256
-      return unless actual.bytesize.to_i64 == expected_byte_size
+      return record_lock_miss("lock-digest") unless Digest::SHA256.hexdigest(actual) == expected_sha256
+      return record_lock_miss("lock-bytes") unless actual.bytesize.to_i64 == expected_byte_size
       lock_identity = detect_lock_identity(definition, write_path)
-      return if lock_identity.nil?
+      return record_lock_miss("lock-identity") if lock_identity.nil?
 
       facts = RuntimeFacts.detect
-      return if facts.nil?
+      return record_lock_miss("runtime-facts") if facts.nil?
       ruby_identity = CacheIdentity::RubyIdentity.detect(facts.ruby_exe)
-      return unless ruby_identity.known?
+      return record_lock_miss("ruby-identity") unless ruby_identity.known?
 
       entry, document = find_entry(definition.gemfile_path, nil)
-      return if entry.nil? || document.nil?
+      return record_lock_miss("eval-entry") if entry.nil? || document.nil?
       doc = document.not_nil!
       runtime = runtime_from_document(doc)
-      return if runtime.nil?
+      return record_lock_miss("runtime") if runtime.nil?
       abi = abi_from_document(doc)
-      return if abi.nil?
+      return record_lock_miss("runtime-abi") if abi.nil?
 
       nonce = CacheIdentity.nonce
       certificate = CacheIdentity::SuccessCertificate.new(
         CacheIdentity::CERTIFICATE, "lock", Profile.bundler_version,
         ruby_identity.identity_digest.not_nil!, lock_identity.not_nil!)
-      return unless EvalCacheStore.put_certificate(entry.not_nil!.digest, nonce, certificate)
+      unless EvalCacheStore.put_certificate(entry.not_nil!.digest, nonce, certificate)
+        return record_lock_miss("certificate")
+      end
 
       record = FastPathStore.record_from(project_root(definition), facts, runtime, abi,
         Time.utc, ruby_identity, entry.not_nil!.digest, nonce,
         EvalFingerprint.source_gemspecs_digest(doc.verify))
-      return if record.nil?
-      FastPathStore.store(record)
-    rescue
-      # Persistence is best-effort and must never change command output/status.
+      return record_lock_miss("record") if record.nil?
+      return record_lock_miss("store") unless FastPathStore.store(record)
+    rescue ex
+      # Persistence is best-effort and must never change command output/status,
+      # but the reason must be visible under CELERITE_FAST_PATH_DEBUG.
+      record_lock_error(ex)
     end
 
     # Install writes its runtime record only after a successful Ruby-path
