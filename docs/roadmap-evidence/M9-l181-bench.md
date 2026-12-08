@@ -830,3 +830,29 @@ S6d 样本（run 1）：
 证据：`docs/roadmap-evidence/bench/m9-l181-task631-20261208.json`（由 `.tmp-scratch/bench-m9/bench_m9_20261208T153531Z.json` 原样复制，101001 B）。
 
 未验证 / 限制：仅 `--runs 1`（按任务约束，禁止 `--runs 3`/多次全量 bench）；仅 Windows 主机、Ruby 3.4.1、当前 native fixture（native-two）；未覆盖 plugin/source 组合、跨 ABI、Ruby 2.7.2；Linux 路径未实跑；未改产品代码。
+## task-634 Linux/macOS CI 契约运行
+
+- 工作流：新增 `.github/workflows/m9-bench.yml`（独立工作流；未修改 `fast-path-gates.yml` 语义；未启用 `ci.yml`）。触发：`workflow_dispatch` + `push` 到 `main`，`paths:` 仅 `.github/workflows/m9-bench.yml`、`script/bench_m9.rb`、`src/**`。matrix：`os=[ubuntu-latest, macos-latest]`、`ruby=["4.0"]`（未回退版本，未静默改口径）。步骤：checkout → `crystal-lang/install-crystal@v1` → `ruby/setup-ruby@v1` → 安装参考 Bundler 4.0.24/2.7.2（复用 fast-path-gates 的 `gem install` 方式；`script/bench_m9.rb` 不读取 `BUNDLER_REF_VERSION` / `CELERITE_REFERENCE_BUNDLER_LIB`，grep 确认，故未注入）→ GNU time 检查（仅 ubuntu-latest）→ `shards build` → `ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-m9bench` → `ruby script/bench_m9.rb --evaluate <report>`（`--evaluate` 是独立校验模式，需已保存 report）→ `actions/upload-artifact@v4`（`if: always()`，名 `m9-bench-<os>-ruby-<ruby>`，path `.tmp-m9bench/`）。无 `continue-on-error`，无 `|| true`。
+
+- 运行（push 触发）：run `48103162879`（workflow "M9 bench contract"，head `394314ac9b3c20ab89684758385adfdfeded59aa`，conclusion=`failure`，2026-12-08T16:13:09Z 触发）。两腿均红：
+  - job `147607656340`（`ubuntu-latest / Ruby 4.0`）：conclusion=`failure`。"Run M9 bench contract" 与 "Evaluate M9 bench report" 失败；"Upload M9 bench artifacts" 执行但 warn `No files were found with the provided path: .tmp-m9bench/. No artifacts will be uploaded.`（本次无可下载 artifact）。
+  - job `147607656921`（`macos-latest / Ruby 4.0`）：conclusion=`failure`。两步失败；artifact 同样未产出。
+
+- Ubuntu 日志原文关键数字（job 147607656340）：
+  - `collector: linux-proc-sampling (Windows: sampled process-tree lower bound at 50 ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.)`
+  - `assertions: 37 passed / 0 known_gap / 52 failed / 0 unexpected_pass; unmeasured: 46; overall: FAIL`
+  - `report: /home/runner/work/celerite/celerite/.tmp-m9bench/bench_m9_20261208T161625Z.json`
+  - `evaluate: FAIL assertion failed: ...; unmeasured metrics present: 8`
+  - 代表性失败：`S1.exit_zero: [nil]`、`S1.io_read_measured: [0]`；`S2.cpu_measured: {"cpu_user_s" => [0.03], "cpu_system_s" => [nil], "cpu_total_s" => [0.03]}`、`S2.rss_measured: [nil]`、`S2.io_read_measured: [nil]`；`S5d.zero_ruby_processes: [nil]`；`S6d.exit_zero: [[0, nil]]`、`S6d.zero_ruby_processes: {... "ruby_process_count" => nil ...}`；`S8.nochange_write_lower_bound: unmeasured`。重复出现 `unmeasured tree_cpu_user_s: bench_m8 collector missing metric`（另有 tree_cpu_system_s、tree_rss_peak_kb、root_io、tree_io 等）。S6d 快路径本身命中（`fast-path: install hit (digest=57e3c6d24fe5)`，procs=0 rpc=0）。
+  - 第一条真实错误（按断言顺序）：`S1.exit_zero: [nil]`；collector 层首个异常模式：`unmeasured tree_cpu_user_s: bench_m8 collector missing metric`。
+
+- macOS 日志原文关键数字（job 147607656921）：
+  - `collector: none (Windows: sampled process-tree lower bound at 50 ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.)`
+  - `assertions: 36 passed / 0 known_gap / 53 failed / 0 unexpected_pass; unmeasured: 79; overall: FAIL`
+  - `report: /Users/runner/work/celerite/celerite/.tmp-m9bench/bench_m9_20261208T161914Z.json`
+  - 第一条真实错误（原文）：`S6d.zero_procs_rpc: fixture preparation failed: RuntimeError: native reference load failed: Source locally installed gems is ignoring #<Bundler::StubSpecification name=native-two version=1.0.0 platform=ruby> because it is missing extensions`（S6/S6d 复用同一 fixture，重复出现）。同时所有 cpu/rss/io 为 nil、`ruby_process_count` 为 nil，S1–S5lf 资源断言随之失败（如 `S1.cpu_measured: {"cpu_user_s" => [nil], "cpu_system_s" => [nil], "cpu_total_s" => [nil]}`、`S5d.zero_ruby_processes: [nil]`）。
+  - `evaluate: FAIL assertion failed: ...`。
+
+- 结论与边界：本次 Linux/macOS CI 契约运行均为红色失败，产出可定位证据（run/job id、日志断言原文、真实错误）。**不得据此声称 L168 已验收通过。** 失败原因是 bench 契约/采集器与平台现实的缺口：Ubuntu 上 bench_m8 采集器在 GH runner 上缺失指标、exit_code 为 nil、Linux `ruby_process_count` 标为 capability_unavailable 而场景仍硬断言 `== 0`，故零进程类断言失败；macOS 无 /proc 与 GNU time，按脚本设计落到 null collector，全部资源指标 unmeasured，且原生扩展 fixture 在该环境准备失败（missing extensions）。
+
+- 未验证/缺口：仅 `--runs 1`；仅 Ruby 4.0（未测 3.2）；macOS 无采集器能力（null collector）；Linux `ruby_process_count` capability_unavailable 与零进程断言口径未对齐；macOS 原生扩展 fixture 工具链未通过；本次 artifact 上传配置存在但未产出可下载文件（工作目录/产物路径待查）；未在本机实跑 `script/bench_m9.rb`（按任务约束）；未验证 plugin/source 组合、跨 ABI、Ruby 2.7.2。
