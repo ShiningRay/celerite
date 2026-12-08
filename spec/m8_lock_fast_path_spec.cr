@@ -150,7 +150,7 @@ end
 
 private def lfp_install(project : String) : String
   File.write(File.join(project, "Gemfile"), %(source "#{LFP_INDEX}"\n\ngem "json_pure"\n))
-  lfp_with_env(project, {} of String => String) do
+  lfp_with_env(project, {"CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0"}) do
     status, output, errors = lfp_run(project, ["install"])
     fail "install failed (#{status}): #{output} #{errors}" unless status == 0
   end
@@ -162,18 +162,33 @@ private def lfp_install(project : String) : String
   lock
 end
 
+# Seed a project whose lockfile is already current while leaving both switches
+# unset, so the product default decides whether anything is written.
+private def lfp_seed_default(project : String) : Nil
+  File.write(File.join(project, "Gemfile"), %(source "#{LFP_INDEX}"\n\ngem "json_pure"\n))
+  lfp_with_env(project, {} of String => String) do
+    status, output, errors = lfp_run(project, ["install"])
+    fail "default install failed (#{status}): #{output} #{errors}" unless status == 0
+  end
+end
+
 # install -> a persisted evaluation (`CELERITE_EVAL_CACHE=1`) -> a runtime
 # record (the fast-path switch on, but no record yet, so the Ruby path runs and
 # `remember_after_lock` writes one). Returns the current lock digest.
 private def lfp_ready(project : String, require_v2 : Bool = true) : String
   lfp_install(project)
 
-  status, _out, errors, procs, _rpc = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE"))
+  # The first switched run has the entry but no record: `CELERITE_FAST_PATH=0`
+  # keeps the warm-up on the compatibility path so it writes the evaluation
+  # entry instead of hitting a record the default-on switch would have minted.
+  warm_env = lfp_env("CELERITE_EVAL_CACHE")
+  warm_env["CELERITE_FAST_PATH"] = "0"
+  status, _out, errors, procs, _rpc = lfp_lock(project, warm_env)
   fail "warm lock failed (#{status}): #{errors}" unless status == 0
   procs.should be >= 1
 
-  # The first switched run has the entry but no record: it must fall back to
-  # the Ruby path (and write the record on the way out).
+  # The record run now has the entry but no record: it must fall back to the
+  # Ruby path (and write the record on the way out).
   status, _out, errors, procs, _rpc = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE", "CELERITE_FAST_PATH"))
   fail "record lock failed (#{status}): #{errors}" unless status == 0
   procs.should be >= 1
@@ -283,48 +298,91 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
     end
   end
 
-  it "keeps the Ruby path when CELERITE_FAST_PATH is unset" do
+  it "uses the fast path by default with neither switch set" do
     with_project({} of String => String) do |project|
       lfp_pending!(project)
-      lfp_ready(project)
-
-      status, output, errors, procs, _rpc = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE"))
+      # Seed under the product default: neither switch is set. The first lock
+      # may still need Ruby to mint the runtime record; once it exists the
+      # no-change lock must not spawn anything or speak to the bridge.
+      lfp_seed_default(project)
+      lfp_lock(project, lfp_env("CELERITE_FAST_PATH_DEBUG"))
+      status, output, errors, procs, rpc = lfp_lock(project, lfp_env("CELERITE_FAST_PATH_DEBUG"))
       status.should eq(0)
-      procs.should be >= 1
-      lfp_fast_path_lines(errors).should be_empty
-      output.should contain("Writing lockfile to")
+      procs.should eq(0)
+      rpc.should eq(0)
+      lfp_hits(errors).size.should eq(1)
+      lfp_misses(errors).should be_empty
+
+      # The documented escape hatch: `0` puts the same no-change lock back on
+      # the compatibility path, and the lockfile bytes do not change.
+      off_env = lfp_env("CELERITE_FAST_PATH_DEBUG")
+      off_env["CELERITE_FAST_PATH"] = "0"
+      off_status, off_output, off_errors, off_procs, _off_rpc = lfp_lock(project, off_env)
+      off_status.should eq(0)
+      off_procs.should be >= 1
+      lfp_fast_path_lines(off_errors).should be_empty
+      off_output.should eq(output)
     end
   end
 
-  it "keeps the Ruby path when CELERITE_FAST_PATH is set to something other than 1" do
+  it "keeps the fast path on for any value other than 0" do
     with_project({} of String => String) do |project|
       lfp_pending!(project)
       lfp_ready(project)
 
-      env = lfp_env("CELERITE_EVAL_CACHE")
+      env = lfp_env("CELERITE_FAST_PATH_DEBUG")
       env["CELERITE_FAST_PATH"] = "true"
-      env["CELERITE_FAST_PATH_DEBUG"] = "1"
+      status, _output, errors, procs, rpc = lfp_lock(project, env)
+      status.should eq(0)
+      procs.should eq(0)
+      rpc.should eq(0)
+      lfp_hits(errors).size.should eq(1)
+      lfp_misses(errors).should be_empty
+    end
+  end
+
+  it "keeps the Ruby path when the persisted evaluation cache is explicitly off" do
+    with_project({} of String => String) do |project|
+      lfp_pending!(project)
+      lfp_ready(project)
+
+      env = lfp_env("CELERITE_FAST_PATH", "CELERITE_FAST_PATH_DEBUG")
+      env["CELERITE_EVAL_CACHE"] = "0"
       status, _output, errors, procs, _rpc = lfp_lock(project, env)
       status.should eq(0)
       procs.should be >= 1
-      # Only the exact value `1` enables the fast path, so there is not even a
-      # miss line to print: the gate is never reached.
+      lfp_hits(errors).should be_empty
+      # `LockFastPath.enabled?` is false, so the gate never even records a miss.
       lfp_fast_path_lines(errors).should be_empty
     end
   end
 
-  it "keeps the Ruby path when the persisted evaluation cache is off" do
-    with_project({} of String => String) do |project|
-      lfp_pending!(project)
-      lfp_ready(project)
+  describe "switch defaults" do
+    it "enables both stores by default and treats only 0 as off" do
+      names = %w[CELERITE_FAST_PATH CELERITE_EVAL_CACHE]
+      saved = {} of String => String?
+      names.each { |name| saved[name] = ENV[name]? }
+      begin
+        names.each { |name| ENV.delete(name) }
+        Celerite::FastPathStore.enabled?.should be_true
+        Celerite::EvalCacheStore.enabled?.should be_true
+        Celerite::LockFastPath.enabled?.should be_true
 
-      status, _output, errors, procs, _rpc = lfp_lock(project, lfp_env("CELERITE_FAST_PATH", "CELERITE_FAST_PATH_DEBUG"))
-      status.should eq(0)
-      procs.should be >= 1
-      lfp_hits(errors).should be_empty
-      # Without `CELERITE_EVAL_CACHE=1` there is no fingerprint to read, so the
-      # fast path must not even look at the store.
-      lfp_fast_path_lines(errors).should be_empty
+        ENV["CELERITE_FAST_PATH"] = "0"
+        Celerite::LockFastPath.enabled?.should be_false
+        ENV.delete("CELERITE_FAST_PATH")
+
+        ENV["CELERITE_EVAL_CACHE"] = "0"
+        Celerite::LockFastPath.enabled?.should be_false
+      ensure
+        saved.each do |name, value|
+          if value
+            ENV[name] = value
+          else
+            ENV.delete(name)
+          end
+        end
+      end
     end
   end
 
@@ -463,7 +521,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
       lfp_pending!(project)
       lfp_ready(project)
 
-      _s1, ruby_out, _e1, ruby_procs, _r1 = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE"))
+      _s1, ruby_out, _e1, ruby_procs, _r1 = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE").merge({"CELERITE_FAST_PATH" => "0"}))
       ruby_procs.should be >= 1
       before = lfp_digest(project)
       status, fast_out, errors, procs, _rpc = lfp_lock(project, lfp_env("CELERITE_EVAL_CACHE", "CELERITE_FAST_PATH", "CELERITE_FAST_PATH_DEBUG"))

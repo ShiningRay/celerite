@@ -9,7 +9,7 @@ require "digest/sha256"
 #   * a record round-trips field by field;
 #   * an unknown format version, a truncated JSON body, or an I/O failure is a
 #     silent miss that deletes the file and never raises;
-#   * the switch is dark by default and gates every write;
+#   * the switch is on by default, only `0` turns it off, and it gates every write;
 #   * `decision` yields `Allowed` only for a complete record of *this* project
 #     whose seven runtime fields and ABI agree with the fresh facts, and
 #     `RequiresRuby(<stable reason>)` for every other shape;
@@ -261,12 +261,12 @@ describe Celerite::FastPathStore do
     end
   end
 
-  it "stays dark by default and writes nothing while the switch is off" do
+  it "is on by default and dark only for an explicit zero" do
     m8_fp_with(switch: nil) do |project, cache|
-      Celerite::FastPathStore.enabled?.should be_false
-      Celerite::FastPathStore.default_path(project).should be_nil
-      Celerite::FastPathStore.store(m8_fp_record(project)).should be_false
-      Dir.exists?(cache).should be_false
+      Celerite::FastPathStore.enabled?.should be_true
+      Celerite::FastPathStore.default_path(project).should_not be_nil
+      Celerite::FastPathStore.store(m8_fp_record(project)).should be_true
+      Dir.exists?(cache).should be_true
     end
 
     m8_fp_with(switch: "0") do |project, cache|

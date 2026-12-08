@@ -383,7 +383,7 @@
 | C-M8-1-007 | 桥在一次求值内产出可复算的求值指纹（文本 + digest + verify 集） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_fingerprint_spec.cr'——直驱 'assets/bridge/ser…` |
 | C-M8-1-008 | 进程内求值缓存以求值指纹校验命中（F2） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_fingerprint_cache_spec.cr'——'6 examples, 0 …` |
 | C-M8-1-009 | 求值指纹三态（deterministic/unknown/broken），仅 deterministic 进缓存 | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_cache_state_spec.cr' = '7 examples, 0 failu…` |
-| C-M8-1-010 | 跨命令持久化求值缓存（F4，默认关闭） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_cache_store_spec.cr' = '7 examples, 0 failu…` |
+| C-M8-1-010 | 跨命令持久化求值缓存（F4，默认开启；`CELERITE_EVAL_CACHE=0` 关闭） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_cache_store_spec.cr' = '7 examples, 0 failu…` |
 | C-M8-1-011 | 求值调用点收口：一次命令经单一入口最多求值一次（F5） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_eval_single_entry_spec.cr' = '5 examples, 0 fail…` |
 | C-M8-1-012 | 批量大小控制：include 段数与响应体的协议上限（L163） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_batch_size_limit_spec.cr' = '7 examples, 0 failu…` |
 | C-M8-1-013 | 无 Ruby 的运行时事实来源：由 rbconfig 重建 Runtime 七字段（L164 S8a） | 已实现 | [M8-batch-bridge.md](M8-batch-bridge.md) | `'crystal spec spec/m8_runtime_facts_spec.cr' = '11 examples, 0 failure…` |

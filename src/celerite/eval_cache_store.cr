@@ -45,8 +45,10 @@ module Celerite
       end
     end
 
+    # On unless explicitly disabled with `CELERITE_EVAL_CACHE=0`. Any other
+    # value, including the legacy opt-in spelling `1`, keeps it on.
     def self.enabled? : Bool
-      ENV[SWITCH]? == "1"
+      ENV[SWITCH]? != "0"
     end
 
     def self.root : String?

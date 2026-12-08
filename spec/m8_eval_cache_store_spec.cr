@@ -9,10 +9,10 @@ require "digest/sha256"
 # command re-hashes every input before answering; anything that does not prove
 # itself is a miss and is deleted.
 #
-# Boundaries this spec pins down: the switch is dark by default (byte-identical
-# output and no directory), corruption never fails a command, changed inputs do
-# not answer from a stale entry, credentials never reach the disk, and the store
-# is bounded by count and bytes.
+# Boundaries this spec pins down: the switch is on by default and only `0`
+# disables it (byte-identical output and no directory in that case), corruption
+# never fails a command, changed inputs do not answer from a stale entry,
+# credentials never reach the disk, and the store is bounded by count and bytes.
 private M8_STORE_SERVER = File.expand_path("../assets/bridge/server.rb", __DIR__)
 private M8_STORE_INDEX  = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
 
@@ -125,7 +125,7 @@ private def with_m8_debug_log(& : IO::Memory ->) : Nil
 end
 
 describe "M8 persistent evaluation cache (task-237)" do
-  it "stays off unless CELERITE_EVAL_CACHE is exactly 1" do
+  it "is on by default and dark only for CELERITE_EVAL_CACHE=0" do
     pending! "ruby not available" unless ruby_available?
     with_m8_store({"Gemfile" => m8_store_gemfile}, cache: nil) do |project|
       first = run_cli(["lock"])
@@ -134,18 +134,23 @@ describe "M8 persistent evaluation cache (task-237)" do
       second[0].should eq(0)
       second[1].should eq(first[1])
       second[2].should eq(first[2])
+      Dir.exists?(File.join(project, ".celerite")).should be_true
+    end
+
+    # `0` is the only spelling that turns the store off; every other value,
+    # including the pre-task-622 opt-in `1`, keeps the new default.
+    with_m8_store({"Gemfile" => m8_store_gemfile}, cache: "0") do |project|
+      2.times do
+        status, _output, _errors = run_cli(["lock"])
+        status.should eq(0)
+      end
       Dir.exists?(File.join(project, ".celerite")).should be_false
     end
 
-    # No other spelling enables the store: "0", "true" and an empty value all
-    # keep the F2/F3 in-process behaviour.
-    ["0", "true", ""].each do |value|
+    ["true", ""].each do |value|
       with_m8_store({"Gemfile" => m8_store_gemfile}, cache: value) do |project|
-        2.times do
-          status, _output, _errors = run_cli(["lock"])
-          status.should eq(0)
-        end
-        Dir.exists?(File.join(project, ".celerite")).should be_false
+        run_cli(["lock"]).first.should eq(0)
+        Dir.exists?(File.join(project, ".celerite")).should be_true
       end
     end
   end

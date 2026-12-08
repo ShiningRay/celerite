@@ -134,6 +134,11 @@ private def ifp_run(project : String, args : Array(String)) : {Int32, String, St
   {status.exit_code, output.to_s, errors.to_s}
 end
 
+private def ifp_run4(project : String, args : Array(String)) : {Int32, String, String, {Int32, Int32, Int32, Int32}}
+  status, output, errors = ifp_run(project, args)
+  {status, output, errors, ifp_stats(errors)}
+end
+
 private def ifp_stats(errors : String) : {Int32, Int32, Int32, Int32}
   line = errors.lines.find(&.starts_with?("bridge: procs="))
   fail "missing bridge stats: #{errors.inspect}" unless line
@@ -291,7 +296,11 @@ private def ifp_matrix_parity(project : String, args : Array(String) = ["install
 end
 
 private def ifp_compatible(project : String, profile : String = "4.0.24") : {Int32, String, String}
+  # The reference run must stay on the compatibility path: since task-622 the
+  # fast path is on by default, and a reference that hits would not be a
+  # reference at all.
   env = ifp_env("CELERITE_EVAL_CACHE")
+  env["CELERITE_FAST_PATH"] = "0"
   env.merge!(ifp_profile_env(profile))
   result = {0, "", ""}
   ifp_with_env(project, env) do
@@ -1228,19 +1237,127 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
     end
   end
 
-  it "falls back when either switch is off" do
+  it "hits by default for a no-change install with neither switch set" do
     with_project({} of String => String) do |project|
       ifp_ready(project)
-      env = ifp_env("CELERITE_EVAL_CACHE", "CELERITE_FAST_PATH_DEBUG")
+
+      default_env = ifp_env("CELERITE_FAST_PATH_DEBUG").merge(ifp_profile_env("4.0.24"))
+      hit_output = ""
+      ifp_with_env(project, default_env) do
+        status, output, errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats.should eq({0, 0, 0, 0})
+        ifp_lines(errors, IFP_HIT).size.should eq(1)
+        ifp_lines(errors, IFP_MISS).should be_empty
+        output.should contain("Bundle complete! 1 Gemfile dependency, 1 gem now installed.")
+        hit_output = output
+      end
+
+      # The documented escape hatch: the same no-change install on the Ruby
+      # path, with the same bytes.
+      off_env = default_env.merge({"CELERITE_FAST_PATH" => "0"})
+      ifp_with_env(project, off_env) do
+        status, output, errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats[0].should be >= 1
+        ifp_lines(errors, IFP_HIT).should be_empty
+        output.should eq(hit_output)
+      end
+    end
+  end
+
+  it "falls back when CELERITE_FAST_PATH is explicitly 0" do
+    with_project({} of String => String) do |project|
+      ifp_ready(project)
+      env = ifp_env("CELERITE_FAST_PATH_DEBUG").merge(ifp_profile_env("4.0.24")).merge({"CELERITE_FAST_PATH" => "0"})
       ifp_with_env(project, env) do
         status, _output, errors = ifp_run(project, ["install"])
         status.should eq(0)
         ifp_stats(errors)[0].should be >= 1
         ifp_lines(errors, IFP_HIT).should be_empty
+        # The gate is never reached, so it does not even record a miss.
+        ifp_lines(errors, IFP_MISS).should be_empty
       end
     end
   end
 
+  it "falls back when CELERITE_EVAL_CACHE is explicitly 0" do
+    with_project({} of String => String) do |project|
+      ifp_ready(project)
+      env = ifp_env("CELERITE_FAST_PATH", "CELERITE_FAST_PATH_DEBUG").merge(ifp_profile_env("4.0.24"))
+      env["CELERITE_EVAL_CACHE"] = "0"
+      ifp_with_env(project, env) do
+        status, _output, errors = ifp_run(project, ["install"])
+        status.should eq(0)
+        ifp_stats(errors)[0].should be >= 1
+        ifp_lines(errors, IFP_HIT).should be_empty
+        ifp_lines(errors, IFP_MISS).should be_empty
+      end
+    end
+  end
+
+  it "does not hit by default on a corrupted cache entry and falls back to Ruby" do
+    with_project({} of String => String) do |project|
+      ifp_ready(project)
+      File.write(ifp_entry_path(project), "{")
+
+      fallback_output = ""
+      default_env = ifp_env("CELERITE_FAST_PATH_DEBUG").merge(ifp_profile_env("4.0.24"))
+      ifp_with_env(project, default_env) do
+        status, output, errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats[0].should be >= 1
+        ifp_lines(errors, IFP_HIT).should be_empty
+        # A silent miss would be a false green: the diagnostic must say why.
+        ifp_lines(errors, IFP_MISS).should_not be_empty
+        fallback_output = output
+      end
+
+      # The reference is the same no-change install with the switch explicitly
+      # off; a fallback that does not reproduce those bytes is not compatible.
+      ifp_with_env(project, default_env.merge({"CELERITE_FAST_PATH" => "0"})) do
+        status, output, _errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats[0].should be >= 1
+        output.should eq(fallback_output)
+      end
+    end
+  end
+
+  it "does not hit by default when the lockfile bytes change and keeps the reference result" do
+    with_project({} of String => String) do |project|
+      ifp_ready(project)
+      lock = File.join(project, "Gemfile.lock")
+      original = File.read(lock)
+      File.write(lock, original + "\n# tampered\n")
+
+      fallback_output = ""
+      default_env = ifp_env("CELERITE_FAST_PATH_DEBUG").merge(ifp_profile_env("4.0.24"))
+      ifp_with_env(project, default_env) do
+        status, output, errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats[0].should be >= 1
+        ifp_lines(errors, IFP_HIT).should be_empty
+        ifp_lines(errors, IFP_MISS).should_not be_empty
+        fallback_output = output
+      end
+
+      # Same tamper, explicit off: the compatibility path must agree byte for
+      # byte, so the fallback is not a silent alternate implementation.
+      File.write(lock, original + "\n# tampered\n")
+      ifp_with_env(project, default_env.merge({"CELERITE_FAST_PATH" => "0"})) do
+        status, output, _errors, stats = ifp_run4(project, ["install"])
+        status.should eq(0)
+        stats[0].should be >= 1
+        output.should eq(fallback_output)
+      end
+    end
+  end
+
+  # A tampered `vendor/cache` gem is not a usable negative fixture here: the
+  # Ruby reference also fails on a corrupt package (observed exit 1), so there
+  # is no compatible reference output to compare against. The lockfile-bytes
+  # case above is the tamper negative; it keeps the reference install valid.
   it "falls back on environment-signature changes" do
     with_project({} of String => String) do |project|
       ifp_ready(project)

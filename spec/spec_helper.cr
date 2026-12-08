@@ -13,6 +13,14 @@ if gem_home.nil? || gem_home.empty?
   ENV["GEM_HOME"] = spec_gem_home
 end
 
+# task-622: both no-change stores are on by default in the product. The suite's
+# ambient environment keeps them off so command specs that are not about the
+# fast path never write into the developer's `~/.celerite/cache` or read an
+# entry another spec left behind. Specs that pin the default (and the `=0`
+# escape hatch) delete these variables and isolate HOME/CACHE_DIR themselves.
+ENV["CELERITE_FAST_PATH"] = "0"
+ENV["CELERITE_EVAL_CACHE"] = "0"
+
 # CLI resolution deliberately honours BUNDLE_GEMFILE/BUNDLE_LOCKFILE. The suite
 # must start from a clean baseline so ambient values cannot redirect a spec's
 # read-only project to a writable one; examples that need them set explicitly.

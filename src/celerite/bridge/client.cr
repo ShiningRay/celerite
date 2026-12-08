@@ -242,6 +242,11 @@ module Celerite
         CELERITE_FAST_PATH
         CELERITE_FAST_PATH_DEBUG
         CELERITE_EVAL_DEBUG
+        # Default-on (task-622): the switch only gates celerite's own
+        # persistence. Unset, `1`, `true` and the empty string all mean the
+        # same thing to the evaluator, so a writer/reader pair that spells it
+        # differently must still agree on the fingerprint.
+        CELERITE_EVAL_CACHE
         CELERITE_BRIDGE_STATS
         # Plan-cache switches only change celerite's post-evaluation reuse and
         # diagnostics; Bundler cannot observe them.
@@ -255,8 +260,8 @@ module Celerite
 
       # Public for the S8c fast path: it reads a persisted entry without going
       # through `fetch`, and has to apply the same environment test the writer
-      # applied. `CELERITE_EVAL_CACHE` stays *in* the signature because both
-      # sides need it set, so it cannot differ between a writer and a reader.
+      # applied. Both readers are already gated on `EvalCacheStore.enabled?`,
+      # so the spelling of `CELERITE_EVAL_CACHE` cannot change what is read.
       def self.environment_signature : String
         # Bundler's evaluation reads the process environment (BUNDLE_GEMFILE,
         # BUNDLE_WITHOUT, BUNDLE_FROZEN, ...), and commands temporarily rewrite

@@ -97,10 +97,10 @@ module Celerite
       record_lock_debug("fast-path: lock load miss (no-record #{path || "unset"})")
     end
 
-    # Both switches are required. The fingerprint can only come from the
-    # persistent evaluation cache (`CELERITE_EVAL_CACHE=1`) and the runtime
-    # record only from the fast-path store (`CELERITE_FAST_PATH=1`); a
-    # half-configured cache must never decide a lock.
+    # Both stores are required, and both are on by default. The fingerprint can
+    # only come from the persistent evaluation cache and the runtime record only
+    # from the fast-path store; an operator who sets either variable to `0` must
+    # never get a fast-path decision.
     def self.enabled? : Bool
       FastPathStore.enabled? && EvalCacheStore.enabled?
     end

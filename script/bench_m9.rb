@@ -6,9 +6,9 @@
 # The harness measures the installation and execution paths that L181 names:
 #   S1 bundle exec reference, S2 direct runtime adapter, S3 celerite default exec,
 #   S4 cold install, S5 no-change install (default shape observation),
-#   S5d default-path L168 gate (0 Ruby / 0 RPC, registered as a known gap),
+#   S5d default-path L168 gate (0 Ruby / 0 RPC, default-on),
 #   S5f opt-in fast-path L168 gate, S5l default-path no-change lock gate
-#   (0 Ruby / 0 RPC, registered as a known gap), S5lf opt-in fast-path
+#   (0 Ruby / 0 RPC, default-on), S5lf opt-in fast-path
 #   no-change lock gate, S6 native extension install + load,
 #   S7 failed install cleanup + retry, S8 install-root disk writes.
 #
@@ -19,7 +19,7 @@
 #
 # task-513: S5 observes the default no-change install shape and keeps only the
 # L181 assertions (exit 0, no Installing output, install root untouched). The
-# L168 "0 Ruby / 0 RPC" gate lives in S5d (default shape, known_gap) and S5f
+# L168 "0 Ruby / 0 RPC" gate lives in S5d (default shape, pass) and S5f
 # (opt-in fast path, pass). Every assertion carries expectation "pass"
 # (default) or "known_gap"; a known_gap assertion must be red and is not counted
 # as a pass. Exit code 0 means the contract holds: every pass assertion is
@@ -30,7 +30,7 @@
 # task-621: L168 covers lock as well as install. The install half is S5d/S5f;
 # the lock half is S5l (default shape: a seed install writes Gemfile.lock, then
 # two consecutive `celerite lock` runs must exit 0 and keep the lock bytes; the
-# zero-* pair is a known_gap) and S5lf (opt-in fast path: the first lock mints
+# zero-* pair is pass on the default shape) and S5lf (opt-in fast path: the first lock mints
 # the command certificate, the second unchanged lock must hit, keep the bytes
 # and stay 0 Ruby / 0 RPC).
 
@@ -102,31 +102,31 @@ module BenchM9
     },
     {
       id: "S5d",
-      name: "default-path L168 gate (known gap)",
-      definition: "the same default-off no-change install shape as S5, measured against L168: 0 Ruby processes and 0 bridge RPC. The current product default is 1 Ruby / 9 RPC, so both assertions are registered as known_gap, not pass",
+      name: "default-path no-change install",
+      definition: "same no-change install shape as S5 under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change install must stay 0 Ruby / 0 RPC",
       assertions: %w[S5d.zero_rpc S5d.zero_ruby_processes],
-      known_gaps: %w[S5d.zero_rpc S5d.zero_ruby_processes],
+      known_gaps: %w[],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5f",
-      name: "no-change install (fast path opt-in)",
-      definition: "the S5 shape with CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1: one cold install mints the record, then the unchanged install must hit the fast path; a parallel round, S5 keeps the default-off shape",
+      name: "no-change install (explicit fast path env)",
+      definition: "same no-change install shape as S5 with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5d)",
       assertions: %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5l",
-      name: "default-path no-change lock (known gap)",
-      definition: "the lock side of L168: a seed install writes Gemfile.lock, then two consecutive `celerite lock` runs on the unchanged fixture with the default env must exit 0 and leave the lock bytes identical. The current product default is 1 Ruby / 1 RPC, so both zero-* assertions are registered as known_gap, not pass",
+      name: "default-path no-change lock",
+      definition: "same no-change lock shape as S2f under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change lock must stay 0 Ruby / 0 RPC",
       assertions: %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes],
-      known_gaps: %w[S5l.zero_rpc S5l.zero_ruby_processes],
+      known_gaps: %w[],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5lf",
-      name: "no-change lock (fast path opt-in)",
-      definition: "the S5l shape with CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1: the seed install and the first lock mint the records, the second unchanged lock must hit the lock fast path, keep the lock bytes identical and perform 0 Ruby / 0 RPC",
+      name: "no-change lock (explicit fast path env)",
+      definition: "same no-change lock shape as S2f with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5l)",
       assertions: %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes],
       n: DEFAULT_RUNS,
     },
@@ -1302,8 +1302,8 @@ module BenchM9
       zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
       zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
       assertions = [
-        assertion("S5d.zero_rpc", "default-path no-change install performs 0 bridge RPC (L168)", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect, expectation: "known_gap"),
-        assertion("S5d.zero_ruby_processes", "default-path no-change install spawns 0 Ruby processes (L168)", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect, expectation: "known_gap"),
+        assertion("S5d.zero_rpc", "default-path no-change install performs 0 bridge RPC (L168)", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect),
+        assertion("S5d.zero_ruby_processes", "default-path no-change install spawns 0 Ruby processes (L168)", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
       ]
       scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
     end
@@ -1382,11 +1382,9 @@ module BenchM9
         assertion("S5l.lock_bytes_unchanged", "the lock file bytes are unchanged across the no-change lock", bytes,
                   samples.map { |sample| [sample["lock_sha256_seeded"], sample["lock_sha256_after"]] }.inspect),
         assertion("S5l.zero_rpc", "default-path no-change lock performs 0 bridge RPC (L168)", zero_rpc,
-                  samples.map { |sample| { "first" => sample["first_lock_bridge"], "second" => sample["bridge"] } }.inspect,
-                  expectation: "known_gap"),
+                  samples.map { |sample| { "first" => sample["first_lock_bridge"], "second" => sample["bridge"] } }.inspect),
         assertion("S5l.zero_ruby_processes", "default-path no-change lock spawns 0 Ruby processes (L168)", zero_ruby,
-                  samples.map { |sample| sample["ruby_process_count"] }.inspect,
-                  expectation: "known_gap"),
+                  samples.map { |sample| sample["ruby_process_count"] }.inspect),
       ]
       scenario_result(scenario, samples: samples, assertions: assertions,
                       values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })

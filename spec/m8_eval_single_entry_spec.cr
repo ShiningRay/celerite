@@ -109,7 +109,7 @@ end
 describe "M8 single evaluation entry (task-239)" do
   it "evaluates the Gemfile at most once per command" do
     pending! "ruby not available" unless ruby_available?
-    with_m8_eval({"Gemfile" => m8_eval_gemfile}, stats: true) do
+    with_m8_eval({"Gemfile" => m8_eval_gemfile}, cache: "0", stats: true) do
       run_cli(["lock"]).first.should eq(0)
       run_cli(["install"]).first.should eq(0)
 
@@ -222,7 +222,7 @@ describe "M8 single evaluation entry (task-239)" do
     # same lockfile state; only the on run leaves a `.celerite` directory.
     {"check" => ["check"], "list" => ["list"], "show" => ["show", "thor"]}.each do |label, argv|
       off = nil.as({Int32, String, String}?)
-      with_m8_eval({"Gemfile" => m8_eval_gemfile}) do |project|
+      with_m8_eval({"Gemfile" => m8_eval_gemfile}, cache: "0") do |project|
         run_cli(["lock"]).first.should eq(0)
         off = run_cli(argv)
         Dir.exists?(File.join(project, ".celerite")).should be_false
