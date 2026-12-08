@@ -84,6 +84,7 @@ module Celerite
     getter downloader : Downloader
     property config : Config?
     property target_rbconfig : String?
+    @extension_platform : String? = nil
     # Dependency path (top-level dependency 鈫?failing gem) used by the
     # reference's `In Gemfile:` tree appended to install failures.
     property dependency_tree : Proc(String, Array(NamedTuple(name: String, version: String?)))? = nil
@@ -139,9 +140,30 @@ module Celerite
     end
 
     # Extension directory layout: <install_root>/extensions/<platform>/<abi>/<full_name>
-    # (pinned observation from the reference oracle).
-    def self.extension_dir_for(install_root : String, ruby_abi : String, full_name : String) : String
-      File.join(install_root, "extensions", Gem::Platform.local.to_s, ruby_abi, full_name)
+    # (pinned observation from the reference oracle). `platform` must be the
+    # *target Ruby's* `Gem::Platform.local` spelling: on macOS the Crystal-side
+    # `uname -r` platform (e.g. arm64-darwin-25) can differ from the RubyGems
+    # platform baked into the interpreter (e.g. arm64-darwin-24), and Bundler
+    # then looks in a directory celerite never wrote.
+    def self.extension_dir_for(install_root : String, ruby_abi : String, full_name : String,
+                               platform : String = Gem::Platform.local.to_s) : String
+      File.join(install_root, "extensions", platform, ruby_abi, full_name)
+    end
+
+    # task-640: the bridge reports the exact `Gem::Platform.local` string of
+    # the target Ruby (`op_ruby_environment`), which is also what Bundler uses
+    # when it checks `gem.build_complete`.
+    private def extension_platform : String
+      cached = @extension_platform
+      return cached if cached
+
+      @extension_platform = begin
+        reported = @bridge.ruby_environment.platform
+        reported.empty? ? Gem::Platform.local.to_s : reported
+      rescue
+        Gem::Platform.local.to_s
+      end
+      @extension_platform.not_nil!
     end
 
     # Idempotent extension builds: a `gem.build_complete` marker means the
@@ -678,7 +700,7 @@ module Celerite
 
         # native extensions (Ruby toolchain via the bridge, architecture 搂2.1)
         unless staged.extensions.empty?
-          extension_dir = Installer.extension_dir_for(@install_root, @ruby_abi, full_name)
+          extension_dir = Installer.extension_dir_for(@install_root, @ruby_abi, full_name, extension_platform)
           # Idempotent: a completed build (gem.build_complete marker) is
           # reusable; a stale/incomplete dir is cleared first so the bridge
           # build starts from an empty destination instead of raising
@@ -810,7 +832,7 @@ module Celerite
       root = File.expand_path(@install_root)
       final_gem_dir = File.join(root, "gems", full_name)
       final_spec = File.join(root, "specifications", "#{full_name}.gemspec")
-      extension_dir = Installer.extension_dir_for(root, @ruby_abi, full_name)
+      extension_dir = Installer.extension_dir_for(root, @ruby_abi, full_name, extension_platform)
       has_extensions = !staged.extensions.empty?
 
       gem =
@@ -961,7 +983,7 @@ module Celerite
                                           build_result : JSON::Any) : String
       klass = build_result["error_class"]?.try(&.as_s?) || "Gem::Ext::BuildError"
       windows_gem_dir = File.join(@install_root, "gems", full_name)
-      windows_extension_dir = Installer.extension_dir_for(@install_root, @ruby_abi, full_name)
+      windows_extension_dir = Installer.extension_dir_for(@install_root, @ruby_abi, full_name, extension_platform)
       detail = build_result["error"].as_s
         .gsub(windows_gem_dir, windows_gem_dir.gsub('\\', "/"))
         .gsub(windows_extension_dir, windows_extension_dir.gsub('\\', "/"))
@@ -1134,7 +1156,7 @@ module Celerite
     # restored tree lands exactly where `build_extension` and
     # `extension_build_needed?` expect it.
     private def extension_artifact_path(full_name : String) : String
-      File.join("extensions", Gem::Platform.local.to_s, @ruby_abi, full_name)
+      File.join("extensions", extension_platform, @ruby_abi, full_name)
     end
 
     # Plugin files RubyGems treats as belonging to gem `name`

@@ -107,6 +107,7 @@ describe "M9 collector adapters" do
       BenchM9.linux_collector_result({
         wall_s: 1.0, exit_status: 0,
         tree_io: nil, root_io: nil,
+        root_cpu_user_s: 0.1, root_cpu_system_s: 0.2, root_rss_peak_kb: 100,
         observed_process_count: 2, ruby_process_count: 1
       })["capabilities"].to_json
       RUBY
@@ -251,13 +252,16 @@ describe "M9 collector adapters" do
       RUBY
     caps = mapped["capabilities"].as_a.map(&.as_s)
     caps.should contain("cpu_user_s")
+    caps.should contain("cpu_system_s")
     caps.should contain("rss_peak_kb")
+    caps.should contain("ruby_process_count")
     mapped["reasons"].as_a.map(&.as_s).should eq(["no process samples were observed in the sampling window"])
     unmeasured = mapped["unmeasured"].as_a.map(&.as_s)
-    unmeasured.should_not contain("cpu_user_s")
-    unmeasured.should_not contain("rss_peak_kb")
-    unmeasured.should contain("cpu_system_s")
-    unmeasured.should contain("ruby_process_count")
+    # Every nil metric now has a declaration (cpu_system/ruby are synthesized
+    # from the same sample evidence), so nothing is repeated as generic
+    # unmeasured.
+    unmeasured.should be_empty
+    caps.should_not contain("process_count")
   end
 
   # task-640: a metric that has a numeric value must never be declared as a
@@ -284,6 +288,7 @@ describe "M9 collector adapters" do
     selected = ruby_json(<<-RUBY)
       sample = { "capabilities" => [
         { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "no samples" },
+        { "metric" => "cpu_system_s", "status" => "capability_unavailable", "reason" => "no samples" },
         { "metric" => "ruby_process_count", "status" => "capability_unavailable", "reason" => "no samples" },
         { "metric" => "write_bytes", "status" => "capability_unavailable", "reason" => "no byte counters" }
       ] }
@@ -313,7 +318,8 @@ describe "M9 collector adapters" do
       runner.instance_variable_set(:@runs, 1)
       scenario = { id: "S7", name: "injected", definition: "injected" }
       sample = { "wall_s" => 1.0, "capabilities" => [
-        { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "no samples" }
+        { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "no samples" },
+        { "metric" => "cpu_system_s", "status" => "capability_unavailable", "reason" => "no samples" }
       ] }
       red_entry = { "id" => "S7.cpu_measured", "pass" => false, "detail" => "nil", "expectation" => "pass" }
       green_entry = { "id" => "S7.cpu_measured", "pass" => true, "detail" => "1.0", "expectation" => "pass" }
@@ -326,6 +332,43 @@ describe "M9 collector adapters" do
     result["red_status"].as_s.should eq("KNOWN_GAP")
     result["green_expectation"].as_s.should eq("known_gap")
     result["green_status"].as_s.should eq("FAIL")
+  end
+
+  # task-640: macOS ps reports a combined CPU total, so a sample that declares
+  # only the user/system split is still measured by cpu_measured. Declaring the
+  # split must not turn a green assertion into a known_gap (unexpected_pass).
+  it "does not make cpu_measured a known_gap when the sample has a cpu_total" do
+    expectation = ruby_json(<<-RUBY)
+      sample = { "cpu_total_s" => 0.02, "capabilities" => [
+        { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "ps reports a combined total" },
+        { "metric" => "cpu_system_s", "status" => "capability_unavailable", "reason" => "ps reports a combined total" }
+      ] }
+      { expectation: BenchM9.declared_expectation("S1", "S1.cpu_measured", samples: [sample]) }.to_json
+      RUBY
+    expectation["expectation"].as_s.should eq("pass")
+  end
+
+  # task-640: a zero byte counter is the collector's "no live sample" sentinel,
+  # not a real zero-byte measurement; it must be declared, not asserted.
+  it "declares zero byte counters as capability gaps instead of measured zeros" do
+    mapped = ruby_json(<<-RUBY)
+      r = BenchM9.linux_collector_result({
+        wall_s: 1.0, exit_status: 0,
+        observed_process_count: 2, ruby_process_count: 1,
+        tree_io: { read_bytes: 0, write_bytes: 0 },
+        capabilities: []
+      })
+      { caps: r["capabilities"].select { |c| %w[read_bytes write_bytes].include?(c["metric"]) },
+        unmeasured: r["unmeasured"].map { |m| m["metric"] } }.to_json
+      RUBY
+    caps = mapped["caps"].as_a
+    caps.map { |entry| entry["metric"].as_s }.should eq(%w[read_bytes write_bytes])
+    caps.each do |entry|
+      entry["status"].as_s.should eq("capability_unavailable")
+      entry["reason"].as_s.should contain("0 is not a real zero-byte count")
+    end
+    mapped["unmeasured"].as_a.map(&.as_s).should_not contain("read_bytes")
+    mapped["unmeasured"].as_a.map(&.as_s).should_not contain("write_bytes")
   end
 
   it "picks the macOS ps collector on darwin" do

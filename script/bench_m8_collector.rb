@@ -254,19 +254,11 @@ module BenchM8
       @cgroup.cleanup
     end
 
-    # task-640: CPU/RSS/ruby counts are unknown when the window saw no process
-    # or the tree is known incomplete. Declare only the metrics that stayed nil
-    # after the cgroup merge and GNU-time root fallback; never declare a metric
-    # that has a numeric value.
+    # task-640: after the cgroup merge and GNU-time root fallback, declare every
+    # required sampling metric that is still nil. Do not infer from a flag: a
+    # nil remains a gap whether the window saw nothing, the tree is incomplete,
+    # or root accounting was unavailable.
     def self.unavailable_sampling_capabilities(result, sampler)
-      return [] unless sampler.observed_count.zero? || sampler.tree_incomplete
-
-      reason =
-        if sampler.observed_count.zero?
-          "no process samples were observed in the sampling window"
-        else
-          "process tree incomplete; descendant processes were missed"
-        end
       {
         "cpu_user_s" => result[:tree_cpu_user_s] || result[:root_cpu_user_s],
         "cpu_system_s" => result[:tree_cpu_system_s] || result[:root_cpu_system_s],
@@ -275,6 +267,16 @@ module BenchM8
       }.filter_map do |metric, value|
         next if value.is_a?(Numeric)
 
+        reason =
+          if sampler.observed_count.zero?
+            "no process samples were observed in the sampling window"
+          elsif sampler.tree_incomplete
+            "process tree incomplete; descendant processes were missed"
+          elsif result[:root_cpu_user_s].nil? || result[:root_cpu_system_s].nil? || result[:root_rss_peak_kb].nil?
+            "GNU time root accounting was unavailable and the sampler produced no usable value"
+          else
+            "sampling produced no usable value for #{metric}"
+          end
         {
           "metric" => metric,
           "status" => "capability_unavailable",

@@ -567,36 +567,56 @@ module BenchM9
   # task-640: copy the m8 sample-level sampling gaps into the mapped result.
   # A raw result built by an older collector (or a test fixture) has no
   # `capabilities` key; absence means "nothing declared", not "measured".
+  # When the collector did sample but the final mapped metric is still nil
+  # (for example GNU time root accounting was unavailable), synthesize the gap
+  # from the sample evidence so a nil is never mistaken for a contract failure.
   def self.linux_sampling_capabilities(raw, mapped)
-    entries = raw[:capabilities]
-    return [] unless entries.is_a?(Array)
+    entries = raw[:capabilities].is_a?(Array) ? raw[:capabilities] : []
+    declared = entries.select { |entry| entry.is_a?(Hash) }.to_h { |entry| [entry["metric"], entry] }
+    sampling_evidence = raw.key?(:observed_process_count) || raw.key?(:tree_incomplete) || raw.key?(:capabilities)
+    return [] unless sampling_evidence
 
-    entries.filter_map do |entry|
-      next unless entry.is_a?(Hash)
+    reason =
+      if raw[:observed_process_count].to_i.zero?
+        "no process samples were observed in the sampling window"
+      elsif raw[:tree_incomplete]
+        "process tree incomplete; descendant processes were missed"
+      else
+        "sampling did not yield a usable value (process exited before a sample or root accounting was unavailable)"
+      end
+    %w[cpu_user_s cpu_system_s rss_peak_kb ruby_process_count].filter_map do |metric|
+      next unless mapped[metric].nil?
 
-      metric = entry["metric"]
-      next unless mapped.key?(metric)
-      next unless entry["status"] == "capability_unavailable"
-      next if mapped[metric].is_a?(Numeric)
+      entry = declared[metric]
+      next if entry && entry["status"] != "capability_unavailable"
 
       {
         "metric" => metric,
         "status" => "capability_unavailable",
-        "reason" => entry["reason"].to_s,
+        "reason" => entry && !entry["reason"].to_s.empty? ? entry["reason"].to_s : "#{reason}; #{metric} cannot be attributed from this sample",
       }
     end
   end
 
-  # task-637: /proc/<pid>/io only yields byte counters while the process lives,
-  # so a short-lived scenario is sampled after exit; this harness has no
-  # ptrace/eBPF fallback. Declare the gap instead of failing the whole run.
+  # task-637/task-640: byte counters are declared when absent. task-640 also
+  # treats a non-positive value as the collector's "no live sample" sentinel:
+  # a 0 means the window never read the counter, not that the process read
+  # zero bytes.
   def self.linux_unavailable_io_capabilities(read:, write:)
-    reason = "no reliable byte-level counter without ptrace/eBPF; /proc/<pid>/io is only readable while the process lives"
-    entries = [
-      { "metric" => "read_bytes", "status" => "capability_unavailable", "reason" => reason },
-      { "metric" => "write_bytes", "status" => "capability_unavailable", "reason" => reason },
-    ]
-    entries.reject { |entry| (entry["metric"] == "read_bytes" ? read : write).is_a?(Numeric) }
+    {
+      "read_bytes" => read,
+      "write_bytes" => write,
+    }.filter_map do |metric, value|
+      next if value.is_a?(Numeric) && value.positive?
+
+      reason =
+        if value.is_a?(Numeric)
+          "#{metric} is 0 because the sampling window saw no live process sample; 0 is not a real zero-byte count"
+        else
+          "no reliable byte-level counter without ptrace/eBPF; /proc/<pid>/io is only readable while the process lives"
+        end
+      { "metric" => metric, "status" => "capability_unavailable", "reason" => reason }
+    end
   end
 
   class MacCollector
@@ -901,6 +921,26 @@ module BenchM9
     metric_expectation = resource_metrics_for(assertion_id)
     if samples
       declared = capability_metrics(samples)
+      if assertion_id.end_with?(".cpu_measured")
+        # The assertion is satisfied by cpu_total_s (macOS reports a combined
+        # total, Linux derives it from the split). Only a sample that has no
+        # total at all and declares both split metrics is a CPU capability gap;
+        # declaring the split alone must not turn a green total into known_gap.
+        total_missing = samples.all? { |sample| sample["cpu_total_s"].nil? }
+        return "known_gap" if total_missing && metric_expectation.all? { |metric| declared.include?(metric) }
+        return "pass"
+      end
+      # task-640: POSIX byte-level IO is a platform capability gap regardless of
+      # whether the sampler happened to return a 0 sentinel. Keep the existing
+      # darwin/linux declaration for both read and write assertions.
+      if assertion_id.end_with?(".io_read_measured")
+        return "known_gap" if declared.include?("read_bytes")
+        return "pass"
+      end
+      if assertion_id.end_with?(".io_measured") || assertion_id.end_with?(".nochange_write_lower_bound")
+        return "known_gap" if declared.include?("write_bytes")
+        return "pass"
+      end
       return "known_gap" if metric_expectation.any? { |metric| declared.include?(metric) }
       # A resource assertion with samples but no declaration is expected to be
       # measured; the platform switch is only the no-detail default.
@@ -1165,7 +1205,10 @@ module BenchM9
       @native_base = dir
 
       seed = copy_tree(@native_base, "seed-native")
-      capture(install_command, chdir: seed, env: install_env(seed, toolchain: true), label: "seed native install")
+      seed_install = capture(install_command, chdir: seed, env: install_env(seed, toolchain: true), label: "seed native install")
+      unless seed_install[:status] == 0
+        raise "native seed install failed (#{seed_install[:status]}): #{seed_install[:stderr]}"
+      end
       lock = File.join(seed, "Gemfile.lock")
       raise "native seed install did not produce Gemfile.lock" unless File.file?(lock)
 
@@ -1177,7 +1220,6 @@ module BenchM9
         label: "native reference load"
       )
       raise "native reference load failed: #{reference[:stderr]}" unless reference[:status] == 0
-
       @native_reference_stdout = normalized(reference[:stdout])
     rescue StandardError => error
       @native_error = "#{error.class}: #{error.message}"
