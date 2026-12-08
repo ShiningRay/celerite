@@ -546,4 +546,84 @@ oracle 构成：short-path worktree `C:\v537\celerite`（`git worktree add --det
 - `git-submodules`、branch/ref 双给优先级、Linux gnu/musl、多 Ruby ABI 四类**未实测**，仅按已声明差异或历史记录披露。
 - 短路径 worktree 的二进制与主仓 `bin/celerite.exe` 是否同源未做字节比对（同 commit、同 Crystal 1.22.1、同构建命令，但未验证产物哈希一致）。
 
+## 2026-12-08：task-611 三平台 CI 矩阵接入 macOS 腿（首跑 macOS 两腿红）
+
+### 变更（workflow，提交 addac95）
+
+- `.github/workflows/fast-path-gates.yml` 的 `gates` job 矩阵由 `os: [windows-latest, ubuntu-latest]` 扩为三平台，Bundler 双版本 `["4.0.24", "2.7.2"]` 不变，仍六腿、同一步骤序列：
+
+  ```diff
+  -        os: [windows-latest, ubuntu-latest]
+  +        # macOS intentionally reuses the same crystal-lang/install-crystal
+  +        # action as the other legs: this repository already installs Crystal
+  +        # that way on macos-latest and macos-15-intel in ci.yml and
+  +        # release.yml, so no brew/tarball divergence is introduced here. The
+  +        # action resolves the official darwin tarball for the runner arch
+  +        # (macos-latest is arm64), which keeps the leg reproducible.
+  +        os: [windows-latest, ubuntu-latest, macos-latest]
+  ```
+
+- 未改 `needs`、权限、windows/ubuntu 的任何步骤；macOS 腿复用 `crystal-lang/install-crystal@v1`（该 action 已在 `ci.yml:76-105` 的 `macos-latest` / `macos-15-intel` 与 `release.yml:11-50` 上使用），未引入 `brew install crystal` 或独立 tarball 分支，避免与既有 macOS 装具分叉。
+- 触发：workflow 同时有 `push` 与 `workflow_dispatch`，本次由 push `addac95` 触发，未额外 `gh workflow run`（避免同一 sha 重复 run）。
+
+### 复跑矩阵（run `47975193928`）
+
+- URL：https://github.com/ShiningRay/celerite/actions/runs/47975193928
+- `event=push`、`headSha=addac95225863bba1cf78d68f20fd51f371fba49`、`createdAt=2026-12-08T02:59:20Z`、`status=completed`、`conclusion=failure`。
+
+| 腿（OS / Bundler） | job id | 结论 |
+| --- | --- | --- |
+| ubuntu-latest / 4.0.24 | 147170771313 | success |
+| ubuntu-latest / 2.7.2 | 147170770818 | success |
+| windows-latest / 4.0.24 | 147170771316 | success |
+| windows-latest / 2.7.2 | 147170771208 | success |
+| macos-latest / 4.0.24 | 147170771302 | failure（失败步 `Run fast-path CI gates`） |
+| macos-latest / 2.7.2 | 147170771345 | failure（失败步 `Run fast-path CI gates`） |
+
+### macOS 腿日志原文（两腿逐字一致）
+
+```text
+ruby 4.0.10 (2026-11-19 revision a704b7cd95) +PRISM [arm64-darwin24]
+bin_stubs_test: 1 checks, 0 failures
+fast_path_gates_test: 15 checks, 0 failures
+68 examples, 0 failures, 0 errors, 0 pending
+fast-path-gates: FAIL: FastPathGates::GateFailure: lock fast hot: expected [0, 0, 0, 0], got [1, 1, 80, 1986]
+fast-path debug rerun: stats=[1, 1, 80, 1986]
+fast-path: lock miss (record)
+bridge: procs=1 rpc=1 req_bytes=80 resp_bytes=1986
+##[error]Process completed with exit code 1.
+```
+
+- 红前一步的 `bin_stubs_test` / `fast_path_gates_test` / `68 examples` 均绿，Crystal/Ruby/双 Bundler 安装均成功 → 不是缺依赖或安装方式问题。
+- 红在 gate 的 `lock fast hot`：warm lock 已成功，hot 应为 `[0, 0, 0, 0]`（`script/fast-path-gates:146`），实际回退到参考实现并带 `fast-path: lock miss (record)` 标记。
+- 失败 job 的 `summary.json`（artifact `fast-path-macos-latest-bundler-4.0.24`）：`"platform":"darwin24"`、`"status":"failed"`、`"reference_lib":"/Users/runner/hostedtoolcache/Ruby/4.0.10/arm64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib"`。
+- `lock-fast-hot-tree.json` 只含 Gemfile / Gemfile.lock / bundle（`.celerite` 被 tree 快照忽略），不能据此判断记录是否落盘。
+
+### 诊断（只读勘察，根因未定位）
+
+- `record` 标记来自 `src/celerite/lock_fast_path.cr:179` `return {nil, "record"} if record.nil?`；`load_record` 读 `FastPathStore.load(FastPathStore.default_path(...))`（同文件 `:335-339`），路径为 `<CELERITE_CACHE_DIR>/fast-path/v2/<namespace>/<sha256(project)>.json`（`src/celerite/fast_path_store.cr` 的 `LAYOUT`/`ROOT_ENV`/`project_digest`）。
+- 写侧 `remember_after_lock`（`src/celerite/lock_fast_path.cr:255-291`）在以下任一条件不满足时**静默 return**（整段 rescue 吞异常）：`enabled?`、锁摘要/字节、锁身份、`RuntimeFacts.detect`（`src/celerite/runtime_facts.cr` 要求 `<ruby_root>/lib/ruby/*/<arch>/rbconfig.rb`）、`RubyIdentity.detect(...).known?`、eval-cache entry、runtime/abi、`FastPathStore.record_from`。
+- 即 Darwin 上「运行时记录」没有落盘或落盘路径与读侧不一致；日志无法指出具体早退分支，`src/**` 本轮禁改，故本轮不修。
+- 两个 Bundler 版本失败点逐字一致 → 与参考 Bundler 版本无关，属 macOS/Darwin 环境或实现侧。
+
+### 缺口与 L96 还缺什么
+
+- **macOS 腿绿：缺**（本次两腿红，矩阵非全绿）。
+- **macOS 根因与修复：缺**；后续切片 = 在 `src/celerite/lock_fast_path.cr`、`src/celerite/runtime_facts.cr`、`src/celerite/fast_path_store.cr` 定位 Darwin 上记录未落盘的早退分支（本任务禁改 `src/**`）。
+- **受支持 Ruby 多版本矩阵：缺**（三平台都只跑 Ruby 4.0.x 单版本，roadmap 原文要求「随后补齐」）。
+- **macOS Intel（`macos-15-intel`）腿、缓存命中策略、并发：未覆盖**（matrix 未加 `actions/cache`，也未做并发）。
+- 结论：`docs/roadmap.md:96` 不勾选，勾选由后续审计裁定。
+
+### 门禁
+
+- `ruby -ryaml -e '...'` → `matrix={"os" => ["windows-latest", "ubuntu-latest", "macos-latest"], "bundler_ref" => ["4.0.24", "2.7.2"]}`，exit 0。
+- `git diff --check`（workflow 提交前）→ 空，exit 0。
+- `gh run list --workflow=fast-path-gates.yml --limit 3 --json ...` → `47975193928 failure (push addac95)`、`47973790046 success (push f875af5)`。
+
+### 未验证
+
+- macOS 根因：未定位，只有 `record` 标记；`remember_after_lock` 的静默早退无诊断输出，本轮未加日志（`src/**` 禁改）。
+- 本地复现：不可能——本机为 Windows（Crystal 1.22.1、`ruby 4.0.6 [x64-mingw-ucrt]`），无 Darwin 宿主。
+- 未跑全量 `crystal spec`、未跑差分；本节只覆盖矩阵首跑证据。
+
 > 局限：逐场景原始 stdout 未入库；2.7.2 侧未由独立核验复跑（仅 t540 抽样复跑 4.0.24 的 git-tag 一次）。

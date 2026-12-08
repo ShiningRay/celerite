@@ -258,6 +258,7 @@
 | C-M7-5-034 | 参考不把 `~/.gemrc` 当凭据源、也不响应 `WWW-Authenticate` 质询：我方按参考保持不实现（原 C-M7-5-018 断言作废） | 已声明差异 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'bash script/differential auth-gemrc-not-a-source'（4.0.24 与 2.7.2 双 pr…` |
 | C-M7-5-035 | 磁盘错误只有 spec 级判据、无差分级 oracle；Windows 上的中断清理两侧都不清扫残留，但 INT 处理不一致 | 已声明差异 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'crystal spec spec/m7_filesystem_errors_spec.cr spec/m7_filesystem_err…` |
 | C-M7-5-036 | Linux gnu/musl 与多 Ruby ABI 只有宿主单 ABI 的字符串级判据，记为本机不可验证的已声明差异 | 已声明差异 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'crystal spec spec/gem/platform_spec.cr'；'bash script/differential mul…` |
+| C-M7-5-037 | 三平台 CI 矩阵（windows/ubuntu/macos × Bundler 4.0.24/2.7.2）已接入；macOS 两腿红，记为已声明差异 | 已声明差异 | [M7-5-sources-platforms.md](M7-5-sources-platforms.md) | `'crystal spec spec/m8_plan_cache_spec.cr spec/process_lock_spec.cr'（在 …` |
 | C-M7-6-001 | `plugin install --path` 把 plugins.rb 声明的命令写入项目索引 `commands:` | 已实现 | [M7-6-plugins.md](M7-6-plugins.md) | `'crystal spec spec/m7_plugin_commands_spec.cr' 与 'bash script/differen…` |
 | C-M7-6-002 | 索引中登记的插件命令先于 `bundler-<name>` PATH 回退分发 | 已实现 | [M7-6-plugins.md](M7-6-plugins.md) | `'crystal spec spec/m7_plugin_commands_spec.cr'` |
 | C-M7-6-003 | `help <插件命令>` 以 `--help` 执行插件命令 | 已实现 | [M7-6-plugins.md](M7-6-plugins.md) | `'crystal spec spec/m7_plugin_commands_spec.cr'` |
@@ -431,5 +432,5 @@
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 | C-cross-016 | 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_yank_resolution_spec.cr'（'keeps a locked yanked …` |
 
-合计 319 条断言（已实现 270 · 已声明差异 42 · 未实现 1 · 未验证 1 · 已取代 5）。
+合计 320 条断言（已实现 270 · 已声明差异 43 · 未实现 1 · 未验证 1 · 已取代 5）。
 <!-- END GENERATED INDEX -->

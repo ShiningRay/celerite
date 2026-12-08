@@ -375,3 +375,13 @@
 - 边界：本机实测 `RUBY_DESCRIPTION` = `ruby 4.0.6 (2026-07-14 revision 03b6d3f889) +PRISM [x64-mingw-ucrt]`、`RUBY_PLATFORM` = `x64-mingw-ucrt`，只有 `C:\Ruby40-x64` 一套 Ruby；无 Linux 宿主/容器，`gnu` 与 `musl` 的真实 ABI 差异、以及第二个 Ruby ABI 的变体选择都没有运行证据。`BUNDLER_REF_VERSION=2.7.2` 只换参考 Bundler 版本，不改变 ABI，不能当第二个 ABI 用。
 - 生效：task-211（`docs(M7 task-211)` 提交）
 - 取代：无（`C-M7-5-030` / `C-M7-5-031` 的正文与参考锚点保留，状态同步改判为本类）
+
+## C-M7-5-037 三平台 CI 矩阵（windows/ubuntu/macos × Bundler 4.0.24/2.7.2）已接入；macOS 两腿红，记为已声明差异
+
+- 状态：已声明差异
+- 参考行为（4.0.24 = 2.7.2）：本条是 CI 装具与运行证据条目，不是参考 Bundler 语义对齐；参考侧只作为 gate 内的对照实现出现（`reference_lib` = 装具 Ruby 4.0.10 自带的 bundler 4.0.24 / 2.7.2）。
+- 我方行为：`.github/workflows/fast-path-gates.yml` 的 `gates` job 矩阵为 `os: [windows-latest, ubuntu-latest, macos-latest]` × `bundler_ref: ["4.0.24", "2.7.2"]`，六腿同一步骤序列（`crystal-lang/install-crystal`、`ruby/setup-ruby` 4.0、双 Bundler 安装、fast-path gate）。macOS 两腿在 `Run fast-path CI gates` 失败：`lock fast hot: expected [0, 0, 0, 0], got [1, 1, 80, 1986]`，debug 标记 `fast-path: lock miss (record)`（warm lock 成功后 runtime record 未落盘或未命中）；windows/ubuntu 四腿绿。
+- 判据：`crystal spec spec/m8_plan_cache_spec.cr spec/process_lock_spec.cr`（在 `fast-path-gates.yml` 的六格矩阵内执行；运行记录与逐腿结论见 `docs/roadmap-evidence/M7-5-sources-platforms.md` 的 task-611 节）
+- 边界：macOS 未绿，矩阵不算全绿；根因未定位，后续需在 `src/celerite/lock_fast_path.cr` / `runtime_facts.cr` / `fast_path_store.cr` 定位 Darwin 上未落盘的早退分支（本任务禁改 `src/**`）；macOS 只覆盖 arm64（`macos-latest`），未加 `macos-15-intel`；Ruby 版本矩阵仍为单版本（4.0.x，未做受支持多版本）；未覆盖缓存命中与并发。
+- 生效：task-611（workflow 提交 addac95）
+- 取代：无
