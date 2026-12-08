@@ -235,7 +235,7 @@ module Celerite
       return {nil, "funding"} if funding_possible?(definition, config, install_root)
 
       plan_digest_value, plan_reason = plan_evidence(lockfile, install_root,
-        hit.record.abi.ruby_api_version, hit.evaluation)
+        hit.record.abi.ruby_api_version, hit.evaluation, hit.record.platform)
       return {nil, plan_reason} if plan_reason
       certificate = EvalCacheStore.certificate(hit.digest, hit.record.certificate_nonce)
       return {nil, "install-certificate"} if certificate.nil?
@@ -283,7 +283,7 @@ module Celerite
 
       lockfile = definition.lockfile!
       digest, reason = plan_evidence(lockfile, hit.install_root,
-        current.record.abi.ruby_api_version, hit.evaluation)
+        current.record.abi.ruby_api_version, hit.evaluation, current.record.platform)
       return false if reason || digest != hit.plan_digest
       return false if PluginHooks.enabled?(config) && !plugin_precheck_skippable?(definition, config)
       true
@@ -349,7 +349,7 @@ module Celerite
       return mint_miss("lock-identity") if lock_identity.nil?
       lockfile = definition.lockfile!
       plan_digest_value, plan_reason = plan_evidence(lockfile, install_root,
-        abi.ruby_api_version, evaluation)
+        abi.ruby_api_version, evaluation, facts.platform.value)
       return mint_miss("plan:#{plan_reason}") if plan_reason
 
       plugins_enabled = PluginHooks.enabled?(config)
@@ -405,7 +405,7 @@ module Celerite
       end
 
       current_lock = LockFastPath.detect_lock_identity(definition)
-      current_plan = plan_digest(definition.lockfile!, install_root, abi.ruby_api_version, evaluation)
+      current_plan = plan_digest(definition.lockfile!, install_root, abi.ruby_api_version, evaluation, facts.platform.value)
       unchanged = current_lock.try(&.same?(lock_identity.not_nil!)) && current_plan == plan_digest_value
       unless unchanged
         rollback_certificates(digest, eval_snapshot, plugin_snapshot, eval_phase, plugin_phase)
@@ -622,13 +622,15 @@ module Celerite
     end
 
     def self.plan_digest(lockfile : Lockfile::Data, install_root : String, abi : String,
-                         evaluation : Bridge::GemfileEvaluation? = nil) : String?
-      digest, reason = plan_evidence(lockfile, install_root, abi, evaluation)
+                         evaluation : Bridge::GemfileEvaluation? = nil,
+                         platform : String? = nil) : String?
+      digest, reason = plan_evidence(lockfile, install_root, abi, evaluation, platform)
       digest if reason.nil?
     end
 
     private def self.plan_evidence(lockfile : Lockfile::Data, install_root : String, abi : String,
-                                   evaluation : Bridge::GemfileEvaluation?) : {String?, String?}
+                                   evaluation : Bridge::GemfileEvaluation?,
+                                   platform : String? = nil) : {String?, String?}
       begin
         manifest = IO::Memory.new
         manifest << "celerite-install-plan/1\n"
@@ -660,7 +662,7 @@ module Celerite
 
           text = File.read(gemspec_path)
           next unless text.matches?(/\bextensions\b/)
-          platform = Gem::Platform.local.to_s
+          platform = platform || Gem::Platform.local.to_s
           ext_dir = File.join(install_root, "extensions", platform, abi, full_name)
           marker = File.join(ext_dir, "gem.build_complete")
           return {nil, "native-ext:#{full_name}"} unless File.directory?(ext_dir) &&
