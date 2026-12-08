@@ -797,3 +797,57 @@ crystal spec spec/m8_install_fast_path_spec.cr:1759 # install takes the no-Ruby 
 ### 未验证
 - 无 Darwin 主机，macOS 分支未本地实跑；macOS 结论全部取自 CI 日志。
 - 未跑全量 `crystal spec`；按约束未跑 bench。
+
+## task-617 L96 矩阵收口
+
+### 定义
+- 本节补 `docs/roadmap.md:96` 第二项门槛的「受支持 Ruby 多版本矩阵」：矩阵在 task-614 的 `os × bundler_ref` 上再乘一维 `ruby`，由 run 实证 12 腿全绿。
+- 受支持 Ruby 的两档取 `3.2` 与 `4.0`。依据：`celerite.gemspec:26` `required_ruby_version = ">= 3.2"`；`docs/compatibility.md:8` 写 4.0 / 2.7 系列的 Ruby 下限是 3.2.0；上游 Bundler 4.0.24 的 `.upstream-specs/v4.0.24/bundler/bundler.gemspec:32` 是 `s.required_ruby_version     = ">= 3.2.0"`（`:35` 为 `required_rubygems_version = ">= 3.4.1"`）——**上游 Bundler 4 未排除 3.2**，故不需要把低档抬到 3.3，也没有任何组合因上游不兼容而红，矩阵**不使用 `exclude:`**。
+- workflow 矩阵定义（`.github/workflows/fast-path-gates.yml`）：`:27` `os: [windows-latest, ubuntu-latest, macos-latest]`、`:34` `ruby: ["3.2", "4.0"]`、`:35` `bundler_ref: ["4.0.24", "2.7.2"]`、`:19` `fail-fast: false`；`:50` `ruby-version: ${{ matrix.ruby }}`；`:57` 新增步骤 `Record Ruby and Bundler versions` 打印 `ruby -v` / `gem -v` / `gem list -e bundler` / `bundle _4.0.24_ -v` / `bundle _2.7.2_ -v`；`:193` artifact 名改为 `fast-path-${{ matrix.os }}-ruby-${{ matrix.ruby }}-bundler-${{ matrix.bundler_ref }}`（`upload-artifact@v4` 同 run 内 artifact 重名会失败，故必须带 ruby 维）。
+
+### 运行记录
+- run [48013621895](https://github.com/ShiningRay/celerite/actions/runs/48013621895)：event `push`，head `d300ee208dde40ba50da6dd7190d575b95a15392`（`d300ee2`，`ci(m7): run gate matrix across supported Ruby versions and record plan (task-617)`），status `completed`，conclusion `success`，12 jobs 全 `success`。
+- 同 commit 另用 `gh workflow run fast-path-gates.yml --ref main` 触发了一次副本 run `48013794659`，已 `gh run cancel` 取消，避免同一 head 双跑；采信的是 push 触发的 `48013621895`。
+- 12 腿（`gh run view 48013621895 --json jobs`）：
+
+| os | ruby | bundler_ref | job id | conclusion |
+| --- | --- | --- | --- | --- |
+| windows-latest | 3.2 | 4.0.24 | `147297243872` | success |
+| windows-latest | 3.2 | 2.7.2 | `147297243851` | success |
+| windows-latest | 4.0 | 4.0.24 | `147297244031` | success |
+| windows-latest | 4.0 | 2.7.2 | `147297243998` | success |
+| ubuntu-latest | 3.2 | 4.0.24 | `147297243453` | success |
+| ubuntu-latest | 3.2 | 2.7.2 | `147297243913` | success |
+| ubuntu-latest | 4.0 | 4.0.24 | `147297243926` | success |
+| ubuntu-latest | 4.0 | 2.7.2 | `147297243790` | success |
+| macos-latest | 3.2 | 4.0.24 | `147297243850` | success |
+| macos-latest | 3.2 | 2.7.2 | `147297243788` | success |
+| macos-latest | 4.0 | 4.0.24 | `147297244000` | success |
+| macos-latest | 4.0 | 2.7.2 | `147297244003` | success |
+
+### 每腿版本行原文（`Record Ruby and Bundler versions`）
+同一 Ruby 档的五行在三个 os 上只有平台后缀不同，逐腿取值如下（取自 12 腿各自日志，`--log` 去前缀后原文）：
+
+| 腿组 | `ruby -v` | `gem -v` | `gem list -e bundler` | `bundle _4.0.24_ -v` | `bundle _2.7.2_ -v` |
+| --- | --- | --- | --- | --- | --- |
+| windows / ruby 3.2 | `ruby 3.2.11 (2026-03-27 revision 5483bfc1ae) [x64-mingw-ucrt]` | `3.4.19` | `bundler (4.1.1, 4.0.24, 2.7.2, default: 2.4.19)` | `4.0.24` | `Bundler version 2.7.2` |
+| windows / ruby 4.0 | `ruby 4.0.10 (2026-11-19 revision a704b7cd95) +PRISM [x64-mingw-ucrt]` | `4.0.20` | `bundler (4.1.1, 4.0.24, default: 4.0.20, 2.7.2)` | `4.0.24` | `Bundler version 2.7.2` |
+| ubuntu / ruby 3.2 | `ruby 3.2.11 (2026-03-27 revision 5483bfc1ae) [x86_64-linux]` | `3.4.19` | `bundler (4.0.24, 2.7.2, default: 2.4.19)` | `4.0.24` | `Bundler version 2.7.2` |
+| ubuntu / ruby 4.0 | `ruby 4.0.10 (2026-11-19 revision a704b7cd95) +PRISM [x86_64-linux]` | `4.0.20` | `bundler (4.0.24, default: 4.0.20, 2.7.2)` | `4.0.24` | `Bundler version 2.7.2` |
+| macos / ruby 3.2 | `ruby 3.2.11 (2026-03-27 revision 5483bfc1ae) [arm64-darwin23]` | `3.4.19` | `bundler (4.0.24, 2.7.2, default: 2.4.19)` | `4.0.24` | `Bundler version 2.7.2` |
+| macos / ruby 4.0 | `ruby 4.0.10 (2026-11-19 revision a704b7cd95) +PRISM [arm64-darwin24]` | `4.0.20` | `bundler (4.0.24, default: 4.0.20, 2.7.2)` | `4.0.24` | `Bundler version 2.7.2` |
+
+- 说明两处易误读：`bundle _4.0.24_ -v` 在 Bundler 4 上只打印 `4.0.24`（不再带 `Bundler version ` 前缀），`bundle _2.7.2_ -v` 仍打印 `Bundler version 2.7.2`；Windows 腿的 `gem list -e bundler` 多出 `4.1.1`，因为 `ruby/setup-ruby@v1` 为修 `bin/bundle` 在 bash 下的启动问题会自动装最新的 Bundler（日志原文 `Installing latest Bundler for ruby-3.2.11 on Windows because bin/bundle does not work in bash otherwise`）。
+- 其余门禁在 12 腿上的取值：`Run fast-path CI gates` 各腿分别打出 `fast-path-gates: PASS profile=4.0.24 …` 与 `PASS profile=2.7.2 …`（artifacts 路径按 runner 工作区不同）；`Plan cache and process lock specs` 为 `68 examples, 0 failures, 0 errors, 0 pending`（`spec/m8_plan_cache_spec.cr`）与 `1 examples, 0 failures, 0 errors, 0 pending`（`spec/process_lock_spec.cr`）；`Require old binary to fail the capability example` 在 12 腿都打出 `old binary failed the capability gate as required (exit=1)`。
+
+### 缺口
+- **无 `macos-15-intel` 腿**：矩阵仍是 `macos-latest`（实测 `[arm64-darwin24]`），x86_64 Darwin 未覆盖。
+- **无 `actions/cache`**：workflow 内 `cache` 字样只出现在步骤名 `Plan cache and process lock specs`（`:85`）与 spec 文件名（`:86`），没有任何依赖缓存，12 腿每跑都重新装 Bundler。
+- **主 `ci.yml` 仍 `disabled_manually`**（workflow id `410175901`，`gh api` 返回 `state=disabled_manually`）：本任务的 Ruby 矩阵只挂在 gate 级 workflow 上，全量 `ci.yml` 的 Ruby 覆盖仍缺席；启用属仓库设置写操作，未获授权，本轮未启用，仅记为声明缺口。
+- **矩阵只覆盖 gate 级**：`fast-path-gates.yml` 跑的是轻量驱动检查（`ruby -c server.rb` / `bin_stubs_test.rb` / `fast_path_gates_test.rb`）加两个 spec（`spec/m8_plan_cache_spec.cr`、`spec/process_lock_spec.cr`），不是全量 `crystal spec`；矩阵绿不等于全量 spec 在多 Ruby 上绿。
+- 补记基线：run [48005537414](https://github.com/ShiningRay/celerite/actions/runs/48005537414)（head `5984e28`，event `push`，conclusion `success`）为 task-617 开工前的六腿绿基线（`os × bundler_ref`，无 ruby 维）。
+
+### 未验证
+- `docs/roadmap.md:96` 未勾选（task-617 明确由后续任务勾选）；勾选不影响 `docs/roadmap.md:98` 的「未完整通过」。
+- 全量 `crystal spec` 在 Ruby 3.2 / 4.0 两档上未跑：本任务只跑 gate 级两个 spec 与 workflow 内既有门禁。
+- `macos-15-intel`（x86_64）与 `actions/cache` 均未落地，属后续切片。
