@@ -1,0 +1,113 @@
+# task-650: cross-platform evidence for docs/roadmap.md:183 sentence 4:
+# "installed file content/permissions, runtime results and failure cleanup match
+# the reference". Before this workflow, spec/m9_payload_permissions_spec.cr:78-79
+# was pending on Windows and no CI leg ran any of these specs.
+#
+# Scope: only the M9 specs verified to pass on a clean Linux checkout without
+# .upstream-specs (see docs/roadmap-evidence/M9-l183-posix-specs.md). The full
+# suite and the bench contract stay in ci.yml / m9-bench.yml. Windows keeps the
+# honest platform pendings inside the specs (POSIX permission bits, exec bit);
+# no assertion is relaxed and no step is continue-on-error.
+name: M9 POSIX payload specs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      # The repository file is `shard.yml` (singular); it is listed here so a
+      # dependency change reruns this contract.
+      - "spec/m9_*.cr"
+      - "src/**"
+      - "shard.yml"
+      - ".github/workflows/m9-specs.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    name: ${{ matrix.os }} / Ruby ${{ matrix.ruby }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        ruby: ["4.0"]
+    defaults:
+      run:
+        # Same shell choice as the windows leg of ci.yml; Git Bash is present
+        # on windows-latest and keeps the step bodies identical across OSes.
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "latest"
+
+      - name: Install Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+
+      - name: Install reference Bundler
+        run: gem install bundler -v 4.0.24
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          crystal -v
+          ruby -v
+          gem -v
+          bundle -v
+
+      # m9_posix_exec_mode_spec.cr prefers CELERITE_REFERENCE_BUNDLER_LIB over
+      # the optional .upstream-specs checkout, so the CI leg needs no
+      # `script/upstream-specs` network clone.
+      - name: Expose reference Bundler
+        run: |
+          set -euo pipefail
+          ref="$(gem contents bundler -v 4.0.24 --show-install-dir)/lib"
+          test -d "${ref}"
+          echo "CELERITE_REFERENCE_BUNDLER_LIB=${ref}" >> "$GITHUB_ENV"
+          echo "CELERITE_REFERENCE_BUNDLER_VERSION=4.0.24" >> "$GITHUB_ENV"
+
+      - name: Build celerite
+        run: shards build
+
+      - name: celerite --version (POSIX)
+        if: runner.os != 'Windows'
+        run: ./bin/celerite --version
+
+      - name: celerite --version (Windows)
+        if: runner.os == 'Windows'
+        run: ./bin/celerite.exe --version
+
+      # One step per spec file so a red leg identifies the failing contract
+      # directly from the check list.
+      - name: Spec - payload permissions
+        run: crystal spec spec/m9_payload_permissions_spec.cr
+
+      - name: Spec - install failure cleanup
+        run: crystal spec spec/m9_install_failure_cleanup_spec.cr
+
+      - name: Spec - POSIX exec mode
+        run: crystal spec spec/m9_posix_exec_mode_spec.cr
+
+      - name: Spec - local checksum
+        run: crystal spec spec/m9_local_checksum_spec.cr
+
+      - name: Spec - payload manifest
+        run: crystal spec spec/m9_payload_manifest_spec.cr
+
+      - name: Dump build and temp dirs on failure
+        if: failure()
+        run: |
+          echo "--- bin/ ---"
+          ls -la bin/ || true
+          echo "--- .tmp* ---"
+          ls -lad .tmp* 2>/dev/null || echo "(no .tmp* directories)"
