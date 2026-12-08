@@ -683,3 +683,5 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 - 未跨 Ruby/Bundler/Crystal 版本矩阵复跑；未运行真实第三方 Rails 规模基准。
 - L168 未达成（默认路径 `procs=1 rpc=9`）；S5d 仍是 known_gap，不是 PASS。
 - `--runs 3` 的 wall 仅作本机记录，不据此下速度结论。
+
+M10 复评口径见 `M10-decision.md` §4（M1–M5）；本文件实测结论不变。
