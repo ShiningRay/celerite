@@ -768,3 +768,65 @@ assertions: 82 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 
 
 未验证：Linux 能力注记路径未在本机实跑（Windows 主机）；S5l/S5lf 的 lock hit 行依赖 opt-in 环境，已在 S5lf 中看到 hit。
 
+
+## task-631 S6d（原生扩展无变化安装命中）
+
+背景（对齐 L168 / L181）：`docs/roadmap.md:168` 第③句验收要求“缓存复用前后输出、依赖、文件内容、退出码一致”，第④句要求基准报告含 wall/CPU/RSS、RPC 与 I/O；`:184` 注记记录了第③句的已知残余“未覆盖「命中后 plugin/source/native 组合、跨 ABI、Ruby 2.7.2」”。S5d 已覆盖纯 Ruby app 的默认路径无变化 install（0 procs / 0 RPC），S6 已覆盖原生扩展冷安装 + `celerite exec` manifest-load parity，但此前缺“原生扩展工程的无变化安装”场景。本任务只补该缺口的测量装具与证据，不改产品。
+
+前因：`script/bench_m9.rb` 原有 S6（冷装原生扩展 gem `native-two`，含 `extconf.rb`/`native_two.c`，断言 install exit 0 + extension artifact + manifest load parity）与 S5d（纯 Ruby app 默认路径 no-change install，断言 0 procs / 0 RPC）。native fixture 由 `prepare_native!` 程序化构建（仓库 `fixtures/` 下无 `extconf.rb`），S6d 直接复用 `@native_base`（同一 native-two / native-app 工程）。
+
+行为：
+
+- `script/bench_m9.rb` 新增场景 `S6d`（`default-path no-change native extension install (0 Ruby / 0 RPC, L168 gate)`，断言 `S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured`，`n=DEFAULT_RUNS`）。调度接入 `run_scenario` / 场景表 / 头部注释。
+- `run_s6d`：每 run 复制 `@native_base` → 独立工作目录；先做一次**冷安装 seed**（`celerite install --local`，`install_env(..., toolchain: true)`，允许真实 Ruby/gcc 本地 toolchain；此步不是被测量样本）；对 seed 后的 `vendor/bundle` 取 `tree_snapshot`（复用既有 helper：逐文件 SHA-256 + size + mtime，digest = 对 `rel\0sha256\0` 排序后 SHA-256）；再执行**被测量的 no-change install**（同一命令、同一 env，只额外加 `CELERITE_FAST_PATH_DEBUG=1` 以记录 `fast-path:` 诊断行——`LockFastPath.debug?` 仅控制输出，不启用/禁用快路径，故样本仍测量真实产品默认路径）；再取 tree_snapshot 并比对。
+- 断言：seed exit == 0 且 measured exit == 0（`S6d.exit_zero`）；measured `bridge.procs==0 && bridge.rpc==0`（`S6d.zero_procs_rpc`，L168）；`ruby_process_count==0`（`S6d.zero_ruby_processes`，L168）；install tree 内容 SHA-256 digest 与 seed 后完全一致（`S6d.install_root_unchanged`）；CPU/RSS/IO 观测断言复用 `resource_assertions`（`S6d.cpu_measured/rss_measured/io_read_measured`）。miss 时不放宽断言：detail 原样记录 `seed_exit_code/exit_code/bridge/ruby_process_count/fast_path/changed_paths`，`notes` 记录 miss reason 原文。
+- 只跑一次：`ruby script/bench_m9.rb --runs 1`（先设 `$env:PATH="C:\msys64\ucrt64\bin;C:\msys64\usr\bin;"+$env:PATH`；`shards build` 已先行完成，exit 0，仅既有 2 条 `File.executable?` deprecation warning）。
+
+后果（本次实测，`--runs 1`，Windows 主机）：
+
+```
+assertions: 89 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS
+```
+
+S6d 样本（run 1）：
+
+| 字段 | 值 |
+| --- | --- |
+| seed_exit / measured_exit | 0 / 0 |
+| bridge.procs / bridge.rpc | 0 / 0 |
+| ruby_process_count | 0 |
+| install_root_unchanged (content SHA-256) | true |
+| mtime_unchanged | true |
+| tree_files_before / after | 12 / 12 |
+| tree_digest (before=after) | `e17a617e4cb1e0c8e1c518d6e7ddb557e7b1cf01eb07a5756de9c2aa02765e75` |
+| changed_paths | [] |
+| fast_path | hit=true reason=nil lines=["fast-path: install hit (digest=d734216cd66b)", "fast-path: install record (digest=d734216cd66b nonce=6f96683d)"] |
+| wall_s / cpu_user_s / cpu_system_s | 0.2897 / 0.1094 / 0.1406 |
+| rss_peak_kb | 17468 |
+| read_bytes / write_bytes | 1095198 / 5033 |
+
+整体 13 场景汇总（`--runs 1`，同一份报告）：
+
+| id | 场景 | verdict | assertions |
+| --- | --- | --- | --- |
+| S1 | bundle exec reference | PASS | 6/6 |
+| S2 | direct runtime adapter | PASS | 7/7 |
+| S3 | celerite default exec (runtime adapter; L167) | PASS | 7/7 |
+| S4 | cold install | PASS | 6/6 |
+| S5 | no-change install | PASS | 6/6 |
+| S5d | default-path no-change install (0 Ruby / 0 RPC, L168 gate) | PASS | 5/5 |
+| S5f | no-change install (explicit fast-path opt-in) | PASS | 8/8 |
+| S5l | default-path no-change lock (0 Ruby / 0 RPC, L168 gate) | PASS | 7/7 |
+| S5lf | no-change lock (explicit fast-path opt-in) | PASS | 8/8 |
+| S6 | native extension install and load | PASS | 7/7 |
+| S6d | default-path no-change native extension install (0 Ruby / 0 RPC, L168 gate) | PASS | 7/7 |
+| S7 | failure recovery (native build) | PASS | 8/8 |
+| S8 | disk writes | PASS | 7/7 |
+
+结论：在本机 Windows + Ruby 3.4.1 + 当前默认快路径配置下，**含原生扩展的工程**（native-two gem，经 `extconf.rb`/`make` 编译出 `.so/.dll`）在 seed 冷装后的无变化再次 `celerite install --local` 命中默认快路径（`fast-path: install hit`），`procs=0 rpc=0 ruby_process_count=0`，退出码 0/0 一致，`vendor/bundle` 内容 SHA-256 集合与 seed 后完全一致（12 文件，digest 一致，changed_paths 为空）。这补上了 `:184` 注记中“命中后 ... native ... 组合”这一项的实测证据（本机单平台）。**本结果不代表 L168 全部关闭**：`:184` 其余残余（plugin/source 组合、跨 ABI、Ruby 2.7.2）仍未被本场景覆盖；跨平台/跨 Ruby 版本亦未验证。
+
+报告与提交的 sha 关系：`host.git_head` = `47be5698d79d925ce6050e831f1c93f8276634c0`（`celerite:main`，本任务提交前 HEAD；本报告在该 HEAD 之上生成，随 task-631 单个 commit 入库，故该 commit 为报告所述改动的提交本身）。
+
+证据：`docs/roadmap-evidence/bench/m9-l181-task631-20261208.json`（由 `.tmp-scratch/bench-m9/bench_m9_20261208T153531Z.json` 原样复制，101001 B）。
+
+未验证 / 限制：仅 `--runs 1`（按任务约束，禁止 `--runs 3`/多次全量 bench）；仅 Windows 主机、Ruby 3.4.1、当前 native fixture（native-two）；未覆盖 plugin/source 组合、跨 ABI、Ruby 2.7.2；Linux 路径未实跑；未改产品代码。

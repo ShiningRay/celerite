@@ -10,6 +10,7 @@
 #   S5f opt-in fast-path L168 gate, S5l default-path no-change lock gate
 #   (0 Ruby / 0 RPC, default-on), S5lf opt-in fast-path
 #   no-change lock gate, S6 native extension install + load,
+#   S6d default-path no-change native extension install (0 Ruby / 0 RPC, L168 gate),
 #   S7 failed install cleanup + retry, S8 install-root disk writes.
 #
 # Collector contract: when the host cannot sample a metric the value is nil and
@@ -147,6 +148,13 @@ module BenchM9
       name: "native extension install + load",
       definition: "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
       assertions: %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S6d",
+      name: "default-path no-change native extension install",
+      definition: "native-extension project (S6 fixture): cold seed install, then a no-change install under the real product default; L168 gate requires 0 Ruby / 0 RPC on the no-change install and unchanged install-tree content",
+      assertions: %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -1215,6 +1223,7 @@ module BenchM9
       when "S5l" then run_s5l(scenario)
       when "S5lf" then run_s5_lock_fastpath(scenario)
       when "S6" then run_s6(scenario)
+      when "S6d" then run_s6d(scenario)
       when "S7" then run_s7(scenario)
       when "S8" then run_s8(scenario)
       else raise "unknown scenario #{scenario[:id]}"
@@ -1574,6 +1583,74 @@ module BenchM9
       ]
       assertions.concat(resource_assertions("S6", samples))
       scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
+    end
+
+    # task-631: native-extension no-change install (L168 gate on the S6 fixture).
+    # Reuses the S6 native gem/app fixture. The seed is a cold local install
+    # (allowed; uses the real Ruby/gcc toolchain). The measured sample is a
+    # second no-change install under the real product default (no fast-path env
+    # override). A miss is not relaxed: the miss reason stays in the detail and
+    # the assertion fails, so the residual gap is recorded as-is.
+    def run_s6d(scenario)
+      if @native_error
+        samples = []
+        assertions = SCENARIO_BY_ID["S6d"][:assertions].map do |id|
+          assertion(id, "native extension no-change install", false, "fixture preparation failed: #{@native_error}")
+        end
+        return scenario_result(scenario, samples: samples, assertions: assertions, unmeasured: [{ "metric" => "S6d.native", "reason" => @native_error }])
+      end
+
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@native_base, format("s6d-%02d", index + 1))
+        seed = capture(install_command, chdir: dir, env: install_env(dir, toolchain: true), label: "S6d seed #{index + 1}")
+        before = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        # The debug switch only turns on the `fast-path:` diagnostic lines; it
+        # does not enable or disable the path itself, so this sample still
+        # measures the real product default.
+        measured_env = install_env(dir, toolchain: true).merge("CELERITE_FAST_PATH_DEBUG" => "1")
+        sample = measure("S6d", index, install_command, chdir: dir, env: measured_env)
+        after = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        sample["seed_exit_code"] = seed[:status]
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        sample["fast_path"] = fast_path_report(sample["stderr"])
+        sample["changed_paths"] = changed_paths(before, after)
+        sample["install_root_unchanged"] = before["digest"] == after["digest"]
+        sample["mtime_unchanged"] = before["mtime_digest"] == after["mtime_digest"]
+        sample["tree_digest_before"] = before["digest"]
+        sample["tree_digest_after"] = after["digest"]
+        sample["tree_files_before"] = before["file_count"]
+        sample["tree_files_after"] = after["file_count"]
+        samples << sample
+      end
+      exits_match = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 && sample["timed_out"] != true }
+      zero_procs_rpc = samples.all? { |sample| sample["bridge"]["procs"] == 0 && sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      unchanged = samples.all? { |sample| sample["install_root_unchanged"] }
+      miss_details = samples.map do |sample|
+        {
+          "seed_exit_code" => sample["seed_exit_code"],
+          "exit_code" => sample["exit_code"],
+          "bridge" => sample["bridge"],
+          "ruby_process_count" => sample["ruby_process_count"],
+          "fast_path" => sample["fast_path"],
+          "install_root_unchanged" => sample["install_root_unchanged"],
+          "changed_paths" => sample["changed_paths"],
+        }
+      end.inspect
+      assertions = [
+        assertion("S6d.exit_zero", "seed cold install and no-change install both exit 0", exits_match, samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
+        assertion("S6d.zero_procs_rpc", "default-path no-change native extension install performs 0 bridge procs / 0 RPC (L168)", zero_procs_rpc, miss_details),
+        assertion("S6d.zero_ruby_processes", "default-path no-change native extension install spawns 0 Ruby processes (L168)", zero_ruby, miss_details),
+        assertion("S6d.install_root_unchanged", "install tree content SHA-256 digest is identical to the post-seed install (no files changed)", unchanged, miss_details),
+      ]
+      assertions.concat(resource_assertions("S6d", samples))
+      notes = samples.each_with_index.filter_map do |sample, index|
+        next if sample["bridge"]["procs"] == 0 && sample["bridge"]["rpc"] == 0
+
+        "S6d sample #{index + 1} missed 0/0: bridge=#{sample["bridge"].inspect} ruby=#{sample["ruby_process_count"].inspect} fast_path_reason=#{sample["fast_path"]["reason"].inspect} fast_path_lines=#{sample["fast_path"]["lines"].inspect}"
+      end
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples), notes: notes)
     end
 
     def run_s7(scenario)
