@@ -627,3 +627,32 @@ bridge: procs=1 rpc=1 req_bytes=80 resp_bytes=1986
 - 未跑全量 `crystal spec`、未跑差分；本节只覆盖矩阵首跑证据。
 
 > 局限：逐场景原始 stdout 未入库；2.7.2 侧未由独立核验复跑（仅 t540 抽样复跑 4.0.24 的 git-tag 一次）。
+
+## task-612
+
+### 结论（第 1 段：可观测 reason 已落地，根因已收窄）
+- 提交 `7401257`（`chore(m8): make fast-path lock record misses observable (task-612)`），CI run `47987953093`（https://github.com/ShiningRay/celerite/actions/runs/47987953093）。
+- 六腿：`ubuntu-latest/2.7.2` 绿、`ubuntu-latest/4.0.24` 绿、`windows-latest/4.0.24` 绿、`windows-latest/2.7.2` 绿；`macos-latest/2.7.2`、`macos-latest/4.0.24` 红，失败步仍是 `Run fast-path CI gates`。
+- macOS 根因证据（两腿逐字一致，取自 `gh run view 47987953093 --log-failed`）：
+  - `fast-path: lock load miss (no-record /var/folders/.../lock-fast/.celerite/fast-path/v2/e3b0c44298fc1c14/271214328ee49eb1ac9eb965d6f4afde537425ba9b22fa5f.json)`
+  - `fast-path: lock record miss (record)`
+  - `fast-path-gates: FAIL: FastPathGates::GateFailure: lock fast hot: expected [0, 0, 0, 0], got [1, 1, 80, 1986]`
+- 读侧确认无记录；写侧走到 `FastPathStore.record_from` 返回 nil（token `record`），record 从未落盘。之前的 `lock-digest`/`lock-bytes`/`lock-identity`/`runtime-facts`/`ruby-identity`/`eval-entry`/`runtime`/`runtime-abi`/`certificate` 全部未命中，故可排除：快速路径被禁用、锁摘要/字节/身份解析失败、`RuntimeFacts.detect` 失败、`RubyIdentity` unknown、eval-cache 取不到 entry、ABI 视图缺失、certificate 构造失败。
+- 根因收窄到 `record_from` 内部某个 nil 分支（identity 已 known、eval_digest、nonce、project_root、real ABI 三视图、facts ABI 视图一致性、FIELDS 逐项比对）。Darwin 上最可能是 facts ABI 与 bridge 上报 real ABI 不一致，或 `engine`/`engine_version` 在 hostedtoolcache 路径下的取值差异 —— **未验证**，需第二段在 `record_from` 各 nil 返回点补 token 后重跑 CI。
+
+### 观测实现
+- `src/celerite/lock_fast_path.cr`：`remember_after_lock` 每个 early return 打 `fast-path: lock record miss (<token>)`；`rescue` 改为先打 `fast-path: lock record error (<class>: <message>)` 再返回；读侧 `load_record` 为 nil 时打 `fast-path: lock load miss (no-record <path|unset>)`。
+- 全部仅在 `CELERITE_FAST_PATH_DEBUG=1` 时输出；成功路径不新增输出行，保持既有 spec「debug 恰好一行 fast-path 日志」的契约。
+- 取舍：`enabled?` 为假的早退不打印 `disabled`（显式配置关闭不是 miss，且会破坏 `spec/m8_lock_fast_path_spec.cr` 的 stderr 干净断言）。
+
+### 本地门禁
+- `shards build` → exit 0。
+- `crystal tool format --check src spec` → exit 0；`git diff --check` → 空。
+- `crystal spec spec/m8_fast_path_mint_spec.cr spec/m8_lock_fast_path_spec.cr` → `46 examples, 0 failures, 0 errors, 0 pending`。
+- `crystal spec spec/m8_install_fast_path_spec.cr` → `62 examples, 3 failures`；用 HEAD `fa40157` 编出的 `bin/celerite-head.exe` 复跑同 3 例仍失败（`changed.should be_empty` ×2、`status.should eq(0)`，差异文件 `bundle/ruby/4.0.0/.celerite-runtime-manifest.json`），属本机 Windows + 工作区内 TEMP 的既有环境问题，与本次改动无关。
+- 本机限制（不影响 CI）：DSH 沙箱下 `bin\celerite.exe` 与 `crystal build` 产物无法在工作区外建目录（`File::AccessDeniedError: Unable to create directory: '<%TEMP%>\...'`），故本地 spec 以 `TEMP/TMP/TMPDIR=<repo>/.tmp-t612-tmp` 运行；`crystal run` 启动的子进程不受此限。
+
+### 未验证 / 后续切片
+- macOS 根因具体分支未定位：下一刀在 `src/celerite/fast_path_store.cr` 的 `record_from` 每个 nil 返回点加 debug token（`identity`/`eval-digest`/`nonce`/`project`/`abi-real`/`facts-abi`/`field:<name>`），重跑 CI 取 macOS 原文。
+- 未跑全量 `crystal spec`；按约束未跑 bench。
+- 未修 `script/fast-path-gates` 断言、未放宽任何校验；`docs/roadmap.md:96` 未勾选。
