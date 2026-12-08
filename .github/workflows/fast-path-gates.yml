@@ -18,7 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # macOS intentionally reuses the same crystal-lang/install-crystal
+        # action as the other legs: this repository already installs Crystal
+        # that way on macos-latest and macos-15-intel in ci.yml and
+        # release.yml, so no brew/tarball divergence is introduced here. The
+        # action resolves the official darwin tarball for the runner arch
+        # (macos-latest is arm64), which keeps the leg reproducible.
+        os: [windows-latest, ubuntu-latest, macos-latest]
         bundler_ref: ["4.0.24", "2.7.2"]
     defaults:
       run:
