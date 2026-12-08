@@ -16,8 +16,8 @@ record M8MatrixRun,
   resp_bytes : Int32
 
 def m8_matrix_bin : String
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
-  fail "bin/celerite.exe is not built" unless File.file?(path)
+  path = CeleriteSpec.binary_path
+  fail "#{CeleriteSpec.binary_path} is not built" unless File.file?(path)
   path
 end
 

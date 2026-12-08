@@ -41,7 +41,7 @@ private def visible_api_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -189,7 +189,7 @@ end
 private def visible_api_side_run(side : String, reference : Bool) : VisibleApiRun
   binary = visible_api_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = visible_api_reference_lib
   app = visible_api_stage(side)

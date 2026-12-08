@@ -45,7 +45,7 @@ private def with_fake_console(fake_dir : String, &)
 end
 
 private def console_bin : String?
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
+  path = CeleriteSpec.binary_path
   File.exists?(path) ? path : nil
 end
 
@@ -53,7 +53,7 @@ end
 # captured in-process; these helpers run the built binary and capture both
 # streams like a user would see them.
 private def run_console_cli(project : String, args : Array(String), env : Hash(String, String)) : {Int32, String, String}
-  bin = console_bin || pending!("bin/celerite.exe is not built")
+  bin = console_bin || pending!("#{CeleriteSpec.binary_path} is not built")
   output = IO::Memory.new
   errors = IO::Memory.new
   status = Process.run(bin, args, chdir: project, env: env, output: output, error: errors)

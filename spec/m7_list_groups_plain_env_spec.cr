@@ -8,7 +8,7 @@ require "./spec_helper"
 private PLAIN_GROUP_INDEX = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
 
 private def plain_group_bin : String?
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
+  path = CeleriteSpec.binary_path
   File.exists?(path) ? path : nil
 end
 
@@ -52,7 +52,7 @@ end
 
 describe "bundle list groups in a plain environment" do
   it "lists an only-group selection without bridge hint variables" do
-    pending!("bin/celerite.exe is not built") unless plain_group_bin
+    pending!("#{CeleriteSpec.binary_path} is not built") unless plain_group_bin
     with_project({"Gemfile" => plain_group_gemfile}) do |project|
       install_status, install_out, install_err = run_plain_cli(project, ["install"])
       fail "install failed (#{install_status}): #{install_out} #{install_err}" unless install_status == 0
@@ -69,7 +69,7 @@ describe "bundle list groups in a plain environment" do
   end
 
   it "still rejects an unknown group without bridge hint variables" do
-    pending!("bin/celerite.exe is not built") unless plain_group_bin
+    pending!("#{CeleriteSpec.binary_path} is not built") unless plain_group_bin
     with_project({"Gemfile" => plain_group_gemfile}) do |project|
       install_status, _, _ = run_plain_cli(project, ["install"])
       pending!("build a bridge-less fixture environment") unless install_status == 0

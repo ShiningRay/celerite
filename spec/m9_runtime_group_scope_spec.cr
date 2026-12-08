@@ -26,9 +26,9 @@ private GROUP_SCOPE_PROBE = <<-RUBY
   RUBY
 
 private def group_scope_bin : String
-  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || CeleriteSpec.binary_path
   unless File.file?(candidate)
-    fail("m9 runtime group scope needs bin/celerite.exe: build it with `shards build` (or point CELERITE_RUNTIME_TEST_BINARY at an existing build)")
+    fail("m9 runtime group scope needs #{CeleriteSpec.binary_path}: build it with `shards build` (or point CELERITE_RUNTIME_TEST_BINARY at an existing build)")
   end
   candidate
 end

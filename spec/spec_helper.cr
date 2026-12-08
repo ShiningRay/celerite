@@ -156,6 +156,33 @@ def with_gem_project(files : Hash(String, String), & : String ->) : Nil
   end
 end
 
+# `shards build` writes `bin/celerite` on POSIX and `bin/celerite.exe` on
+# Windows, so a spec that drives the real CLI must not hardcode the Windows
+# name: on POSIX that file never exists and every such example dies with
+# "No such file" before it can exercise the command. Resolve whichever
+# artifact the host build produced; when neither exists, answer with the name
+# this platform's build would produce so a "build it first" diagnostic names
+# the file that is actually missing.
+module CeleriteSpec
+  REPO_ROOT = File.expand_path("..", __DIR__)
+
+  # Windows first: a developer checkout can hold a stale extension-less copy
+  # next to the one `shards build` just wrote.
+  def self.binary_path : String
+    windows = File.join(REPO_ROOT, "bin", "celerite.exe")
+    return windows if File.file?(windows)
+
+    posix = File.join(REPO_ROOT, "bin", "celerite")
+    return posix if File.file?(posix)
+
+    {% if flag?(:windows) %}
+      windows
+    {% else %}
+      posix
+    {% end %}
+  end
+end
+
 def ruby_available? : Bool
   result = Process.run("ruby -v", shell: true)
   result.success?

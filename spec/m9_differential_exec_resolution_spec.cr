@@ -45,7 +45,7 @@ private def exec_resolution_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -122,7 +122,7 @@ private def exec_resolution_side(label : String, reference : Bool, command_name 
                                  setup : Proc(String, Nil)) : ExecResolutionRun
   binary = exec_resolution_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = exec_resolution_reference_lib
   app = exec_resolution_stage(label)

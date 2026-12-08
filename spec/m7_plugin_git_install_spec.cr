@@ -53,11 +53,8 @@ private GIT_PLUGIN_LIB_RB = <<-RUBY
   RUBY
 
 private def git_plugin_bin : String?
-  candidate = File.expand_path("../bin/celerite.exe", __DIR__)
-  return candidate if File.file?(candidate)
-
-  fallback = File.expand_path("../bin/celerite", __DIR__)
-  File.file?(fallback) ? fallback : nil
+  path = CeleriteSpec.binary_path
+  File.file?(path) ? path : nil
 end
 
 private def git_plugin_available? : Bool
@@ -161,7 +158,7 @@ end
 describe "M7(6) plugin install --git" do
   it "materializes the checkout, the cache mirror and a resolvable index" do
     bin = git_plugin_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
     pending! "git is not available" unless git_plugin_available?
 
     with_git_plugin_project(git_plugin_project_files) do |project|
@@ -211,7 +208,7 @@ describe "M7(6) plugin install --git" do
 
   it "lists and dispatches the command the plugin registered" do
     bin = git_plugin_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
     pending! "git is not available" unless git_plugin_available?
 
     with_git_plugin_project(git_plugin_project_files) do |project|
@@ -236,7 +233,7 @@ describe "M7(6) plugin install --git" do
 
   it "accepts --ref as well as --branch" do
     bin = git_plugin_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
     pending! "git is not available" unless git_plugin_available?
 
     with_git_plugin_project(git_plugin_project_files) do |project|
@@ -257,7 +254,7 @@ describe "M7(6) plugin install --git" do
 
   it "reports MalformattedPlugin (exit 29) when the checkout has no plugins.rb" do
     bin = git_plugin_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
     pending! "git is not available" unless git_plugin_available?
 
     with_git_plugin_project(git_plugin_project_files) do |project|

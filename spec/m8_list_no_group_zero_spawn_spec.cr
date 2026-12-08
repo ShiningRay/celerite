@@ -12,7 +12,7 @@ private S6_GEM_INDEX = file_source_url(File.expand_path("../fixtures/gem-index",
 private S6_STATS_LINE = /^bridge: procs=(\d+) rpc=(\d+) req_bytes=(\d+) resp_bytes=(\d+)$/
 
 private def s6_bin : String?
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
+  path = CeleriteSpec.binary_path
   File.exists?(path) ? path : nil
 end
 
@@ -75,7 +75,7 @@ end
 
 describe "bundle list without a group selection starts no bridge" do
   it "reports procs=0 rpc=0 for every output form and keeps the default group on the old path" do
-    pending!("bin/celerite.exe is not built") unless s6_bin
+    pending!("#{CeleriteSpec.binary_path} is not built") unless s6_bin
     with_project({"Gemfile" => s6_gemfile}) do |project|
       s6_with_env(project) do
         install_status, install_out, install_err = s6_run(project, ["install"])

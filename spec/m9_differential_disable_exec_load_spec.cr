@@ -41,7 +41,7 @@ private def disable_exec_load_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -116,7 +116,7 @@ end
 private def disable_exec_load_side_run(side : String, switch_on : Bool, reference : Bool) : DisableExecLoadRun
   binary = disable_exec_load_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = disable_exec_load_reference_lib
   app = disable_exec_load_stage(side)

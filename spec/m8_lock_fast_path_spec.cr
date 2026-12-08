@@ -33,12 +33,12 @@ private LFP_SWITCHES = %w[
 private LFP_ISOLATED = %w[HOME USERPROFILE BUNDLE_PATH TMPDIR TMP TEMP]
 
 private def lfp_bin : String?
-  path = ENV["CELERITE_LFP_BIN"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  path = ENV["CELERITE_LFP_BIN"]? || CeleriteSpec.binary_path
   File.exists?(path) ? File.expand_path(path) : nil
 end
 
 private def lfp_pending!(project : String) : Nil
-  pending!("bin/celerite.exe is not built") unless lfp_bin
+  pending!("#{CeleriteSpec.binary_path} is not built") unless lfp_bin
   pending!("no Ruby interpreter on PATH for the bridge") unless ruby_available?
   Dir.mkdir_p(File.join(project, "tmp"))
 end

@@ -31,7 +31,7 @@ private def inline_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -103,7 +103,7 @@ end
 private def inline_side_run(side : String, script : String, reference : Bool) : InlineRun
   binary = inline_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = inline_reference_lib
   app = inline_stage(side)

@@ -9,11 +9,8 @@ require "./spec_helper"
 # `plugin.rb:292-306`, `plugin/installer/path.rb`.
 
 private def plugin_conflict_bin : String?
-  candidate = File.expand_path("../bin/celerite.exe", __DIR__)
-  return candidate if File.file?(candidate)
-
-  fallback = File.expand_path("../bin/celerite", __DIR__)
-  File.file?(fallback) ? fallback : nil
+  path = CeleriteSpec.binary_path
+  File.file?(path) ? path : nil
 end
 
 private def plugin_conflict_gemfile : String
@@ -100,7 +97,7 @@ end
 describe "M7(6) plugin install conflicts" do
   it "rejects a second plugin claiming the same source type" do
     bin = plugin_conflict_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project({"Gemfile" => plugin_conflict_gemfile}) do |dir|
       project = File.expand_path(dir)
@@ -130,7 +127,7 @@ describe "M7(6) plugin install conflicts" do
 
   it "rejects a second plugin claiming the same command" do
     bin = plugin_conflict_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project({"Gemfile" => plugin_conflict_gemfile}) do |dir|
       project = File.expand_path(dir)
@@ -156,7 +153,7 @@ describe "M7(6) plugin install conflicts" do
 
   it "keeps the source directory of a plugin that installs successfully" do
     bin = plugin_conflict_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project({"Gemfile" => plugin_conflict_gemfile}) do |dir|
       project = File.expand_path(dir)
@@ -174,7 +171,7 @@ describe "M7(6) plugin install conflicts" do
 
   it "leaves the index without a registration from the failed plugin" do
     bin = plugin_conflict_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project({"Gemfile" => plugin_conflict_gemfile}) do |dir|
       project = File.expand_path(dir)

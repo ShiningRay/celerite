@@ -12,7 +12,7 @@ require "json"
 #   * `spec/m9_l177_plugin_unpack_spec.cr` (plugin-source unpack)
 #   * `spec/m9_l177_spec_memo_spec.cr`     (read_gem_spec memoization)
 # Every case runs `Celerite::CLI.run` -- the entry behind
-# `bin/celerite.exe install --local` / `install` -- and never calls a bridge
+# the built CLI's `install --local` / `install` -- and never calls a bridge
 # `op_*` directly. The tally is recorded inside the spawned Ruby bridge by
 # `spec/fixtures/bridge/gem_read_probe.rb`, injected through `RUBYOPT`; there is
 # no mock and no in-process stub.

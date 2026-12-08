@@ -9,7 +9,7 @@ require "random/secure"
 # (`bridge: procs=0`), and a tampered `vendor/cache` package must still fail
 # instead of being masked by a cached record.
 private MINT_INDEX  = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
-private MINT_BINARY = File.expand_path("../bin/celerite.exe", __DIR__)
+private MINT_BINARY = CeleriteSpec.binary_path
 private MINT_RECORD = "celerite-fast-path/3"
 
 private def mint_bin : String

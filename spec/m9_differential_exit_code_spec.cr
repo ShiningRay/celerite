@@ -47,7 +47,7 @@ private def exit_code_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -119,7 +119,7 @@ end
 private def exit_code_side_run(side : String, args : Array(String), reference : Bool) : ExitCodeRun
   binary = exit_code_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = exit_code_reference_lib
   app = exit_code_stage(side)

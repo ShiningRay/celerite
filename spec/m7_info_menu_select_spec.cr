@@ -6,8 +6,8 @@ require "./spec_helper"
 # examples run the built binary and feed the answer through a pipe, exactly as
 # a terminal user would.
 private def info_menu_bin : String
-  path = File.expand_path("../bin/celerite.exe", __DIR__)
-  pending!("bin/celerite.exe is not built") unless File.exists?(path)
+  path = CeleriteSpec.binary_path
+  pending!("#{CeleriteSpec.binary_path} is not built") unless File.exists?(path)
   path
 end
 

@@ -219,7 +219,7 @@ private RUNTIME_ERROR_CHAIN_ADAPTER_PROBE = <<-RUBY
   RUBY
 
 private def runtime_bin : String?
-  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || CeleriteSpec.binary_path
   File.file?(candidate) ? candidate : nil
 end
 
@@ -272,7 +272,7 @@ end
 
 # task-433: this suite depends on three machine-local artefacts that are not tracked:
 #
-#   1. `bin/celerite.exe`                    — the build driven by `celerite install`/`exec`
+#   1. the `bin/` CLI build                 — the build driven by `celerite install`/`exec`
 #   2. `bin/celerite.baseline.exe`           — a build from before the adapter landed,
 #                                              used by the red control
 #   3. `.upstream-specs/v4.0.24/bundler/lib` — the reference Bundler 4.0.24 for `bundle exec`
@@ -295,7 +295,7 @@ private def adapter_prerequisite_diagnostics : Array(String)
 
   unless runtime_bin
     missing << [
-      "[1/3] bin/celerite.exe is missing: the spec drives `celerite install` and",
+      "[1/3] #{CeleriteSpec.binary_path} is missing: the spec drives `celerite install` and",
       "      `celerite exec` through this build.",
       "      Build it: shards build",
       "      (or point CELERITE_RUNTIME_TEST_BINARY at an existing build)",
@@ -309,7 +309,7 @@ private def adapter_prerequisite_diagnostics : Array(String)
       "      already avoid Bundler, so they cannot serve as the red control.",
       "      Rebuild it, then copy it into place:",
       "        git archive #{ADAPTER_PARENT_REV} | tar -x -C <tmp-dir>",
-      "        (cd <tmp-dir> && shards build) && cp <tmp-dir>/bin/celerite.exe bin/celerite.baseline.exe",
+      "        (cd <tmp-dir> && shards build) && cp <tmp-dir>/bin/#{File.basename(CeleriteSpec.binary_path)} bin/celerite.baseline.exe",
       "      (or point CELERITE_BASELINE_BINARY at an existing pre-adapter build)",
     ].join("\n")
   end

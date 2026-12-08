@@ -21,7 +21,7 @@ private AUTO_PROBE = <<-RUBY
   RUBY
 
 private def auto_bin : String?
-  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || CeleriteSpec.binary_path
   File.file?(candidate) ? candidate : nil
 end
 
@@ -111,7 +111,7 @@ end
 private def auto_stage(label : String, gemfile : String? = nil,
                        install_args : Array(String) = ["install"], &) : Nil
   bin = auto_bin
-  fail("m9 runtime auto spec needs bin/celerite.exe or CELERITE_RUNTIME_TEST_BINARY") unless bin
+  fail("m9 runtime auto spec needs #{CeleriteSpec.binary_path} or CELERITE_RUNTIME_TEST_BINARY") unless bin
 
   root = File.join(AUTO_SPEC_ROOT, "#{label}-#{Process.pid}-#{Random.rand(1_000_000)}")
   Dir.mkdir_p(root)

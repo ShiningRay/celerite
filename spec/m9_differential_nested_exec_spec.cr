@@ -33,7 +33,7 @@ private def nested_exec_binary : String?
   if candidate && File.file?(candidate)
     return candidate
   end
-  fallback = File.expand_path("../bin/celerite.exe", __DIR__)
+  fallback = CeleriteSpec.binary_path
   File.file?(fallback) ? fallback : nil
 end
 
@@ -106,7 +106,7 @@ end
 private def nested_exec_side_run(side : String, reference : Bool, runtime_setting : String? = nil) : NestedExecRun
   binary = nested_exec_binary
   unless binary
-    raise "bin/celerite.exe is missing; run `shards build` before this spec"
+    raise "#{CeleriteSpec.binary_path} is missing; run `shards build` before this spec"
   end
   reference_lib = nested_exec_reference_lib
   app = nested_exec_stage(side)

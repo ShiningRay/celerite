@@ -21,7 +21,7 @@ end
   private def t478_skip_reason(root : String) : String?
     return "requires gcc on PATH to build the native fixture" if Process.find_executable("gcc").nil?
     return "requires ruby on PATH to build the fixture gem" if Process.find_executable("ruby").nil?
-    unless File.exists?(File.join(root, "bin", "celerite.exe")) || File.exists?(File.join(root, "bin", "celerite"))
+    unless File.exists?(CeleriteSpec.binary_path)
       return "requires the celerite binary (run `shards build` first)"
     end
     nil
@@ -103,8 +103,7 @@ C
       end
       File.exists?(gem_file).should be_true
 
-      celerite = File.join(root, "bin", "celerite.exe")
-      celerite = File.join(root, "bin", "celerite") unless File.exists?(celerite)
+      celerite = CeleriteSpec.binary_path
       env = {
         "BUNDLE_PATH"        => "vendor/bundle",
         "BUNDLE_JOBS"        => "2",

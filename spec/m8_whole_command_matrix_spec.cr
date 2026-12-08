@@ -1,7 +1,7 @@
 require "./spec_helper"
 
 # task-357 (L166 blocker #2): whole-command spawn/RPC matrix measured through the
-# **real CLI binary** (`bin/celerite.exe`), never through `CLI.run` inside the
+# **real CLI binary** built by `shards build`, never through `CLI.run` inside the
 # spec process.
 #
 # Why the binary and not `run_cli`: the in-process matrix
@@ -50,7 +50,7 @@ record M8WcRun,
   rpc : Int32
 
 # The matrix drives the real CLI binary built for this platform. Its procs/rpc
-# baselines were recorded against the Windows artifact (`bin/celerite.exe`), and
+# baselines were recorded against the Windows build artifact, and
 # `shards build` produces `bin/celerite` on POSIX, so the matrix itself is
 # Windows-only (see the guard in `before_each`).
 # `CELERITE_TEST_BINARY` overrides the path: the negative control points it at a
@@ -58,7 +58,7 @@ record M8WcRun,
 private def wc_bin_path : String
   override = ENV["CELERITE_TEST_BINARY"]?
   return File.expand_path(override) if override && !override.empty?
-  File.expand_path("../bin/celerite.exe", __DIR__)
+  CeleriteSpec.binary_path
 end
 
 private def wc_bin : String?
@@ -222,10 +222,10 @@ describe "M8 whole-command bridge matrix through the real CLI binary" do
   before_each do
     {% unless flag?(:windows) %}
       # Legitimate platform skip, not a masked build defect: the matrix drives the
-      # Windows artifact `bin/celerite.exe` and its procs/rpc baselines were
+      # Windows artifact and its procs/rpc baselines were
       # recorded there. `shards build` produces `bin/celerite` on POSIX, so this
       # Windows-only matrix has no baseline to assert on other hosts.
-      pending!("whole-command matrix is Windows-only: it drives bin/celerite.exe; `shards build` produces bin/celerite on this platform")
+      pending!("whole-command matrix is Windows-only: it drives the Windows build artifact; `shards build` produces bin/celerite on this platform")
     {% end %}
 
     # A missing build artifact is a build defect, not a skip: `pending!` here
@@ -238,7 +238,7 @@ describe "M8 whole-command bridge matrix through the real CLI binary" do
         else
           ""
         end
-      fail "bin/celerite.exe is missing: this matrix runs every example through the real CLI binary, so an absent build artifact is a build defect, not a skip.\n" \
+      fail "#{CeleriteSpec.binary_path} is missing: this matrix runs every example through the real CLI binary, so an absent build artifact is a build defect, not a skip.\n" \
            "  expected artifact: #{wc_bin_path}\n" \
            "  build it first:    shards build  (from #{WC_REPO_ROOT})\n" \
            "#{override_note}" \

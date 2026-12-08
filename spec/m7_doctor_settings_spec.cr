@@ -50,7 +50,7 @@ private def doctor_settings_gemfile : Hash(String, String)
 end
 
 private def doctor_settings_bin : String
-  path = ENV["CELERITE_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  path = ENV["CELERITE_TEST_BINARY"]? || CeleriteSpec.binary_path
   fail "test binary is not built: #{path}" unless File.exists?(path)
   path
 end

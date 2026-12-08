@@ -15,11 +15,8 @@ require "./spec_helper"
 # apart. Here HOME is a sibling of the project.
 
 private def global_hook_bin : String?
-  candidate = File.expand_path("../bin/celerite.exe", __DIR__)
-  return candidate if File.file?(candidate)
-
-  fallback = File.expand_path("../bin/celerite", __DIR__)
-  File.file?(fallback) ? fallback : nil
+  path = CeleriteSpec.binary_path
+  File.file?(path) ? path : nil
 end
 
 private def global_hook_plugins_rb : String
@@ -124,7 +121,7 @@ end
 describe "M7(6) plugin hooks in the global plugin root" do
   it "records hooks in the global index when the project has no Gemfile" do
     bin = global_hook_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_global_hook_probe do |_root, home, project, tmp|
       stub = write_global_hook_stub(project)
@@ -164,7 +161,7 @@ describe "M7(6) plugin hooks in the global plugin root" do
 
   it "finds the installed command through the global root only" do
     bin = global_hook_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_global_hook_probe do |root, home, project, tmp|
       write_global_hook_stub(project)

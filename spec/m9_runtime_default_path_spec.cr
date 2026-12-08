@@ -28,7 +28,7 @@ private DEFAULT_PATH_PROBE = <<-RUBY
   RUBY
 
 private def default_path_bin : String?
-  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || File.expand_path("../bin/celerite.exe", __DIR__)
+  candidate = ENV["CELERITE_RUNTIME_TEST_BINARY"]? || CeleriteSpec.binary_path
   File.file?(candidate) ? candidate : nil
 end
 
@@ -129,7 +129,7 @@ private def default_path_stage(label : String, root_name : String? = nil,
                                bundle_subdir : String = "bundle",
                                spaced_bundle_path : Bool = false, &) : Nil
   bin = default_path_bin
-  fail("m9 default path spec needs bin/celerite.exe or CELERITE_RUNTIME_TEST_BINARY") unless bin
+  fail("m9 default path spec needs #{CeleriteSpec.binary_path} or CELERITE_RUNTIME_TEST_BINARY") unless bin
 
   root = File.join(DEFAULT_PATH_ROOT, root_name || "#{label}-#{Process.pid}-#{Random.rand(1_000_000)}")
   Dir.mkdir_p(root)

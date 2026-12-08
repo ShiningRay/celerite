@@ -7,11 +7,8 @@ require "./spec_helper"
 # root `~/.bundle/plugin`).
 
 private def plugin_source_bin : String?
-  candidate = File.expand_path("../bin/celerite.exe", __DIR__)
-  return candidate if File.file?(candidate)
-
-  fallback = File.expand_path("../bin/celerite", __DIR__)
-  File.file?(fallback) ? fallback : nil
+  path = CeleriteSpec.binary_path
+  File.file?(path) ? path : nil
 end
 
 private def plugin_source_remote : String
@@ -66,7 +63,7 @@ end
 describe "M7(6) plugin install --source" do
   it "installs into the project plugin tree without a writable system TEMP" do
     bin = plugin_source_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project(plugin_source_files) do |dir|
       with_plugin_source_env(dir) do
@@ -97,7 +94,7 @@ describe "M7(6) plugin install --source" do
 
   it "lists and runs the plugin command, including without a Gemfile" do
     bin = plugin_source_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project(plugin_source_files) do |dir|
       with_plugin_source_env(dir) do
@@ -127,7 +124,7 @@ describe "M7(6) plugin install --source" do
 
   it "reports no plugins when neither the project nor the global root has one" do
     bin = plugin_source_bin
-    pending!("build bin/celerite.exe first") unless bin
+    pending!("build #{CeleriteSpec.binary_path} first") unless bin
 
     with_project({} of String => String) do |dir|
       with_plugin_source_env(dir) do
