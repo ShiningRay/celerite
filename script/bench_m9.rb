@@ -33,6 +33,18 @@
 # zero-* pair is pass on the default shape) and S5lf (opt-in fast path: the first lock mints
 # the command certificate, the second unchanged lock must hit, keep the bytes
 # and stay 0 Ruby / 0 RPC).
+#
+# task-625: L168 also requires the report to carry wall, CPU, RSS, RPC and I/O,
+# not just a speed ratio. Every scenario reports cpu_user_s/cpu_system_s,
+# rss_peak_kb, read_bytes and write_bytes (medians in render_table, "unmeasured"
+# when the collector has no sample) and registers three contract assertions:
+# <scenario>.cpu_measured, <scenario>.rss_measured and
+# <scenario>.io_read_measured. S3 asserts the post-task-525 default: the default
+# exec path uses the runtime adapter and does not load the real bundler/setup.rb
+# (S3.default_exec_uses_adapter, same mechanism as S2, detail keeps
+# loaded/defined/setup_source_file verbatim). On Linux, binding.ruby_process_count
+# is a platform capability annotation ("capability_unavailable"), not a generic
+# missing metric; null collectors still report nil/unmeasured.
 
 require "digest"
 require "fileutils"
@@ -69,42 +81,42 @@ module BenchM9
       id: "S1",
       name: "bundle exec reference",
       definition: "bundle exec ruby app.rb on a celerite-materialized bundle; Bundler 4.0.24 baseline",
-      assertions: %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded],
+      assertions: %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded S1.cpu_measured S1.rss_measured S1.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S2",
       name: "direct runtime adapter",
       definition: "ruby -r assets/runtime/setup.rb app.rb with CELERITE_RUNTIME_ROOT/MANIFEST/LOCK_DIGEST",
-      assertions: %w[S2.exit_zero S2.stdout_byte_parity S2.adapter_no_bundler S2.wall_ratio_reported],
+      assertions: %w[S2.exit_zero S2.stdout_byte_parity S2.adapter_no_bundler S2.wall_ratio_reported S2.cpu_measured S2.rss_measured S2.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S3",
       name: "celerite default exec",
-      definition: "bin/celerite exec ruby app.rb (default path, expected -rbundler/setup)",
-      assertions: %w[S3.exit_zero S3.stdout_byte_parity S3.default_exec_loads_bundler S3.wall_ratio_reported],
+      definition: "bin/celerite exec ruby app.rb (default path, post-task-525 runtime adapter preferred)",
+      assertions: %w[S3.exit_zero S3.stdout_byte_parity S3.default_exec_uses_adapter S3.wall_ratio_reported S3.cpu_measured S3.rss_measured S3.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S4",
       name: "cold install",
       definition: "celerite install --local with an empty bundle path",
-      assertions: %w[S4.exit_zero S4.manifest_present S4.wall_measured],
+      assertions: %w[S4.exit_zero S4.manifest_present S4.wall_measured S4.cpu_measured S4.rss_measured S4.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5",
       name: "no-change install",
       definition: "second celerite install --local after a completed install; default shape, observes exit 0, no Installing output and an untouched install root. The L168 0 Ruby / 0 RPC gate is S5d, not this scenario (task-513)",
-      assertions: %w[S5.exit_zero S5.no_install_output S5.install_root_unchanged],
+      assertions: %w[S5.exit_zero S5.no_install_output S5.install_root_unchanged S5.cpu_measured S5.rss_measured S5.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5d",
       name: "default-path no-change install",
       definition: "same no-change install shape as S5 under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change install must stay 0 Ruby / 0 RPC",
-      assertions: %w[S5d.zero_rpc S5d.zero_ruby_processes],
+      assertions: %w[S5d.zero_rpc S5d.zero_ruby_processes S5d.cpu_measured S5d.rss_measured S5d.io_read_measured],
       known_gaps: %w[],
       n: DEFAULT_RUNS,
     },
@@ -112,14 +124,14 @@ module BenchM9
       id: "S5f",
       name: "no-change install (explicit fast path env)",
       definition: "same no-change install shape as S5 with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5d)",
-      assertions: %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged],
+      assertions: %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged S5f.cpu_measured S5f.rss_measured S5f.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5l",
       name: "default-path no-change lock",
       definition: "same no-change lock shape as S2f under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change lock must stay 0 Ruby / 0 RPC",
-      assertions: %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes],
+      assertions: %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
       known_gaps: %w[],
       n: DEFAULT_RUNS,
     },
@@ -127,28 +139,28 @@ module BenchM9
       id: "S5lf",
       name: "no-change lock (explicit fast path env)",
       definition: "same no-change lock shape as S2f with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5l)",
-      assertions: %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes],
+      assertions: %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S6",
       name: "native extension install + load",
       definition: "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
-      assertions: %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured],
+      assertions: %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S7",
       name: "failure recovery",
       definition: "checksum-tampered gem and truncated archive must fail non-zero with no residue, then a restored retry installs",
-      assertions: %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content],
+      assertions: %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S8",
       name: "disk writes",
       definition: "cold install vs no-change install: install-root digest + mtime digest + WriteTransferCount lower bound",
-      assertions: %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured],
+      assertions: %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured S8.cpu_measured S8.rss_measured S8.io_read_measured],
       n: DEFAULT_RUNS,
     },
   ].freeze
@@ -423,23 +435,35 @@ module BenchM9
       missing = []
       total_user = @seen.values.sum { |entry| entry["user"] }
       total_system = @seen.values.sum { |entry| entry["system"] }
-      rss = @seen.values.map { |entry| entry["rss_kb"] }.max.to_i
+      rss_values = @seen.values.map { |entry| entry["rss_kb"] }.compact
+      rss = rss_values.max
       read = @seen.values.sum { |entry| entry["read"] }
       write = @seen.values.sum { |entry| entry["write"] }
       ruby_count = @seen.values.count { |entry| entry["name"].to_s.downcase.start_with?("ruby") }
 
-      missing << "cpu_user_s" if @seen.empty?
-      missing << "rss_peak_kb" if rss.zero? && @seen.empty?
+      cpu_user = @seen.empty? ? nil : total_user
+      cpu_system = @seen.empty? ? nil : total_system
+      read_bytes = @seen.empty? ? nil : read
+      write_bytes = @seen.empty? ? nil : write
+      rss_peak_kb = @seen.empty? ? nil : (rss || 0)
+
+      missing << "cpu_user_s" if cpu_user.nil?
+      missing << "cpu_system_s" if cpu_system.nil?
+      missing << "rss_peak_kb" if rss_peak_kb.nil?
+      missing << "read_bytes" if read_bytes.nil?
+      missing << "write_bytes" if write_bytes.nil?
+      missing << "ruby_process_count" if @seen.empty?
+
       result = {
-        "cpu_user_s" => @seen.empty? ? nil : total_user,
-        "cpu_system_s" => @seen.empty? ? nil : total_system,
-        "rss_peak_kb" => @seen.empty? ? nil : rss,
-        "read_bytes" => @seen.empty? ? nil : read,
-        "write_bytes" => @seen.empty? ? nil : write,
+        "cpu_user_s" => cpu_user,
+        "cpu_system_s" => cpu_system,
+        "rss_peak_kb" => rss_peak_kb,
+        "read_bytes" => read_bytes,
+        "write_bytes" => write_bytes,
         "process_count" => @seen.empty? ? nil : @seen.size,
         "ruby_process_count" => @seen.empty? ? nil : ruby_count,
       }
-      result["unmeasured"] = missing.map { |metric| { "metric" => metric, "reason" => "no process sample observed" } }
+      result["unmeasured"] = missing.uniq.map { |metric| { "metric" => metric, "reason" => "no process sample observed" } }
       result
     end
   end
@@ -467,6 +491,13 @@ module BenchM9
       io = raw[:tree_io] || raw[:root_io] || {}
       read = io[:read_bytes] || io[:rchar]
       write = io[:write_bytes] || io[:wchar]
+      missing = raw[:missing_metrics].to_a.map { |metric| { "metric" => metric.to_s, "reason" => "bench_m8 collector missing metric" } }
+      capabilities = []
+      # ruby_process_count is not sampled on Linux by this collector; keep it as an explicit
+      # capability annotation instead of a generic missing-metric failure.
+      if raw[:ruby_process_count].nil?
+        capabilities << { "metric" => "ruby_process_count", "status" => "capability_unavailable", "reason" => "Linux collector does not classify Ruby processes on this platform" }
+      end
       {
         "collector" => @name,
         "coverage" => raw[:coverage] || "sampled /proc process tree lower bound",
@@ -477,11 +508,11 @@ module BenchM9
         "read_bytes" => read,
         "write_bytes" => write,
         "process_count" => raw[:observed_process_count],
-        "ruby_process_count" => nil,
+        "ruby_process_count" => raw[:ruby_process_count],
         "exit_code" => raw[:exit_code],
         "timed_out" => raw[:timed_out],
-        "unmeasured" => raw[:missing_metrics].to_a.map { |metric| { "metric" => metric.to_s, "reason" => "bench_m8 collector missing metric" } } +
-          (raw[:ruby_process_count].nil? ? [{ "metric" => "ruby_process_count", "reason" => "Linux collector does not classify Ruby processes" }] : []),
+        "unmeasured" => missing,
+        "capabilities" => capabilities,
       }
     end
   end
@@ -975,6 +1006,62 @@ module BenchM9
       entry
     end
 
+    def resource_assertions(scenario_id, samples)
+      cpu_user_values = samples.map { |sample| sample["cpu_user_s"] }
+      cpu_system_values = samples.map { |sample| sample["cpu_system_s"] }
+      cpu_values = samples.map { |sample| cpu_seconds(sample) }
+      rss_values = samples.map { |sample| sample["rss_peak_kb"] }
+      read_values = samples.map { |sample| sample["read_bytes"] }
+
+      # task-625: "cpu_user_s + cpu_system_s > 0, or 采样器明确给出了值".
+      # Accept explicit numeric samples (sum may be 0.0 on a very fast run).
+      cpu_measured = cpu_user_values.all? { |value| value.is_a?(Numeric) } &&
+                     cpu_system_values.all? { |value| value.is_a?(Numeric) } &&
+                     cpu_values.all? { |value| value.is_a?(Numeric) }
+      cpu_positive = cpu_values.any? { |value| value.is_a?(Numeric) && value > 0 }
+      rss_measured = rss_values.all? { |value| value.is_a?(Numeric) && value > 0 }
+      read_measured = read_values.all? { |value| value.is_a?(Numeric) && value > 0 }
+      [
+        assertion(
+          "#{scenario_id}.cpu_measured",
+          "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          cpu_measured && (cpu_positive || cpu_values.any? { |value| value.is_a?(Numeric) }),
+          { "cpu_user_s" => cpu_user_values, "cpu_system_s" => cpu_system_values, "cpu_total_s" => cpu_values }.inspect
+        ),
+        assertion(
+          "#{scenario_id}.rss_measured",
+          "RSS peak KiB was sampled (> 0)",
+          rss_measured,
+          rss_values.inspect
+        ),
+        assertion(
+          "#{scenario_id}.io_read_measured",
+          "read_bytes was sampled (> 0)",
+          read_measured,
+          read_values.inspect
+        ),
+      ]
+    end
+
+    def cpu_seconds(sample)
+      user = sample["cpu_user_s"]
+      system = sample["cpu_system_s"]
+      return nil unless user.is_a?(Numeric) || system.is_a?(Numeric)
+
+      user.to_f + system.to_f
+    end
+
+    def resource_values(samples)
+      {
+        "wall_s" => samples.map { |sample| sample["wall_s"] },
+        "cpu_user_s" => samples.map { |sample| sample["cpu_user_s"] },
+        "cpu_system_s" => samples.map { |sample| sample["cpu_system_s"] },
+        "rss_peak_kb" => samples.map { |sample| sample["rss_peak_kb"] },
+        "read_bytes" => samples.map { |sample| sample["read_bytes"] },
+        "write_bytes" => samples.map { |sample| sample["write_bytes"] },
+      }
+    end
+
     def add_unmeasured(metric, reason, scenario: nil)
       entry = { "metric" => metric, "reason" => reason }
       entry["scenario"] = scenario if scenario
@@ -982,7 +1069,7 @@ module BenchM9
     end
 
     def stats(values)
-      numbers = values.compact.select { |value| value.is_a?(Numeric) }
+      numbers = Array(values).compact.select { |value| value.is_a?(Numeric) }
       return nil if numbers.empty?
 
       sorted = numbers.sort
@@ -1191,7 +1278,8 @@ module BenchM9
         assertion("S1.stdout_parity", "app stdout is stable across runs", samples.all? { |sample| sample["stdout"] == baseline }, "#{samples.map { |sample| sample["stdout"].bytesize }.inspect} bytes"),
         assertion("S1.bundler_loaded", "bundle exec loads bundler/setup and defines Bundler", probes.all? { |probe| probe[:stdout].include?("loaded=true") && probe[:stdout].include?("bundler=1") }, probes.map { |probe| probe[:stdout].strip }.inspect),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+      assertions.concat(resource_assertions("S1", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     def run_s2(scenario)
@@ -1219,7 +1307,8 @@ module BenchM9
         assertion("S2.adapter_no_bundler", "adapter path does not load the real bundler/setup and any Bundler constant comes from the adapter shim", no_real_setup && shim_owned, records.map { |record| record["detail"] }.inspect),
         assertion("S2.wall_ratio_reported", "S2/S1 wall ratio is measured", !ratio.nil?, ratio.nil? ? "unmeasured" : format("%.4f", ratio)),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "wall_ratio_vs_s1" => [ratio].compact })
+      assertions.concat(resource_assertions("S2", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples).merge("wall_ratio_vs_s1" => [ratio].compact))
     end
 
     def run_s3(scenario)
@@ -1232,13 +1321,22 @@ module BenchM9
       end
       reference = @s1_stdout
       ratio = ratio_of(samples, @s1_wall_samples)
+      # task-625: task-525 made the default exec prefer the runtime adapter
+      # (same mechanism as S2) instead of loading real bundler/setup. The old
+      # S3.default_exec_loads_bundler assertion encoded the pre-task-525 default
+      # and is no longer the declared contract.
+      records = probes.map { |probe| s2_probe_record(probe[:stdout]) }
+      no_real_setup = records.all? { |record| record["loaded_feature"] == false }
+      shim_owned = records.all? { |record| record["shim_owned"] == true }
       assertions = [
         assertion("S3.exit_zero", "every celerite exec run exits 0", exit_zero?(samples), samples.map { |sample| sample["exit_code"] }.inspect),
         assertion("S3.stdout_byte_parity", "default exec app stdout is byte-identical to bundle exec", samples.all? { |sample| sample["stdout"] == reference }, "s1=#{reference.to_s.bytesize}B s3=#{samples.map { |sample| sample["stdout"].bytesize }.inspect}"),
-        assertion("S3.default_exec_loads_bundler", "default exec path loads -rbundler/setup", probes.all? { |probe| probe[:stdout].include?("loaded=true") && probe[:stdout].include?("bundler=1") }, probes.map { |probe| probe[:stdout].strip }.inspect),
+        assertion("S3.default_exec_uses_adapter", "default exec uses runtime adapter and does not load real bundler/setup.rb (post-task-525 default)", no_real_setup && shim_owned, records.map { |record| record["detail"] }.inspect),
         assertion("S3.wall_ratio_reported", "S3/S1 wall ratio is measured", !ratio.nil?, ratio.nil? ? "unmeasured" : format("%.4f", ratio)),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "wall_ratio_vs_s1" => [ratio].compact })
+      assertions.concat(resource_assertions("S3", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions,
+        values: resource_values(samples).merge("wall_ratio_vs_s1" => [ratio].compact))
     end
 
     def run_s4(scenario)
@@ -1254,7 +1352,8 @@ module BenchM9
         assertion("S4.manifest_present", "cold install writes the runtime manifest", samples.all? { |sample| sample["manifest_present"] }, samples.map { |sample| sample["manifest_present"] }.inspect),
         assertion("S4.wall_measured", "cold install wall is measured", samples.all? { |sample| sample["wall_s"].is_a?(Numeric) }, "n=#{samples.size}"),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+      assertions.concat(resource_assertions("S4", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     def run_s5(scenario)
@@ -1282,7 +1381,8 @@ module BenchM9
         assertion("S5.no_install_output", "no-change install prints no Installing step", no_install, samples.map { |sample| sample["stdout"].include?("Installing ") }.inspect),
         assertion("S5.install_root_unchanged", "install root content and mtimes are unchanged", digests.all?, samples.map { |sample| sample["changed_paths"] }.inspect),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+      assertions.concat(resource_assertions("S5", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     # task-513: S5d carries the L168 default-path gate that S5 used to carry by
@@ -1305,7 +1405,8 @@ module BenchM9
         assertion("S5d.zero_rpc", "default-path no-change install performs 0 bridge RPC (L168)", zero_rpc, samples.map { |sample| sample["bridge"] }.inspect),
         assertion("S5d.zero_ruby_processes", "default-path no-change install spawns 0 Ruby processes (L168)", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+      assertions.concat(resource_assertions("S5d", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     # task-495: a parallel round, not a replacement. S5 above keeps measuring
@@ -1340,12 +1441,13 @@ module BenchM9
         assertion("S5f.zero_ruby_processes", "a fast-path no-change install spawns 0 Ruby processes", zero_ruby, samples.map { |sample| sample["ruby_process_count"] }.inspect),
         assertion("S5f.install_root_unchanged", "install root content and mtimes are unchanged on the opt-in path", unchanged, samples.map { |sample| sample["changed_paths"] }.inspect),
       ]
+      assertions.concat(resource_assertions("S5f", samples))
       notes = samples.each_with_index.filter_map do |sample, index|
         next if sample["fast_path"]["hit"]
 
         "S5f sample #{index + 1} missed the fast path: reason=#{sample["fast_path"]["reason"].inspect} lines=#{sample["fast_path"]["lines"].inspect} seed=#{sample["seed_fast_path"]["lines"].inspect}"
       end
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples), notes: notes)
     end
 
     # task-621: the lock side of L168. `celerite lock` has no install bridge
@@ -1386,8 +1488,9 @@ module BenchM9
         assertion("S5l.zero_ruby_processes", "default-path no-change lock spawns 0 Ruby processes (L168)", zero_ruby,
                   samples.map { |sample| sample["ruby_process_count"] }.inspect),
       ]
+      assertions.concat(resource_assertions("S5l", samples))
       scenario_result(scenario, samples: samples, assertions: assertions,
-                      values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+                      values: resource_values(samples))
     end
 
     # task-621: the opt-in lock fast path. The seed install and the first
@@ -1430,6 +1533,7 @@ module BenchM9
         assertion("S5lf.zero_ruby_processes", "a fast-path no-change lock spawns 0 Ruby processes", zero_ruby,
                   samples.map { |sample| sample["ruby_process_count"] }.inspect),
       ]
+      assertions.concat(resource_assertions("S5lf", samples))
       notes = samples.each_with_index.filter_map do |sample, index|
         next if sample["fast_path"]["hit"]
 
@@ -1437,7 +1541,7 @@ module BenchM9
           "lines=#{sample["fast_path"]["lines"].inspect} mint=#{sample["mint_lock_fast_path"]["lines"].inspect}"
       end
       scenario_result(scenario, samples: samples, assertions: assertions,
-                      values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
+                      values: resource_values(samples), notes: notes)
     end
 
     def run_s6(scenario)
@@ -1468,7 +1572,8 @@ module BenchM9
         assertion("S6.manifest_load_parity", "celerite exec manifest load matches the bundle exec reference", samples.all? { |sample| sample["load_exit_code"] == 0 && normalized(sample["load_stdout"]) == @native_reference_stdout }, "reference=#{@native_reference_stdout.to_s.strip.inspect}"),
         assertion("S6.wall_measured", "native install wall is measured", samples.all? { |sample| sample["wall_s"].is_a?(Numeric) }, "n=#{samples.size}"),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+      assertions.concat(resource_assertions("S6", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     def run_s7(scenario)
@@ -1521,9 +1626,10 @@ module BenchM9
         assertion("S7.retry_succeeds", "restored gem retries exit 0", retries.compact.size == retries.size && retries.all? { |code| code == 0 }, retries.inspect),
         assertion("S7.retry_content", "retried install contains the original hello content", contents.all? { |content| content == HELLO_SOURCE }, contents.inspect),
       ]
+      assertions.concat(resource_assertions("S7", samples))
       notes = []
       notes << "checksum violation accepted with exit 0; celerite installed the tampered gem without checking Gemfile.lock CHECKSUMS" if checksum_exits.any? { |code| code == 0 }
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples), notes: notes)
     end
 
     def run_s8(scenario)
@@ -1557,7 +1663,8 @@ module BenchM9
         assertion("S8.nochange_write_lower_bound", "no-change WriteTransferCount lower bound does not exceed cold install", lower_bound, io_measured ? writes.inspect : "unmeasured"),
         assertion("S8.io_measured", "WriteTransferCount was sampled", io_measured, io_measured ? "measured" : "unmeasured"),
       ]
-      scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] }, "write_bytes" => writes.compact, "cold_write_bytes" => cold_writes.compact })
+      assertions.concat(resource_assertions("S8", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples).merge("cold_write_bytes" => cold_writes.compact))
     end
 
     def run_s1_reference_stdout
@@ -1634,20 +1741,38 @@ module BenchM9
 
     def render_table(report)
       lines = []
-      lines << format("%-3s %-32s %5s %10s %10s %10s %s", "id", "scenario", "n", "median_s", "ratio/S1", "verdict", "assertions")
-      lines << ("-" * 110)
+      lines << "M9 / L181 Bench (#{report["host"]["runs"]} runs, sample #{report["host"]["sample_ms"]} ms)"
+      lines << format(
+        "%-4s %-24s %4s %9s %9s %9s %8s %10s %10s %8s %s",
+        "id", "scenario", "n", "med_s", "cpu_u_s", "cpu_s_s", "rss_kb", "read_B", "write_B", "verdict", "assertions"
+      )
+      lines << ("-" * 158)
       report["scenarios"].each do |scenario|
+        values = scenario["values"] || {}
         median = scenario.dig("stats", "wall_s", "median")
-        ratio = scenario.dig("values", "wall_ratio_vs_s1")&.first
+        cpu_user = stats(values["cpu_user_s"])
+        cpu_system = stats(values["cpu_system_s"])
+        rss = stats(values["rss_peak_kb"])
+        read_bytes = stats(values["read_bytes"])
+        write_bytes = stats(values["write_bytes"])
+        cpu_user_text = cpu_user ? format("%.3f", cpu_user["median"]) : "unmeasured"
+        cpu_system_text = cpu_system ? format("%.3f", cpu_system["median"]) : "unmeasured"
+        rss_text = rss ? rss["median"].to_i.to_s : "unmeasured"
+        read_text = read_bytes ? read_bytes["median"].to_i.to_s : "unmeasured"
+        write_text = write_bytes ? write_bytes["median"].to_i.to_s : "unmeasured"
         passed = scenario["assertions"].count { |entry| entry["expectation"] == "pass" && entry["pass"] == true }
         expected = scenario["assertions"].count { |entry| entry["expectation"] == "pass" }
         known_gap = scenario["assertions"].count { |entry| entry["expectation"] == "known_gap" && entry["pass"] != true }
         counter = known_gap.positive? ? "#{passed}/#{expected} +#{known_gap} known_gap" : "#{passed}/#{expected}"
         lines << format(
-          "%-3s %-32s %5d %10s %10s %10s %s",
-          scenario["id"], scenario["name"], scenario["n"],
+          "%-4s %-24s %4d %9s %9s %9s %8s %10s %10s %8s %s",
+          scenario["id"], scenario["name"][0, 24], scenario["n"],
           median ? format("%.4f", median) : "null",
-          ratio ? format("%.4f", ratio) : "-",
+          cpu_user_text[0, 9],
+          cpu_system_text[0, 9],
+          rss_text[0, 8],
+          read_text[0, 10],
+          write_text[0, 10],
           scenario["status"] || (scenario["pass"] ? "PASS" : "FAIL"),
           counter
         )

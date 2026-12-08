@@ -1,0 +1,3943 @@
+{
+  "format": "celerite.bench-m9/1",
+  "generated_at": "2026-12-08T13:50:20Z",
+  "host": {
+    "platform": "x64-mingw-ucrt",
+    "ruby": "4.0.6",
+    "crystal": null,
+    "runs": 3,
+    "sample_ms": 50,
+    "root": "C:/Users/ShiningRay/projects/ShiningRay/celerite",
+    "collector": "win32-process-sampling",
+    "collector_coverage": "Windows: sampled process-tree lower bound at 50 ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.",
+    "git_head": "1abdf7a27703c395b11c3938972a7172d988250d"
+  },
+  "scenarios": [
+    {
+      "id": "S1",
+      "name": "bundle exec reference",
+      "definition": "bundle exec ruby app.rb on a celerite-materialized bundle; Bundler 4.0.24 baseline",
+      "command": [
+        "C:/Ruby40-x64/bin/ruby.exe",
+        "-S",
+        "bundle",
+        "exec",
+        "ruby",
+        "app.rb"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.390625,
+          "cpu_system_s": 0.421875,
+          "rss_peak_kb": 26084,
+          "read_bytes": 510654,
+          "write_bytes": 27,
+          "process_count": 2,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.8889574003405869,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 14,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-S",
+            "bundle",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-01.err"
+        },
+        {
+          "cpu_user_s": 0.296875,
+          "cpu_system_s": 0.46875,
+          "rss_peak_kb": 26424,
+          "read_bytes": 510654,
+          "write_bytes": 51,
+          "process_count": 2,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.8763342997990549,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 14,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-S",
+            "bundle",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-02.err"
+        },
+        {
+          "cpu_user_s": 0.28125,
+          "cpu_system_s": 0.46875,
+          "rss_peak_kb": 25964,
+          "read_bytes": 488345,
+          "write_bytes": 27,
+          "process_count": 2,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.8324008998461068,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 13,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-S",
+            "bundle",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s1-03.err"
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.8889574003405869,
+          0.8763342997990549,
+          0.8324008998461068
+        ],
+        "cpu_user_s": [
+          0.390625,
+          0.296875,
+          0.28125
+        ],
+        "cpu_system_s": [
+          0.421875,
+          0.46875,
+          0.46875
+        ],
+        "rss_peak_kb": [
+          26084,
+          26424,
+          25964
+        ],
+        "read_bytes": [
+          510654,
+          510654,
+          488345
+        ],
+        "write_bytes": [
+          27,
+          51,
+          27
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.8324008998461068,
+          "median": 0.8763342997990549,
+          "max": 0.8889574003405869
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.28125,
+          "median": 0.296875,
+          "max": 0.390625
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.421875,
+          "median": 0.46875,
+          "max": 0.46875
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 25964,
+          "median": 26084,
+          "max": 26424
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 488345,
+          "median": 510654,
+          "max": 510654
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 27,
+          "median": 27,
+          "max": 51
+        }
+      },
+      "assertions": [
+        {
+          "id": "S1.exit_zero",
+          "description": "every bundle exec run exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S1.stdout_parity",
+          "description": "app stdout is stable across runs",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[24, 24, 24] bytes"
+        },
+        {
+          "id": "S1.bundler_loaded",
+          "description": "bundle exec loads bundler/setup and defines Bundler",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[\"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\", \"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\", \"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\"]"
+        },
+        {
+          "id": "S1.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.390625, 0.296875, 0.28125], \"cpu_system_s\" => [0.421875, 0.46875, 0.46875], \"cpu_total_s\" => [0.8125, 0.765625, 0.75]}"
+        },
+        {
+          "id": "S1.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[26084, 26424, 25964]"
+        },
+        {
+          "id": "S1.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[510654, 510654, 488345]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S2",
+      "name": "direct runtime adapter",
+      "definition": "ruby -r assets/runtime/setup.rb app.rb with CELERITE_RUNTIME_ROOT/MANIFEST/LOCK_DIGEST",
+      "command": [
+        "C:/Ruby40-x64/bin/ruby.exe",
+        "-rC:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb",
+        "app.rb"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.09375,
+          "cpu_system_s": 0.109375,
+          "rss_peak_kb": 18080,
+          "read_bytes": 112873,
+          "write_bytes": 24,
+          "process_count": 1,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.22501940000802279,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-rC:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-01.err"
+        },
+        {
+          "cpu_user_s": 0.15625,
+          "cpu_system_s": 0.140625,
+          "rss_peak_kb": 18140,
+          "read_bytes": 112873,
+          "write_bytes": 24,
+          "process_count": 1,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.9261283995583653,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 6,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-rC:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-02.err"
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.09375,
+          "rss_peak_kb": 17940,
+          "read_bytes": 112873,
+          "write_bytes": 24,
+          "process_count": 1,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.21788610005751252,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Ruby40-x64/bin/ruby.exe",
+            "-rC:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s2-03.err"
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.22501940000802279,
+          0.9261283995583653,
+          0.21788610005751252
+        ],
+        "cpu_user_s": [
+          0.09375,
+          0.15625,
+          0.078125
+        ],
+        "cpu_system_s": [
+          0.109375,
+          0.140625,
+          0.09375
+        ],
+        "rss_peak_kb": [
+          18080,
+          18140,
+          17940
+        ],
+        "read_bytes": [
+          112873,
+          112873,
+          112873
+        ],
+        "write_bytes": [
+          24,
+          24,
+          24
+        ],
+        "wall_ratio_vs_s1": [
+          0.25677347110528503
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.21788610005751252,
+          "median": 0.22501940000802279,
+          "max": 0.9261283995583653
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.078125,
+          "median": 0.09375,
+          "max": 0.15625
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.09375,
+          "median": 0.109375,
+          "max": 0.140625
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 17940,
+          "median": 18080,
+          "max": 18140
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 112873,
+          "median": 112873,
+          "max": 112873
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 24,
+          "median": 24,
+          "max": 24
+        },
+        "wall_ratio_vs_s1": {
+          "n": 1,
+          "min": 0.25677347110528503,
+          "median": 0.25677347110528503,
+          "max": 0.25677347110528503
+        }
+      },
+      "assertions": [
+        {
+          "id": "S2.exit_zero",
+          "description": "every adapter run exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S2.stdout_byte_parity",
+          "description": "adapter app stdout is byte-identical to bundle exec",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "s1=24B s2=[24, 24, 24]"
+        },
+        {
+          "id": "S2.adapter_no_bundler",
+          "description": "adapter path does not load the real bundler/setup and any Bundler constant comes from the adapter shim",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[\"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\"]"
+        },
+        {
+          "id": "S2.wall_ratio_reported",
+          "description": "S2/S1 wall ratio is measured",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "0.2568"
+        },
+        {
+          "id": "S2.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.09375, 0.15625, 0.078125], \"cpu_system_s\" => [0.109375, 0.140625, 0.09375], \"cpu_total_s\" => [0.203125, 0.296875, 0.171875]}"
+        },
+        {
+          "id": "S2.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[18080, 18140, 17940]"
+        },
+        {
+          "id": "S2.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[112873, 112873, 112873]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S3",
+      "name": "celerite default exec",
+      "definition": "bin/celerite exec ruby app.rb (default path, post-task-525 runtime adapter preferred)",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "exec",
+        "ruby",
+        "app.rb"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.25,
+          "cpu_system_s": 0.3125,
+          "rss_peak_kb": 30696,
+          "read_bytes": 303884,
+          "write_bytes": 6579,
+          "process_count": 3,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.6766149001196027,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 11,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-01.err"
+        },
+        {
+          "cpu_user_s": 0.328125,
+          "cpu_system_s": 0.28125,
+          "rss_peak_kb": 30664,
+          "read_bytes": 287028,
+          "write_bytes": 6579,
+          "process_count": 3,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.6700035999529064,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 11,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-02.err"
+        },
+        {
+          "cpu_user_s": 0.375,
+          "cpu_system_s": 0.296875,
+          "rss_peak_kb": 30540,
+          "read_bytes": 287028,
+          "write_bytes": 6579,
+          "process_count": 3,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.8045124001801014,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 13,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "exec",
+            "ruby",
+            "app.rb"
+          ],
+          "stdout": "app:ok\r\nhello-from-gem\r\n",
+          "stderr": "",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s3-03.err"
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.6766149001196027,
+          0.6700035999529064,
+          0.8045124001801014
+        ],
+        "cpu_user_s": [
+          0.25,
+          0.328125,
+          0.375
+        ],
+        "cpu_system_s": [
+          0.3125,
+          0.28125,
+          0.296875
+        ],
+        "rss_peak_kb": [
+          30696,
+          30664,
+          30540
+        ],
+        "read_bytes": [
+          303884,
+          287028,
+          287028
+        ],
+        "write_bytes": [
+          6579,
+          6579,
+          6579
+        ],
+        "wall_ratio_vs_s1": [
+          0.7720967903170648
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.6700035999529064,
+          "median": 0.6766149001196027,
+          "max": 0.8045124001801014
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.25,
+          "median": 0.328125,
+          "max": 0.375
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.28125,
+          "median": 0.296875,
+          "max": 0.3125
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 30540,
+          "median": 30664,
+          "max": 30696
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 287028,
+          "median": 287028,
+          "max": 303884
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 6579,
+          "median": 6579,
+          "max": 6579
+        },
+        "wall_ratio_vs_s1": {
+          "n": 1,
+          "min": 0.7720967903170648,
+          "median": 0.7720967903170648,
+          "max": 0.7720967903170648
+        }
+      },
+      "assertions": [
+        {
+          "id": "S3.exit_zero",
+          "description": "every celerite exec run exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S3.stdout_byte_parity",
+          "description": "default exec app stdout is byte-identical to bundle exec",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "s1=24B s3=[24, 24, 24]"
+        },
+        {
+          "id": "S3.default_exec_uses_adapter",
+          "description": "default exec uses runtime adapter and does not load real bundler/setup.rb (post-task-525 default)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[\"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\"]"
+        },
+        {
+          "id": "S3.wall_ratio_reported",
+          "description": "S3/S1 wall ratio is measured",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "0.7721"
+        },
+        {
+          "id": "S3.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.25, 0.328125, 0.375], \"cpu_system_s\" => [0.3125, 0.28125, 0.296875], \"cpu_total_s\" => [0.5625, 0.609375, 0.671875]}"
+        },
+        {
+          "id": "S3.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[30696, 30664, 30540]"
+        },
+        {
+          "id": "S3.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[303884, 287028, 287028]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S4",
+      "name": "cold install",
+      "definition": "celerite install --local with an empty bundle path",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.734375,
+          "cpu_system_s": 0.78125,
+          "rss_peak_kb": 46724,
+          "read_bytes": 3688751,
+          "write_bytes": 307414,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.6978389001451433,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 26,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing hello 1.0.0\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=11 req_bytes=4580 resp_bytes=290597\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-01.err",
+          "manifest_present": true
+        },
+        {
+          "cpu_user_s": 0.546875,
+          "cpu_system_s": 0.84375,
+          "rss_peak_kb": 47152,
+          "read_bytes": 3688751,
+          "write_bytes": 307414,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.4283354999497533,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 22,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing hello 1.0.0\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=11 req_bytes=4580 resp_bytes=290597\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-02.err",
+          "manifest_present": true
+        },
+        {
+          "cpu_user_s": 0.53125,
+          "cpu_system_s": 0.734375,
+          "rss_peak_kb": 46900,
+          "read_bytes": 3688749,
+          "write_bytes": 307412,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.349214700050652,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 21,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing hello 1.0.0\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=11 req_bytes=4578 resp_bytes=290597\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s4-03.err",
+          "manifest_present": true
+        }
+      ],
+      "values": {
+        "wall_s": [
+          1.6978389001451433,
+          1.4283354999497533,
+          1.349214700050652
+        ],
+        "cpu_user_s": [
+          0.734375,
+          0.546875,
+          0.53125
+        ],
+        "cpu_system_s": [
+          0.78125,
+          0.84375,
+          0.734375
+        ],
+        "rss_peak_kb": [
+          46724,
+          47152,
+          46900
+        ],
+        "read_bytes": [
+          3688751,
+          3688751,
+          3688749
+        ],
+        "write_bytes": [
+          307414,
+          307414,
+          307412
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 1.349214700050652,
+          "median": 1.4283354999497533,
+          "max": 1.6978389001451433
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.53125,
+          "median": 0.546875,
+          "max": 0.734375
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.734375,
+          "median": 0.78125,
+          "max": 0.84375
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 46724,
+          "median": 46900,
+          "max": 47152
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 3688749,
+          "median": 3688751,
+          "max": 3688751
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 307412,
+          "median": 307414,
+          "max": 307414
+        }
+      },
+      "assertions": [
+        {
+          "id": "S4.exit_zero",
+          "description": "cold install exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S4.manifest_present",
+          "description": "cold install writes the runtime manifest",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[true, true, true]"
+        },
+        {
+          "id": "S4.wall_measured",
+          "description": "cold install wall is measured",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "n=3"
+        },
+        {
+          "id": "S4.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.734375, 0.546875, 0.53125], \"cpu_system_s\" => [0.78125, 0.84375, 0.734375], \"cpu_total_s\" => [1.515625, 1.390625, 1.265625]}"
+        },
+        {
+          "id": "S4.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[46724, 47152, 46900]"
+        },
+        {
+          "id": "S4.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[3688751, 3688751, 3688749]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S5",
+      "name": "no-change install",
+      "definition": "second celerite install --local after a completed install; default shape, observes exit 0, no Installing output and an untouched install root. The L168 0 Ruby / 0 RPC gate is S5d, not this scenario (task-513)",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.046875,
+          "cpu_system_s": 0.140625,
+          "rss_peak_kb": 17660,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.2163867000490427,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-01.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true,
+          "before": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "65d95da933540bca2a7c74feb67747ee49139b89ac7bdd47e39b312f35097767",
+            "mtime_digest": "87a6eb61df7ea3b6d03fca909d4a2d77811ea43ad6af0ae4087e9abfc7989791",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "e67db4ebb8736c217e5551df58e79fc8bd48a9f6d9b41fa2c801c27f0e2d077a",
+                "bytes": 852,
+                "mtime": 1796737760.570933
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737760.534524
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737760.4982464
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737760.4982464
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737760.5037298
+              }
+            }
+          },
+          "after": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "65d95da933540bca2a7c74feb67747ee49139b89ac7bdd47e39b312f35097767",
+            "mtime_digest": "87a6eb61df7ea3b6d03fca909d4a2d77811ea43ad6af0ae4087e9abfc7989791",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "e67db4ebb8736c217e5551df58e79fc8bd48a9f6d9b41fa2c801c27f0e2d077a",
+                "bytes": 852,
+                "mtime": 1796737760.570933
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737760.534524
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737760.4982464
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737760.4982464
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737760.5037298
+              }
+            }
+          }
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.109375,
+          "rss_peak_kb": 17512,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.20044510019943118,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-02.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true,
+          "before": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "34aefe35dbf7262b949f04ed5dd5d3e772feb33de944aacf2e759eba4c57e666",
+            "mtime_digest": "d79730677b538d74e10b037e64630ba9bb79fa528a40b2a8c3dec244b8c653f3",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "c2fede790a2433b9ff760be42521280314370450a2247d7e6c9d3d9a368a503e",
+                "bytes": 852,
+                "mtime": 1796737762.102295
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737762.0923414
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737762.0597851
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737762.0597851
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737762.0699291
+              }
+            }
+          },
+          "after": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "34aefe35dbf7262b949f04ed5dd5d3e772feb33de944aacf2e759eba4c57e666",
+            "mtime_digest": "d79730677b538d74e10b037e64630ba9bb79fa528a40b2a8c3dec244b8c653f3",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "c2fede790a2433b9ff760be42521280314370450a2247d7e6c9d3d9a368a503e",
+                "bytes": 852,
+                "mtime": 1796737762.102295
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737762.0923414
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737762.0597851
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737762.0597851
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737762.0699291
+              }
+            }
+          }
+        },
+        {
+          "cpu_user_s": 0.046875,
+          "cpu_system_s": 0.140625,
+          "rss_peak_kb": 17568,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.21157089993357658,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5-03.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true,
+          "before": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "52a77800ec725f7c45e8073d6728f9ebc081baa1038286f15e796f31e455ff8a",
+            "mtime_digest": "7c908e02adddfbe1f48e1f64e7a48a7f8e0b7a75617329356349461914fcaee1",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "3230f9fc4d66fe614d23a1498a2ed1c2ac716a23582545d31458491b030354db",
+                "bytes": 852,
+                "mtime": 1796737763.751253
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737763.743328
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737763.7022862
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737763.7098222
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737763.7182424
+              }
+            }
+          },
+          "after": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "52a77800ec725f7c45e8073d6728f9ebc081baa1038286f15e796f31e455ff8a",
+            "mtime_digest": "7c908e02adddfbe1f48e1f64e7a48a7f8e0b7a75617329356349461914fcaee1",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "3230f9fc4d66fe614d23a1498a2ed1c2ac716a23582545d31458491b030354db",
+                "bytes": 852,
+                "mtime": 1796737763.751253
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737763.743328
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737763.7022862
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737763.7098222
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737763.7182424
+              }
+            }
+          }
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.2163867000490427,
+          0.20044510019943118,
+          0.21157089993357658
+        ],
+        "cpu_user_s": [
+          0.046875,
+          0.078125,
+          0.046875
+        ],
+        "cpu_system_s": [
+          0.140625,
+          0.109375,
+          0.140625
+        ],
+        "rss_peak_kb": [
+          17660,
+          17512,
+          17568
+        ],
+        "read_bytes": [
+          1006032,
+          1006032,
+          1006032
+        ],
+        "write_bytes": [
+          4868,
+          4868,
+          4868
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.20044510019943118,
+          "median": 0.21157089993357658,
+          "max": 0.2163867000490427
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.046875,
+          "median": 0.046875,
+          "max": 0.078125
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.109375,
+          "median": 0.140625,
+          "max": 0.140625
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 17512,
+          "median": 17568,
+          "max": 17660
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 1006032,
+          "median": 1006032,
+          "max": 1006032
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 4868,
+          "median": 4868,
+          "max": 4868
+        }
+      },
+      "assertions": [
+        {
+          "id": "S5.exit_zero",
+          "description": "no-change install exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5.no_install_output",
+          "description": "no-change install prints no Installing step",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[false, false, false]"
+        },
+        {
+          "id": "S5.install_root_unchanged",
+          "description": "install root content and mtimes are unchanged",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[], [], []]"
+        },
+        {
+          "id": "S5.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.046875, 0.078125, 0.046875], \"cpu_system_s\" => [0.140625, 0.109375, 0.140625], \"cpu_total_s\" => [0.1875, 0.1875, 0.1875]}"
+        },
+        {
+          "id": "S5.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[17660, 17512, 17568]"
+        },
+        {
+          "id": "S5.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[1006032, 1006032, 1006032]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S5d",
+      "name": "default-path no-change install",
+      "definition": "same no-change install shape as S5 under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change install must stay 0 Ruby / 0 RPC",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.03125,
+          "cpu_system_s": 0.140625,
+          "rss_peak_kb": 17548,
+          "read_bytes": 1006104,
+          "write_bytes": 4872,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.2203387999907136,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-01.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          }
+        },
+        {
+          "cpu_user_s": 0.09375,
+          "cpu_system_s": 0.09375,
+          "rss_peak_kb": 17524,
+          "read_bytes": 1006104,
+          "write_bytes": 4872,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.2173293000087142,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-02.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          }
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.125,
+          "rss_peak_kb": 17528,
+          "read_bytes": 1006104,
+          "write_bytes": 4872,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.2103872001171112,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5d-03.err",
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          }
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.2203387999907136,
+          0.2173293000087142,
+          0.2103872001171112
+        ],
+        "cpu_user_s": [
+          0.03125,
+          0.09375,
+          0.078125
+        ],
+        "cpu_system_s": [
+          0.140625,
+          0.09375,
+          0.125
+        ],
+        "rss_peak_kb": [
+          17548,
+          17524,
+          17528
+        ],
+        "read_bytes": [
+          1006104,
+          1006104,
+          1006104
+        ],
+        "write_bytes": [
+          4872,
+          4872,
+          4872
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.2103872001171112,
+          "median": 0.2173293000087142,
+          "max": 0.2203387999907136
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.03125,
+          "median": 0.078125,
+          "max": 0.09375
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.09375,
+          "median": 0.125,
+          "max": 0.140625
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 17524,
+          "median": 17528,
+          "max": 17548
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 1006104,
+          "median": 1006104,
+          "max": 1006104
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 4872,
+          "median": 4872,
+          "max": 4872
+        }
+      },
+      "assertions": [
+        {
+          "id": "S5d.zero_rpc",
+          "description": "default-path no-change install performs 0 bridge RPC (L168)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+        },
+        {
+          "id": "S5d.zero_ruby_processes",
+          "description": "default-path no-change install spawns 0 Ruby processes (L168)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5d.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.03125, 0.09375, 0.078125], \"cpu_system_s\" => [0.140625, 0.09375, 0.125], \"cpu_total_s\" => [0.171875, 0.1875, 0.203125]}"
+        },
+        {
+          "id": "S5d.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[17548, 17524, 17528]"
+        },
+        {
+          "id": "S5d.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[1006104, 1006104, 1006104]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S5f",
+      "name": "no-change install (explicit fast path env)",
+      "definition": "same no-change install shape as S5 with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5d)",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.09375,
+          "cpu_system_s": 0.140625,
+          "rss_peak_kb": 17564,
+          "read_bytes": 1006104,
+          "write_bytes": 4980,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.21052940003573895,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "fast-path: install hit (digest=7c2dc07633d5)\nfast-path: install record (digest=7c2dc07633d5 nonce=2669da8b)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-01.err",
+          "seed_exit_code": 0,
+          "seed_fast_path": {
+            "hit": false,
+            "reason": "record",
+            "lines": [
+              "fast-path: install miss (record)",
+              "fast-path: install record (digest=7c2dc07633d5 nonce=52d65c24)"
+            ]
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: install hit (digest=7c2dc07633d5)",
+              "fast-path: install record (digest=7c2dc07633d5 nonce=2669da8b)"
+            ]
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.0625,
+          "cpu_system_s": 0.109375,
+          "rss_peak_kb": 17580,
+          "read_bytes": 1006104,
+          "write_bytes": 4980,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.20516490004956722,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "fast-path: install hit (digest=1356627249cc)\nfast-path: install record (digest=1356627249cc nonce=2dd688ce)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-02.err",
+          "seed_exit_code": 0,
+          "seed_fast_path": {
+            "hit": false,
+            "reason": "record",
+            "lines": [
+              "fast-path: install miss (record)",
+              "fast-path: install record (digest=1356627249cc nonce=d0f22c85)"
+            ]
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: install hit (digest=1356627249cc)",
+              "fast-path: install record (digest=1356627249cc nonce=2dd688ce)"
+            ]
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.125,
+          "rss_peak_kb": 17552,
+          "read_bytes": 1006104,
+          "write_bytes": 4980,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.2219209000468254,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "fast-path: install hit (digest=609188e1cd6c)\nfast-path: install record (digest=609188e1cd6c nonce=b0fd8e32)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5f-03.err",
+          "seed_exit_code": 0,
+          "seed_fast_path": {
+            "hit": false,
+            "reason": "record",
+            "lines": [
+              "fast-path: install miss (record)",
+              "fast-path: install record (digest=609188e1cd6c nonce=e026609b)"
+            ]
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: install hit (digest=609188e1cd6c)",
+              "fast-path: install record (digest=609188e1cd6c nonce=b0fd8e32)"
+            ]
+          },
+          "changed_paths": [],
+          "install_root_unchanged": true
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.21052940003573895,
+          0.20516490004956722,
+          0.2219209000468254
+        ],
+        "cpu_user_s": [
+          0.09375,
+          0.0625,
+          0.078125
+        ],
+        "cpu_system_s": [
+          0.140625,
+          0.109375,
+          0.125
+        ],
+        "rss_peak_kb": [
+          17564,
+          17580,
+          17552
+        ],
+        "read_bytes": [
+          1006104,
+          1006104,
+          1006104
+        ],
+        "write_bytes": [
+          4980,
+          4980,
+          4980
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.20516490004956722,
+          "median": 0.21052940003573895,
+          "max": 0.2219209000468254
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.0625,
+          "median": 0.078125,
+          "max": 0.09375
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.109375,
+          "median": 0.125,
+          "max": 0.140625
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 17552,
+          "median": 17564,
+          "max": 17580
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 1006104,
+          "median": 1006104,
+          "max": 1006104
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 4980,
+          "median": 4980,
+          "max": 4980
+        }
+      },
+      "assertions": [
+        {
+          "id": "S5f.exit_zero",
+          "description": "opt-in no-change install exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5f.fast_path_hit",
+          "description": "the opt-in install takes the fast path and prints the hit line",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[\"fast-path: install hit (digest=7c2dc07633d5)\", \"fast-path: install record (digest=7c2dc07633d5 nonce=2669da8b)\"], [\"fast-path: install hit (digest=1356627249cc)\", \"fast-path: install record (digest=1356627249cc nonce=2dd688ce)\"], [\"fast-path: install hit (digest=609188e1cd6c)\", \"fast-path: install record (digest=609188e1cd6c nonce=b0fd8e32)\"]]"
+        },
+        {
+          "id": "S5f.zero_rpc",
+          "description": "a fast-path no-change install performs 0 bridge RPC",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+        },
+        {
+          "id": "S5f.zero_ruby_processes",
+          "description": "a fast-path no-change install spawns 0 Ruby processes",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5f.install_root_unchanged",
+          "description": "install root content and mtimes are unchanged on the opt-in path",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[], [], []]"
+        },
+        {
+          "id": "S5f.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.09375, 0.0625, 0.078125], \"cpu_system_s\" => [0.140625, 0.109375, 0.125], \"cpu_total_s\" => [0.234375, 0.171875, 0.203125]}"
+        },
+        {
+          "id": "S5f.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[17564, 17580, 17552]"
+        },
+        {
+          "id": "S5f.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[1006104, 1006104, 1006104]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S5l",
+      "name": "default-path no-change lock",
+      "definition": "same no-change lock shape as S2f under the real product default: the fast path is on by default (disable only with CELERITE_FAST_PATH=0 / CELERITE_EVAL_CACHE=0), so a no-change lock must stay 0 Ruby / 0 RPC",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "lock"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.0625,
+          "cpu_system_s": 0.03125,
+          "rss_peak_kb": 16104,
+          "read_bytes": 355146,
+          "write_bytes": 5190,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.08387769991531968,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 2,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5l-01/Gemfile.lock\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-01.err",
+          "seed_exit_code": 0,
+          "first_lock_exit_code": 0,
+          "first_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.03125,
+          "cpu_system_s": 0.078125,
+          "rss_peak_kb": 15916,
+          "read_bytes": 355146,
+          "write_bytes": 5190,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.09128219960257411,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 2,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5l-02/Gemfile.lock\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-02.err",
+          "seed_exit_code": 0,
+          "first_lock_exit_code": 0,
+          "first_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.0625,
+          "cpu_system_s": 0.03125,
+          "rss_peak_kb": 16440,
+          "read_bytes": 355146,
+          "write_bytes": 5190,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.08665460022166371,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 2,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5l-03/Gemfile.lock\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5l-03.err",
+          "seed_exit_code": 0,
+          "first_lock_exit_code": 0,
+          "first_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.08387769991531968,
+          0.09128219960257411,
+          0.08665460022166371
+        ],
+        "cpu_user_s": [
+          0.0625,
+          0.03125,
+          0.0625
+        ],
+        "cpu_system_s": [
+          0.03125,
+          0.078125,
+          0.03125
+        ],
+        "rss_peak_kb": [
+          16104,
+          15916,
+          16440
+        ],
+        "read_bytes": [
+          355146,
+          355146,
+          355146
+        ],
+        "write_bytes": [
+          5190,
+          5190,
+          5190
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.08387769991531968,
+          "median": 0.08665460022166371,
+          "max": 0.09128219960257411
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.03125,
+          "median": 0.0625,
+          "max": 0.0625
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.03125,
+          "median": 0.03125,
+          "max": 0.078125
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 15916,
+          "median": 16104,
+          "max": 16440
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 355146,
+          "median": 355146,
+          "max": 355146
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 5190,
+          "median": 5190,
+          "max": 5190
+        }
+      },
+      "assertions": [
+        {
+          "id": "S5l.exit_zero",
+          "description": "two consecutive no-change lock runs exit 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[0, 0], [0, 0], [0, 0]]"
+        },
+        {
+          "id": "S5l.lock_bytes_unchanged",
+          "description": "the lock file bytes are unchanged across the no-change lock",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"]]"
+        },
+        {
+          "id": "S5l.zero_rpc",
+          "description": "default-path no-change lock performs 0 bridge RPC (L168)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[{\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}, {\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}, {\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}]"
+        },
+        {
+          "id": "S5l.zero_ruby_processes",
+          "description": "default-path no-change lock spawns 0 Ruby processes (L168)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5l.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.0625, 0.03125, 0.0625], \"cpu_system_s\" => [0.03125, 0.078125, 0.03125], \"cpu_total_s\" => [0.09375, 0.109375, 0.09375]}"
+        },
+        {
+          "id": "S5l.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[16104, 15916, 16440]"
+        },
+        {
+          "id": "S5l.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[355146, 355146, 355146]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S5lf",
+      "name": "no-change lock (explicit fast path env)",
+      "definition": "same no-change lock shape as S2f with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5l)",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "lock"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.015625,
+          "cpu_system_s": 0.046875,
+          "rss_peak_kb": 16516,
+          "read_bytes": 355162,
+          "write_bytes": 5237,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.13989829970523715,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 3,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5lf-01/Gemfile.lock\n",
+          "stderr": "fast-path: lock hit (digest=a1629772410c)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-01.err",
+          "seed_exit_code": 0,
+          "mint_lock_exit_code": 0,
+          "mint_lock_fast_path": {
+            "hit": false,
+            "reason": "verdict:certificate-command",
+            "lines": [
+              "fast-path: lock miss (verdict:certificate-command)"
+            ]
+          },
+          "mint_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: lock hit (digest=a1629772410c)"
+            ]
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.0625,
+          "cpu_system_s": 0.03125,
+          "rss_peak_kb": 16464,
+          "read_bytes": 355162,
+          "write_bytes": 5237,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.1627217000350356,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 3,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5lf-02/Gemfile.lock\n",
+          "stderr": "fast-path: lock hit (digest=d3ab96fa6989)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-02.err",
+          "seed_exit_code": 0,
+          "mint_lock_exit_code": 0,
+          "mint_lock_fast_path": {
+            "hit": false,
+            "reason": "verdict:certificate-command",
+            "lines": [
+              "fast-path: lock miss (verdict:certificate-command)"
+            ]
+          },
+          "mint_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: lock hit (digest=d3ab96fa6989)"
+            ]
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        },
+        {
+          "cpu_user_s": 0.03125,
+          "cpu_system_s": 0.046875,
+          "rss_peak_kb": 16532,
+          "read_bytes": 355162,
+          "write_bytes": 5237,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.09762310003861785,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 2,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "lock"
+          ],
+          "stdout": "Writing lockfile to C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s5lf-03/Gemfile.lock\n",
+          "stderr": "fast-path: lock hit (digest=dfde5f01acbf)\nbridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s5lf-03.err",
+          "seed_exit_code": 0,
+          "mint_lock_exit_code": 0,
+          "mint_lock_fast_path": {
+            "hit": false,
+            "reason": "verdict:certificate-command",
+            "lines": [
+              "fast-path: lock miss (verdict:certificate-command)"
+            ]
+          },
+          "mint_lock_bridge": {
+            "procs": 1,
+            "rpc": 1
+          },
+          "bridge": {
+            "procs": 0,
+            "rpc": 0
+          },
+          "fast_path": {
+            "hit": true,
+            "reason": null,
+            "lines": [
+              "fast-path: lock hit (digest=dfde5f01acbf)"
+            ]
+          },
+          "lock_sha256_seeded": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_sha256_after": "f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b",
+          "lock_bytes_unchanged": true
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.13989829970523715,
+          0.1627217000350356,
+          0.09762310003861785
+        ],
+        "cpu_user_s": [
+          0.015625,
+          0.0625,
+          0.03125
+        ],
+        "cpu_system_s": [
+          0.046875,
+          0.03125,
+          0.046875
+        ],
+        "rss_peak_kb": [
+          16516,
+          16464,
+          16532
+        ],
+        "read_bytes": [
+          355162,
+          355162,
+          355162
+        ],
+        "write_bytes": [
+          5237,
+          5237,
+          5237
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.09762310003861785,
+          "median": 0.13989829970523715,
+          "max": 0.1627217000350356
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.015625,
+          "median": 0.03125,
+          "max": 0.0625
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.03125,
+          "median": 0.046875,
+          "max": 0.046875
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 16464,
+          "median": 16516,
+          "max": 16532
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 355162,
+          "median": 355162,
+          "max": 355162
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 5237,
+          "median": 5237,
+          "max": 5237
+        }
+      },
+      "assertions": [
+        {
+          "id": "S5lf.exit_zero",
+          "description": "the opt-in no-change lock exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[0, 0], [0, 0], [0, 0]]"
+        },
+        {
+          "id": "S5lf.lock_bytes_unchanged",
+          "description": "the lock file bytes are unchanged on the opt-in lock path",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"]]"
+        },
+        {
+          "id": "S5lf.fast_path_hit",
+          "description": "the opt-in no-change lock takes the fast path and prints the hit line",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[{\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=a1629772410c)\"]}}, {\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=d3ab96fa6989)\"]}}, {\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=dfde5f01acbf)\"]}}]"
+        },
+        {
+          "id": "S5lf.zero_rpc",
+          "description": "a fast-path no-change lock performs 0 bridge RPC",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+        },
+        {
+          "id": "S5lf.zero_ruby_processes",
+          "description": "a fast-path no-change lock spawns 0 Ruby processes",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S5lf.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.015625, 0.0625, 0.03125], \"cpu_system_s\" => [0.046875, 0.03125, 0.046875], \"cpu_total_s\" => [0.0625, 0.09375, 0.078125]}"
+        },
+        {
+          "id": "S5lf.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[16516, 16464, 16532]"
+        },
+        {
+          "id": "S5lf.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[355162, 355162, 355162]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S6",
+      "name": "native extension install + load",
+      "definition": "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 1.515625,
+          "cpu_system_s": 1.71875,
+          "rss_peak_kb": 253756,
+          "read_bytes": 20818447,
+          "write_bytes": 335175,
+          "process_count": 16,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 3.8346937000751495,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 58,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing native-two 1.0.0 with native extensions\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=12 req_bytes=6298 resp_bytes=290949\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-01.err",
+          "extension_artifacts": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-01/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so"
+          ],
+          "load_exit_code": 0,
+          "load_stdout": "native=NativeTwo\r\nspec=native-two-1.0.0\r\n",
+          "load_stderr": "",
+          "load_stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-load-01.out"
+        },
+        {
+          "cpu_user_s": 1.703125,
+          "cpu_system_s": 2.03125,
+          "rss_peak_kb": 259780,
+          "read_bytes": 21047913,
+          "write_bytes": 337429,
+          "process_count": 24,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 4.04543050006032,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 60,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing native-two 1.0.0 with native extensions\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=12 req_bytes=6298 resp_bytes=290949\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-02.err",
+          "extension_artifacts": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-02/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so"
+          ],
+          "load_exit_code": 0,
+          "load_stdout": "native=NativeTwo\r\nspec=native-two-1.0.0\r\n",
+          "load_stderr": "",
+          "load_stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-load-02.out"
+        },
+        {
+          "cpu_user_s": 1.703125,
+          "cpu_system_s": 1.1875,
+          "rss_peak_kb": 253740,
+          "read_bytes": 22393722,
+          "write_bytes": 336409,
+          "process_count": 17,
+          "ruby_process_count": 2,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 4.034769599791616,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 60,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Installing native-two 1.0.0 with native extensions\nUpdating files in vendor/cache\nBundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=1 rpc=12 req_bytes=6298 resp_bytes=290949\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-03.err",
+          "extension_artifacts": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-03/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so"
+          ],
+          "load_exit_code": 0,
+          "load_stdout": "native=NativeTwo\r\nspec=native-two-1.0.0\r\n",
+          "load_stderr": "",
+          "load_stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s6-load-03.out"
+        }
+      ],
+      "values": {
+        "wall_s": [
+          3.8346937000751495,
+          4.04543050006032,
+          4.034769599791616
+        ],
+        "cpu_user_s": [
+          1.515625,
+          1.703125,
+          1.703125
+        ],
+        "cpu_system_s": [
+          1.71875,
+          2.03125,
+          1.1875
+        ],
+        "rss_peak_kb": [
+          253756,
+          259780,
+          253740
+        ],
+        "read_bytes": [
+          20818447,
+          21047913,
+          22393722
+        ],
+        "write_bytes": [
+          335175,
+          337429,
+          336409
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 3.8346937000751495,
+          "median": 4.034769599791616,
+          "max": 4.04543050006032
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 1.515625,
+          "median": 1.703125,
+          "max": 1.703125
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 1.1875,
+          "median": 1.71875,
+          "max": 2.03125
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 253740,
+          "median": 253756,
+          "max": 259780
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 20818447,
+          "median": 21047913,
+          "max": 22393722
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 335175,
+          "median": 336409,
+          "max": 337429
+        }
+      },
+      "assertions": [
+        {
+          "id": "S6.install_exit_zero",
+          "description": "native install exits 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0]"
+        },
+        {
+          "id": "S6.extension_artifact",
+          "description": "a .so/.dll extension artifact exists in the install root",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[\"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-01/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\", \"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-02/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\", \"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-03/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\"]"
+        },
+        {
+          "id": "S6.manifest_load_parity",
+          "description": "celerite exec manifest load matches the bundle exec reference",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "reference=\"native=NativeTwo\\nspec=native-two-1.0.0\""
+        },
+        {
+          "id": "S6.wall_measured",
+          "description": "native install wall is measured",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "n=3"
+        },
+        {
+          "id": "S6.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [1.515625, 1.703125, 1.703125], \"cpu_system_s\" => [1.71875, 2.03125, 1.1875], \"cpu_total_s\" => [3.234375, 3.734375, 2.890625]}"
+        },
+        {
+          "id": "S6.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[253756, 259780, 253740]"
+        },
+        {
+          "id": "S6.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[20818447, 21047913, 22393722]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S7",
+      "name": "failure recovery",
+      "definition": "checksum-tampered gem and truncated archive must fail non-zero with no residue, then a restored retry installs",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.5,
+          "cpu_system_s": 0.765625,
+          "rss_peak_kb": 46120,
+          "read_bytes": 3535813,
+          "write_bytes": 293814,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.2989514996297657,
+          "exit_code": 37,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 20,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "",
+          "stderr": "Bundler found mismatched checksums. This is a potential security risk.\nhello (1.0.0)\nsha256=64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4\n    from the lockfile CHECKSUMS at Gemfile.lock:14:17\nhello (1.0.0)\nsha256=d2d62dba6458ef5cce6c6373b4fa86590ae06d1a333cf83a5cca90aaa5d11885\nfrom the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-01/vendor/cache/hello-1.0.0.gem\n\nTo resolve this issue you can either:\n1. remove the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-01/vendor/cache/hello-1.0.0.gem\n  2. run `bundle install`\nor if you are sure that the new checksum from the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-01/vendor/cache/hello-1.0.0.gem\nis correct:\n  1. remove the matching checksum in Gemfile.lock:14:17\n  2. run `bundle install`\n\nTo ignore checksum security warnings, disable checksum validation with\n  `bundle config set --local disable_checksum_validation true`\nbridge: procs=1 rpc=6 req_bytes=1015 resp_bytes=290214\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-01.err",
+          "installed": null,
+          "corrupt_exit_code": 1,
+          "corrupt_stdout": "",
+          "corrupt_stderr": "Exception while verifying C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-01/vendor/cache\\hello-1.0.0.gem\r\nend of file reached in C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-01/vendor/cache\\hello-1.0.0.gem\nbridge: procs=1 rpc=6 req_bytes=1010 resp_bytes=290083\n",
+          "retry_exit_codes": [
+            0,
+            0
+          ]
+        },
+        {
+          "cpu_user_s": 0.640625,
+          "cpu_system_s": 0.515625,
+          "rss_peak_kb": 45244,
+          "read_bytes": 3521441,
+          "write_bytes": 293814,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.2348623001016676,
+          "exit_code": 37,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 19,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "",
+          "stderr": "Bundler found mismatched checksums. This is a potential security risk.\nhello (1.0.0)\nsha256=64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4\n    from the lockfile CHECKSUMS at Gemfile.lock:14:17\nhello (1.0.0)\nsha256=d2d62dba6458ef5cce6c6373b4fa86590ae06d1a333cf83a5cca90aaa5d11885\nfrom the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-02/vendor/cache/hello-1.0.0.gem\n\nTo resolve this issue you can either:\n1. remove the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-02/vendor/cache/hello-1.0.0.gem\n  2. run `bundle install`\nor if you are sure that the new checksum from the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-02/vendor/cache/hello-1.0.0.gem\nis correct:\n  1. remove the matching checksum in Gemfile.lock:14:17\n  2. run `bundle install`\n\nTo ignore checksum security warnings, disable checksum validation with\n  `bundle config set --local disable_checksum_validation true`\nbridge: procs=1 rpc=6 req_bytes=1015 resp_bytes=290214\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-02.err",
+          "installed": null,
+          "corrupt_exit_code": 1,
+          "corrupt_stdout": "",
+          "corrupt_stderr": "Exception while verifying C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-02/vendor/cache\\hello-1.0.0.gem\r\nend of file reached in C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-02/vendor/cache\\hello-1.0.0.gem\nbridge: procs=1 rpc=6 req_bytes=1010 resp_bytes=290083\n",
+          "retry_exit_codes": [
+            0,
+            0
+          ]
+        },
+        {
+          "cpu_user_s": 0.59375,
+          "cpu_system_s": 1.171875,
+          "rss_peak_kb": 44668,
+          "read_bytes": 3521441,
+          "write_bytes": 293814,
+          "process_count": 2,
+          "ruby_process_count": 1,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 1.9751749001443386,
+          "exit_code": 37,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 30,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "",
+          "stderr": "Bundler found mismatched checksums. This is a potential security risk.\nhello (1.0.0)\nsha256=64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4\n    from the lockfile CHECKSUMS at Gemfile.lock:14:17\nhello (1.0.0)\nsha256=d2d62dba6458ef5cce6c6373b4fa86590ae06d1a333cf83a5cca90aaa5d11885\nfrom the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-03/vendor/cache/hello-1.0.0.gem\n\nTo resolve this issue you can either:\n1. remove the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-03/vendor/cache/hello-1.0.0.gem\n  2. run `bundle install`\nor if you are sure that the new checksum from the gem at\nC:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-checksum-03/vendor/cache/hello-1.0.0.gem\nis correct:\n  1. remove the matching checksum in Gemfile.lock:14:17\n  2. run `bundle install`\n\nTo ignore checksum security warnings, disable checksum validation with\n  `bundle config set --local disable_checksum_validation true`\nbridge: procs=1 rpc=6 req_bytes=1015 resp_bytes=290214\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s7-checksum-03.err",
+          "installed": null,
+          "corrupt_exit_code": 1,
+          "corrupt_stdout": "",
+          "corrupt_stderr": "Exception while verifying C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-03/vendor/cache\\hello-1.0.0.gem\r\nend of file reached in C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s7-corrupt-03/vendor/cache\\hello-1.0.0.gem\nbridge: procs=1 rpc=6 req_bytes=1010 resp_bytes=290083\n",
+          "retry_exit_codes": [
+            0,
+            0
+          ]
+        }
+      ],
+      "values": {
+        "wall_s": [
+          1.2989514996297657,
+          1.2348623001016676,
+          1.9751749001443386
+        ],
+        "cpu_user_s": [
+          0.5,
+          0.640625,
+          0.59375
+        ],
+        "cpu_system_s": [
+          0.765625,
+          0.515625,
+          1.171875
+        ],
+        "rss_peak_kb": [
+          46120,
+          45244,
+          44668
+        ],
+        "read_bytes": [
+          3535813,
+          3521441,
+          3521441
+        ],
+        "write_bytes": [
+          293814,
+          293814,
+          293814
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 1.2348623001016676,
+          "median": 1.2989514996297657,
+          "max": 1.9751749001443386
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.5,
+          "median": 0.59375,
+          "max": 0.640625
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.515625,
+          "median": 0.765625,
+          "max": 1.171875
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 44668,
+          "median": 45244,
+          "max": 46120
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 3521441,
+          "median": 3521441,
+          "max": 3535813
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 293814,
+          "median": 293814,
+          "max": 293814
+        }
+      },
+      "assertions": [
+        {
+          "id": "S7.checksum_rejected",
+          "description": "a checksum-tampered vendor/cache gem is rejected non-zero",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[37, 37, 37]"
+        },
+        {
+          "id": "S7.corrupt_rejected",
+          "description": "a truncated gem archive is rejected non-zero",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[1, 1, 1]"
+        },
+        {
+          "id": "S7.failure_cleanup",
+          "description": "failed installs leave no installed hello gem/spec",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[true, true, true, true, true, true]"
+        },
+        {
+          "id": "S7.retry_succeeds",
+          "description": "restored gem retries exit 0",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[0, 0, 0, 0, 0, 0]"
+        },
+        {
+          "id": "S7.retry_content",
+          "description": "retried install contains the original hello content",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[\"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\"]"
+        },
+        {
+          "id": "S7.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.5, 0.640625, 0.59375], \"cpu_system_s\" => [0.765625, 0.515625, 1.171875], \"cpu_total_s\" => [1.265625, 1.15625, 1.765625]}"
+        },
+        {
+          "id": "S7.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[46120, 45244, 44668]"
+        },
+        {
+          "id": "S7.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[3535813, 3521441, 3521441]"
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "S8",
+      "name": "disk writes",
+      "definition": "cold install vs no-change install: install-root digest + mtime digest + WriteTransferCount lower bound",
+      "command": [
+        "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+        "install",
+        "--local"
+      ],
+      "n": 3,
+      "measured": true,
+      "status": "PASS",
+      "unmeasured": [],
+      "notes": [],
+      "samples": [
+        {
+          "cpu_user_s": 0.0625,
+          "cpu_system_s": 0.125,
+          "rss_peak_kb": 17528,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.22574769984930754,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-01.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-01.err",
+          "unchanged": true,
+          "changed_paths": [],
+          "first": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "f51b66e82cd3759b849c4740101b5d013ef3420d1b67fe4ee40e140a7818e141",
+            "mtime_digest": "7dd02a8a44032da403a056bcf6502bbd7871565346c80906862965cdc529f087",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "df31152288bfce2880f05307395b6856ab5b6dd54fc50db596b43be64379eb7c",
+                "bytes": 852,
+                "mtime": 1796737816.5084217
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737816.4883795
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737816.443966
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737816.4525015
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737816.4608164
+              }
+            }
+          },
+          "second": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "f51b66e82cd3759b849c4740101b5d013ef3420d1b67fe4ee40e140a7818e141",
+            "mtime_digest": "7dd02a8a44032da403a056bcf6502bbd7871565346c80906862965cdc529f087",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "df31152288bfce2880f05307395b6856ab5b6dd54fc50db596b43be64379eb7c",
+                "bytes": 852,
+                "mtime": 1796737816.5084217
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737816.4883795
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737816.443966
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737816.4525015
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737816.4608164
+              }
+            }
+          },
+          "cold_exit_code": 0,
+          "cold_wall_s": 1.5366859999485314,
+          "cold_write_bytes": 307414,
+          "cold_read_bytes": 3688751,
+          "nochange_write_bytes": 4868
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.125,
+          "rss_peak_kb": 17600,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.23015990015119314,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-02.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-02.err",
+          "unchanged": true,
+          "changed_paths": [],
+          "first": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "f87e165f1c2b799d623d63a3495a2f0bae6ee80b4f00a7fdf4f7a51e997f4e9c",
+            "mtime_digest": "f47b6518ecb9b994f37d05bc3ca89ade99d6359803a2c18de5861e81e86a0bf5",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "3e375797c9394a9a039b499ed400f7153e169fb4b4d7a425b3da3c4965c73eb9",
+                "bytes": 852,
+                "mtime": 1796737818.0955067
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737818.0803823
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737818.048842
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737818.048842
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737818.0628293
+              }
+            }
+          },
+          "second": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "f87e165f1c2b799d623d63a3495a2f0bae6ee80b4f00a7fdf4f7a51e997f4e9c",
+            "mtime_digest": "f47b6518ecb9b994f37d05bc3ca89ade99d6359803a2c18de5861e81e86a0bf5",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "3e375797c9394a9a039b499ed400f7153e169fb4b4d7a425b3da3c4965c73eb9",
+                "bytes": 852,
+                "mtime": 1796737818.0955067
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737818.0803823
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737818.048842
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737818.048842
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737818.0628293
+              }
+            }
+          },
+          "cold_exit_code": 0,
+          "cold_wall_s": 1.3263178998604417,
+          "cold_write_bytes": 307412,
+          "cold_read_bytes": 3688749,
+          "nochange_write_bytes": 4868
+        },
+        {
+          "cpu_user_s": 0.078125,
+          "cpu_system_s": 0.125,
+          "rss_peak_kb": 17624,
+          "read_bytes": 1006032,
+          "write_bytes": 4868,
+          "process_count": 1,
+          "ruby_process_count": 0,
+          "unmeasured": [],
+          "collector": "win32-process-sampling",
+          "coverage": "sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree",
+          "wall_s": 0.22771239979192615,
+          "exit_code": 0,
+          "timed_out": false,
+          "sample_ms": 50,
+          "samples": 4,
+          "command": [
+            "C:/Users/ShiningRay/projects/ShiningRay/celerite/bin/celerite.exe",
+            "install",
+            "--local"
+          ],
+          "stdout": "Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into `./vendor/bundle`\n",
+          "stderr": "bridge: procs=0 rpc=0 req_bytes=0 resp_bytes=0\n",
+          "stdout_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-03.out",
+          "stderr_path": "C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/logs/s8-nochange-03.err",
+          "unchanged": true,
+          "changed_paths": [],
+          "first": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "e7dff6b470ff25cdfb1d04396c0715fb0b28e4887bc062fde8d9199fb18bff9c",
+            "mtime_digest": "52b77c86f3168d4d42addc802273ce8b090638ae1636a1e3f6f4431660674033",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "af607de45afc8686dfe5afc0b52170bf3b9730bd8bd8a0c4649af38e9a4412c5",
+                "bytes": 852,
+                "mtime": 1796737819.688425
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737819.6766
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737819.6384206
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737819.6384206
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737819.6525116
+              }
+            }
+          },
+          "second": {
+            "exists": true,
+            "file_count": 5,
+            "bytes": 5524,
+            "digest": "e7dff6b470ff25cdfb1d04396c0715fb0b28e4887bc062fde8d9199fb18bff9c",
+            "mtime_digest": "52b77c86f3168d4d42addc802273ce8b090638ae1636a1e3f6f4431660674033",
+            "files": {
+              "ruby/4.0.0/.celerite-runtime-manifest.json": {
+                "sha256": "af607de45afc8686dfe5afc0b52170bf3b9730bd8bd8a0c4649af38e9a4412c5",
+                "bytes": 852,
+                "mtime": 1796737819.688425
+              },
+              "ruby/4.0.0/.celerite-runtime-manifest.lock": {
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "bytes": 0,
+                "mtime": 1796737819.6766
+              },
+              "ruby/4.0.0/cache/hello-1.0.0.gem": {
+                "sha256": "64df3a55fdfeaf8e8a10df221d1df3d065b2388ec4b16820f6ae06a277928bb4",
+                "bytes": 4096,
+                "mtime": 1796737819.6384206
+              },
+              "ruby/4.0.0/gems/hello-1.0.0/lib/hello.rb": {
+                "sha256": "21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04",
+                "bytes": 66,
+                "mtime": 1796737819.6384206
+              },
+              "ruby/4.0.0/specifications/hello-1.0.0.gemspec": {
+                "sha256": "2fba030a0965550bff25eee0974b2e7643883a204ed76319cb220a7c0c385ebe",
+                "bytes": 510,
+                "mtime": 1796737819.6525116
+              }
+            }
+          },
+          "cold_exit_code": 0,
+          "cold_wall_s": 1.3490720996633172,
+          "cold_write_bytes": 307414,
+          "cold_read_bytes": 3688751,
+          "nochange_write_bytes": 4868
+        }
+      ],
+      "values": {
+        "wall_s": [
+          0.22574769984930754,
+          0.23015990015119314,
+          0.22771239979192615
+        ],
+        "cpu_user_s": [
+          0.0625,
+          0.078125,
+          0.078125
+        ],
+        "cpu_system_s": [
+          0.125,
+          0.125,
+          0.125
+        ],
+        "rss_peak_kb": [
+          17528,
+          17600,
+          17624
+        ],
+        "read_bytes": [
+          1006032,
+          1006032,
+          1006032
+        ],
+        "write_bytes": [
+          4868,
+          4868,
+          4868
+        ],
+        "cold_write_bytes": [
+          307414,
+          307412,
+          307414
+        ]
+      },
+      "stats": {
+        "wall_s": {
+          "n": 3,
+          "min": 0.22574769984930754,
+          "median": 0.22771239979192615,
+          "max": 0.23015990015119314
+        },
+        "cpu_user_s": {
+          "n": 3,
+          "min": 0.0625,
+          "median": 0.078125,
+          "max": 0.078125
+        },
+        "cpu_system_s": {
+          "n": 3,
+          "min": 0.125,
+          "median": 0.125,
+          "max": 0.125
+        },
+        "rss_peak_kb": {
+          "n": 3,
+          "min": 17528,
+          "median": 17600,
+          "max": 17624
+        },
+        "read_bytes": {
+          "n": 3,
+          "min": 1006032,
+          "median": 1006032,
+          "max": 1006032
+        },
+        "write_bytes": {
+          "n": 3,
+          "min": 4868,
+          "median": 4868,
+          "max": 4868
+        },
+        "cold_write_bytes": {
+          "n": 3,
+          "min": 307412,
+          "median": 307414,
+          "max": 307414
+        }
+      },
+      "assertions": [
+        {
+          "id": "S8.cold_install_wrote_root",
+          "description": "cold install writes a non-empty install root",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[5, 5, 5]"
+        },
+        {
+          "id": "S8.nochange_no_rewrite",
+          "description": "no-change install leaves install-root content and mtimes unchanged",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[[], [], []]"
+        },
+        {
+          "id": "S8.nochange_write_lower_bound",
+          "description": "no-change WriteTransferCount lower bound does not exceed cold install",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[4868, 4868, 4868]"
+        },
+        {
+          "id": "S8.io_measured",
+          "description": "WriteTransferCount was sampled",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "measured"
+        },
+        {
+          "id": "S8.cpu_measured",
+          "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "{\"cpu_user_s\" => [0.0625, 0.078125, 0.078125], \"cpu_system_s\" => [0.125, 0.125, 0.125], \"cpu_total_s\" => [0.1875, 0.203125, 0.203125]}"
+        },
+        {
+          "id": "S8.rss_measured",
+          "description": "RSS peak KiB was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[17528, 17600, 17624]"
+        },
+        {
+          "id": "S8.io_read_measured",
+          "description": "read_bytes was sampled (> 0)",
+          "expectation": "pass",
+          "pass": true,
+          "detail": "[1006032, 1006032, 1006032]"
+        }
+      ],
+      "pass": true
+    }
+  ],
+  "assertions": {
+    "passed": 82,
+    "known_gap": 0,
+    "failed": 0,
+    "unexpected_pass": 0,
+    "items": [
+      {
+        "id": "S1.exit_zero",
+        "description": "every bundle exec run exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S1.stdout_parity",
+        "description": "app stdout is stable across runs",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[24, 24, 24] bytes"
+      },
+      {
+        "id": "S1.bundler_loaded",
+        "description": "bundle exec loads bundler/setup and defines Bundler",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[\"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\", \"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\", \"loaded=true\\nbundler=1\\nprobe_json={\\\"loaded_feature\\\":true,\\\"bundler_defined\\\":\\\"constant\\\",\\\"setup_source_file\\\":\\\"C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-4.0.24/lib/bundler.rb\\\",\\\"setup_source_line\\\":153}\"]"
+      },
+      {
+        "id": "S1.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.390625, 0.296875, 0.28125], \"cpu_system_s\" => [0.421875, 0.46875, 0.46875], \"cpu_total_s\" => [0.8125, 0.765625, 0.75]}"
+      },
+      {
+        "id": "S1.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[26084, 26424, 25964]"
+      },
+      {
+        "id": "S1.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[510654, 510654, 488345]"
+      },
+      {
+        "id": "S2.exit_zero",
+        "description": "every adapter run exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S2.stdout_byte_parity",
+        "description": "adapter app stdout is byte-identical to bundle exec",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "s1=24B s2=[24, 24, 24]"
+      },
+      {
+        "id": "S2.adapter_no_bundler",
+        "description": "adapter path does not load the real bundler/setup and any Bundler constant comes from the adapter shim",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[\"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\"]"
+      },
+      {
+        "id": "S2.wall_ratio_reported",
+        "description": "S2/S1 wall ratio is measured",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "0.2568"
+      },
+      {
+        "id": "S2.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.09375, 0.15625, 0.078125], \"cpu_system_s\" => [0.109375, 0.140625, 0.09375], \"cpu_total_s\" => [0.203125, 0.296875, 0.171875]}"
+      },
+      {
+        "id": "S2.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[18080, 18140, 17940]"
+      },
+      {
+        "id": "S2.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[112873, 112873, 112873]"
+      },
+      {
+        "id": "S3.exit_zero",
+        "description": "every celerite exec run exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S3.stdout_byte_parity",
+        "description": "default exec app stdout is byte-identical to bundle exec",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "s1=24B s3=[24, 24, 24]"
+      },
+      {
+        "id": "S3.default_exec_uses_adapter",
+        "description": "default exec uses runtime adapter and does not load real bundler/setup.rb (post-task-525 default)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[\"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\", \"loaded=false defined=\\\"constant\\\" setup=\\\"C:/Users/ShiningRay/projects/ShiningRay/celerite/assets/runtime/setup.rb\\\":567 shim_owned=true\"]"
+      },
+      {
+        "id": "S3.wall_ratio_reported",
+        "description": "S3/S1 wall ratio is measured",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "0.7721"
+      },
+      {
+        "id": "S3.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.25, 0.328125, 0.375], \"cpu_system_s\" => [0.3125, 0.28125, 0.296875], \"cpu_total_s\" => [0.5625, 0.609375, 0.671875]}"
+      },
+      {
+        "id": "S3.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[30696, 30664, 30540]"
+      },
+      {
+        "id": "S3.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[303884, 287028, 287028]"
+      },
+      {
+        "id": "S4.exit_zero",
+        "description": "cold install exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S4.manifest_present",
+        "description": "cold install writes the runtime manifest",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[true, true, true]"
+      },
+      {
+        "id": "S4.wall_measured",
+        "description": "cold install wall is measured",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "n=3"
+      },
+      {
+        "id": "S4.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.734375, 0.546875, 0.53125], \"cpu_system_s\" => [0.78125, 0.84375, 0.734375], \"cpu_total_s\" => [1.515625, 1.390625, 1.265625]}"
+      },
+      {
+        "id": "S4.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[46724, 47152, 46900]"
+      },
+      {
+        "id": "S4.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[3688751, 3688751, 3688749]"
+      },
+      {
+        "id": "S5.exit_zero",
+        "description": "no-change install exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5.no_install_output",
+        "description": "no-change install prints no Installing step",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[false, false, false]"
+      },
+      {
+        "id": "S5.install_root_unchanged",
+        "description": "install root content and mtimes are unchanged",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[], [], []]"
+      },
+      {
+        "id": "S5.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.046875, 0.078125, 0.046875], \"cpu_system_s\" => [0.140625, 0.109375, 0.140625], \"cpu_total_s\" => [0.1875, 0.1875, 0.1875]}"
+      },
+      {
+        "id": "S5.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[17660, 17512, 17568]"
+      },
+      {
+        "id": "S5.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[1006032, 1006032, 1006032]"
+      },
+      {
+        "id": "S5d.zero_rpc",
+        "description": "default-path no-change install performs 0 bridge RPC (L168)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+      },
+      {
+        "id": "S5d.zero_ruby_processes",
+        "description": "default-path no-change install spawns 0 Ruby processes (L168)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5d.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.03125, 0.09375, 0.078125], \"cpu_system_s\" => [0.140625, 0.09375, 0.125], \"cpu_total_s\" => [0.171875, 0.1875, 0.203125]}"
+      },
+      {
+        "id": "S5d.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[17548, 17524, 17528]"
+      },
+      {
+        "id": "S5d.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[1006104, 1006104, 1006104]"
+      },
+      {
+        "id": "S5f.exit_zero",
+        "description": "opt-in no-change install exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5f.fast_path_hit",
+        "description": "the opt-in install takes the fast path and prints the hit line",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[\"fast-path: install hit (digest=7c2dc07633d5)\", \"fast-path: install record (digest=7c2dc07633d5 nonce=2669da8b)\"], [\"fast-path: install hit (digest=1356627249cc)\", \"fast-path: install record (digest=1356627249cc nonce=2dd688ce)\"], [\"fast-path: install hit (digest=609188e1cd6c)\", \"fast-path: install record (digest=609188e1cd6c nonce=b0fd8e32)\"]]"
+      },
+      {
+        "id": "S5f.zero_rpc",
+        "description": "a fast-path no-change install performs 0 bridge RPC",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+      },
+      {
+        "id": "S5f.zero_ruby_processes",
+        "description": "a fast-path no-change install spawns 0 Ruby processes",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5f.install_root_unchanged",
+        "description": "install root content and mtimes are unchanged on the opt-in path",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[], [], []]"
+      },
+      {
+        "id": "S5f.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.09375, 0.0625, 0.078125], \"cpu_system_s\" => [0.140625, 0.109375, 0.125], \"cpu_total_s\" => [0.234375, 0.171875, 0.203125]}"
+      },
+      {
+        "id": "S5f.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[17564, 17580, 17552]"
+      },
+      {
+        "id": "S5f.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[1006104, 1006104, 1006104]"
+      },
+      {
+        "id": "S5l.exit_zero",
+        "description": "two consecutive no-change lock runs exit 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[0, 0], [0, 0], [0, 0]]"
+      },
+      {
+        "id": "S5l.lock_bytes_unchanged",
+        "description": "the lock file bytes are unchanged across the no-change lock",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"]]"
+      },
+      {
+        "id": "S5l.zero_rpc",
+        "description": "default-path no-change lock performs 0 bridge RPC (L168)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[{\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}, {\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}, {\"first\" => {\"procs\" => 1, \"rpc\" => 1}, \"second\" => {\"procs\" => 0, \"rpc\" => 0}}]"
+      },
+      {
+        "id": "S5l.zero_ruby_processes",
+        "description": "default-path no-change lock spawns 0 Ruby processes (L168)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5l.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.0625, 0.03125, 0.0625], \"cpu_system_s\" => [0.03125, 0.078125, 0.03125], \"cpu_total_s\" => [0.09375, 0.109375, 0.09375]}"
+      },
+      {
+        "id": "S5l.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[16104, 15916, 16440]"
+      },
+      {
+        "id": "S5l.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[355146, 355146, 355146]"
+      },
+      {
+        "id": "S5lf.exit_zero",
+        "description": "the opt-in no-change lock exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[0, 0], [0, 0], [0, 0]]"
+      },
+      {
+        "id": "S5lf.lock_bytes_unchanged",
+        "description": "the lock file bytes are unchanged on the opt-in lock path",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"], [\"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\", \"f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b\"]]"
+      },
+      {
+        "id": "S5lf.fast_path_hit",
+        "description": "the opt-in no-change lock takes the fast path and prints the hit line",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[{\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=a1629772410c)\"]}}, {\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=d3ab96fa6989)\"]}}, {\"mint\" => {\"hit\" => false, \"reason\" => \"verdict:certificate-command\", \"lines\" => [\"fast-path: lock miss (verdict:certificate-command)\"]}, \"measured\" => {\"hit\" => true, \"reason\" => nil, \"lines\" => [\"fast-path: lock hit (digest=dfde5f01acbf)\"]}}]"
+      },
+      {
+        "id": "S5lf.zero_rpc",
+        "description": "a fast-path no-change lock performs 0 bridge RPC",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[{\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}, {\"procs\" => 0, \"rpc\" => 0}]"
+      },
+      {
+        "id": "S5lf.zero_ruby_processes",
+        "description": "a fast-path no-change lock spawns 0 Ruby processes",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S5lf.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.015625, 0.0625, 0.03125], \"cpu_system_s\" => [0.046875, 0.03125, 0.046875], \"cpu_total_s\" => [0.0625, 0.09375, 0.078125]}"
+      },
+      {
+        "id": "S5lf.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[16516, 16464, 16532]"
+      },
+      {
+        "id": "S5lf.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[355162, 355162, 355162]"
+      },
+      {
+        "id": "S6.install_exit_zero",
+        "description": "native install exits 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0]"
+      },
+      {
+        "id": "S6.extension_artifact",
+        "description": "a .so/.dll extension artifact exists in the install root",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[\"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-01/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\", \"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-02/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\", \"C:/Users/ShiningRay/projects/ShiningRay/celerite/.tmp-t625/scratch/s6-03/vendor/bundle/ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so\"]"
+      },
+      {
+        "id": "S6.manifest_load_parity",
+        "description": "celerite exec manifest load matches the bundle exec reference",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "reference=\"native=NativeTwo\\nspec=native-two-1.0.0\""
+      },
+      {
+        "id": "S6.wall_measured",
+        "description": "native install wall is measured",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "n=3"
+      },
+      {
+        "id": "S6.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [1.515625, 1.703125, 1.703125], \"cpu_system_s\" => [1.71875, 2.03125, 1.1875], \"cpu_total_s\" => [3.234375, 3.734375, 2.890625]}"
+      },
+      {
+        "id": "S6.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[253756, 259780, 253740]"
+      },
+      {
+        "id": "S6.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[20818447, 21047913, 22393722]"
+      },
+      {
+        "id": "S7.checksum_rejected",
+        "description": "a checksum-tampered vendor/cache gem is rejected non-zero",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[37, 37, 37]"
+      },
+      {
+        "id": "S7.corrupt_rejected",
+        "description": "a truncated gem archive is rejected non-zero",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[1, 1, 1]"
+      },
+      {
+        "id": "S7.failure_cleanup",
+        "description": "failed installs leave no installed hello gem/spec",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[true, true, true, true, true, true]"
+      },
+      {
+        "id": "S7.retry_succeeds",
+        "description": "restored gem retries exit 0",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[0, 0, 0, 0, 0, 0]"
+      },
+      {
+        "id": "S7.retry_content",
+        "description": "retried install contains the original hello content",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[\"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\", \"module Hello\\n  def self.greet\\n    \\\"hello-from-gem\\\"\\n  end\\nend\\n\"]"
+      },
+      {
+        "id": "S7.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.5, 0.640625, 0.59375], \"cpu_system_s\" => [0.765625, 0.515625, 1.171875], \"cpu_total_s\" => [1.265625, 1.15625, 1.765625]}"
+      },
+      {
+        "id": "S7.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[46120, 45244, 44668]"
+      },
+      {
+        "id": "S7.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[3535813, 3521441, 3521441]"
+      },
+      {
+        "id": "S8.cold_install_wrote_root",
+        "description": "cold install writes a non-empty install root",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[5, 5, 5]"
+      },
+      {
+        "id": "S8.nochange_no_rewrite",
+        "description": "no-change install leaves install-root content and mtimes unchanged",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[[], [], []]"
+      },
+      {
+        "id": "S8.nochange_write_lower_bound",
+        "description": "no-change WriteTransferCount lower bound does not exceed cold install",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[4868, 4868, 4868]"
+      },
+      {
+        "id": "S8.io_measured",
+        "description": "WriteTransferCount was sampled",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "measured"
+      },
+      {
+        "id": "S8.cpu_measured",
+        "description": "CPU user+system seconds were sampled (positive sum or explicit numeric sample)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "{\"cpu_user_s\" => [0.0625, 0.078125, 0.078125], \"cpu_system_s\" => [0.125, 0.125, 0.125], \"cpu_total_s\" => [0.1875, 0.203125, 0.203125]}"
+      },
+      {
+        "id": "S8.rss_measured",
+        "description": "RSS peak KiB was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[17528, 17600, 17624]"
+      },
+      {
+        "id": "S8.io_read_measured",
+        "description": "read_bytes was sampled (> 0)",
+        "expectation": "pass",
+        "pass": true,
+        "detail": "[1006032, 1006032, 1006032]"
+      }
+    ]
+  },
+  "known_gaps": [],
+  "measured": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S5d",
+    "S5f",
+    "S5l",
+    "S5lf",
+    "S6",
+    "S7",
+    "S8"
+  ],
+  "unmeasured": [],
+  "passed": true,
+  "contract": {
+    "satisfied": true,
+    "violations": []
+  }
+}

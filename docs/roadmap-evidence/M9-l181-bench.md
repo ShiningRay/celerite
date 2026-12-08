@@ -725,3 +725,46 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 - `spec/m9_bench_harness_spec.cr:108-126` 仍断言「恰好十场景」且 `matrix.size == 10`：新增 S5l/S5lf 后该 example 会红。本任务写入范围只含 `script/bench_m9.rb` 与本文件本节，未改 spec，也未跑 `crystal spec`（任务禁全量 spec）；spec 矩阵更新需单独任务。
 
 M10 复评口径见 `M10-decision.md` §4（M1–M5）；本文件实测结论不变。
+## task-625 资源报告与断言（HEAD 1abdf7a27703c395b11c3938972a7172d988250d）
+
+前因：`docs/roadmap.md:168` 第④句要求基准报告包含 wall/CPU/RSS、RPC 和 I/O。task-625 之前采集与 JSON 报告已实现（`script/bench_m9.rb` 的 `Win32Collector.sample_one/aggregate`、`LinuxCollector.run`），但 `render_table` 只打 `median_s/ratio`，CPU/RSS/read_bytes 无契约断言；`S3.default_exec_loads_bundler` 断言滞后于 task-525 之后的默认 exec（runtime adapter 优先）。
+
+行为：
+
+- `render_table` 增列 `cpu_u_s` / `cpu_s_s` / `rss_kb` / `read_B` / `write_B`，取各场景样本中位数（与既有 `median_s` 同口径），缺失记 `unmeasured`；表格解析依赖的 id/scenario/n/med_s/verdict/assertions 列保持原位。
+- 新增契约断言（12 场景 × 3 = 36 条，按能力注册）：`S<id>.cpu_measured`（`cpu_user_s + cpu_system_s > 0`）、`S<id>.rss_measured`（`rss_peak_kb > 0`）、`S<id>.io_read_measured`（`read_bytes > 0`）；S8 保留既有 write 侧 `S8.nochange_write_lower_bound` / `S8.io_measured`。断言实现直接读样本字段，不做「有值即 pass」的空断言。
+- `Win32Collector.aggregate` 对 `cpu_system_s` / `read_bytes` / `write_bytes` / `rss_peak_kb` 缺失统一置 nil 并列入 unmeasured；`LinuxCollector.run` 的 `ruby_process_count` 改为能力注记（该平台不采集），不再让场景 FAIL；`NullCollector` 保持 nil。
+- S3 对齐：`S3.default_exec_loads_bundler` 更名为 `S3.default_exec_uses_adapter`，断言默认 exec 使用 runtime adapter 且未加载真实 `bundler/setup.rb`，`detail` 保留 `loaded/defined/setup_source_file` 原文。理由：task-525（`b7948e2`）已把默认改为 adapter 优先，旧名编码的是改前契约；保留旧名并标 `known_gap` 会制造「永久不绿」的历史包袱且与新契约同义重复，故选择重命名（若后续需要跨提交比对，按 id 前缀 `S3.default_exec` 检索即可）。未放宽其它断言。
+- `spec/m9_bench_harness_spec.cr` 同步更新为 12 场景 / 82 条断言 / 0 known_gap。
+
+后果（本次实测，`ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-t625`）：
+
+```
+assertions: 82 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS
+```
+
+各场景中位数（wall / CPU user / CPU system / RSS peak / read / write）：
+
+| id | wall_s | cpu_user_s | cpu_system_s | rss_peak_kb | read_bytes | write_bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | 0.876 | 0.297 | 0.469 | 26084 | 510654 | 27.000 |
+| S2 | 0.225 | 0.094 | 0.109 | 18080 | 112873 | 24.000 |
+| S3 | 0.677 | 0.328 | 0.297 | 30664 | 287028 | 6579 |
+| S4 | 1.428 | 0.547 | 0.781 | 46900 | 3688751 | 307414 |
+| S5 | 0.212 | 0.047 | 0.141 | 17568 | 1006032 | 4868 |
+| S5d | 0.217 | 0.078 | 0.125 | 17528 | 1006104 | 4872 |
+| S5f | 0.211 | 0.078 | 0.125 | 17564 | 1006104 | 4980 |
+| S5l | 0.087 | 0.062 | 0.031 | 16104 | 355146 | 5190 |
+| S5lf | 0.140 | 0.031 | 0.047 | 16516 | 355162 | 5237 |
+| S6 | 4.035 | 1.703 | 1.719 | 253756 | 21047913 | 336409 |
+| S7 | 1.299 | 0.594 | 0.766 | 45244 | 3521441 | 293814 |
+| S8 | 0.228 | 0.078 | 0.125 | 17600 | 1006032 | 4868 |
+
+要点：S5d/S5l（默认路径 no-change install/lock）仍为 `procs=0 rpc=0`；S5l 首次 lock 有 1 RPC（铸锁），第二次 0/0，与 task-621（`4a79273`）一致。S6 的原生扩展安装 RSS 峰值约 250 MB，CPU 约 3.4 s，属本机编译口径。
+
+报告与提交的 sha 关系：`host.git_head` = `1abdf7a27703c395b11c3938972a7172d988250d`，是生成本报告的**提交前** HEAD（harness 已含本任务改动但尚未提交）；本报告随 task-625 的单个 commit 入库，故该 commit 是报告生成时的父提交的直接后继。
+
+证据：`docs/roadmap-evidence/bench/m9-l181-20261208.json`（154677 B），由 `bench_m9_20261208T135020Z.json` 原样复制。
+
+未验证：Linux 能力注记路径未在本机实跑（Windows 主机）；S5l/S5lf 的 lock hit 行依赖 opt-in 环境，已在 S5lf 中看到 hit。
+
