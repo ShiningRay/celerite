@@ -175,7 +175,7 @@ module Celerite
       remote = PluginGemfile.primary_source(gemfile_path)
       index_path = PluginCommands.index_path(gemfile_path)
       # Reference resolves the inferred plugin inside `Plugin.gemfile_install`,
-      # whose definition allows remote/cached sources only — but only once a
+      # whose definition allows remote/cached sources only 鈥?but only once a
       # plugin actually registered a source; with no plugin loaded the same
       # lookup runs with local sources allowed (source/rubygems.rb:122-136).
       remote_only = !PluginCommands.sources(index_path).empty?
@@ -274,7 +274,7 @@ module Celerite
       definition.ensure_lockfile_readable!
       config = definition.config
       # `install --standalone` without an explicit path (and without `--local`)
-      # installs into `./bundle` for this run only — the reference uses
+      # installs into `./bundle` for this run only 鈥?the reference uses
       # `set_command_option :path, "bundle"` (cli/install.rb L112-114), which
       # never reaches `.bundle/config`.
       standalone_requested = rest.any? { |a| a == "--standalone" || a.starts_with?("--standalone=") }
@@ -522,7 +522,7 @@ module Celerite
           expanded = File.expand_path(target_rbconfig, Dir.current)
           unless File.file?(expanded)
             # `cli/install.rb:24` passes the path straight to
-            # `Gem.set_target_rbconfig` (rubygems_integration.rb:34 — rubygems/target_rbconfig.rb:37), which loads it immediately. A
+            # `Gem.set_target_rbconfig` (rubygems_integration.rb:34 鈥?rubygems/target_rbconfig.rb:37), which loads it immediately. A
             # missing file raises LoadError before anything is resolved or
             # written, so stdout stays empty, no lockfile is produced, and
             # friendly-errors prints the ERROR REPORT TEMPLATE (exit 1).
@@ -692,6 +692,7 @@ module Celerite
         resolution.autoheal_locked_edges = local_install_needed || definition.config["frozen"] == true
         specs = resolution.resolve!(reuse, verify_locked_compat: verify_locked_compat)
         installer.ensure_specs_are_compatible!(specs)
+        verify_vendor_cache_checksums!(definition, specs, resolution)
 
         previous_versions = definition.lockfile_exists? ? definition.lockfile!.specs.to_h { |s| {s.name, s.version} } : {} of String => String
         # --force reinstalls already-installed gems (no "Fetching" lines for
@@ -1027,7 +1028,7 @@ module Celerite
           # records each locked spec's dependency edges, and a lockfile written
           # without them (Bundler's locked specs never carry edges,
           # `lazy_specification.rb:26-39`) would otherwise be reused unchanged
-          # forever — `check_lockfile` (`definition.rb:973-1014`) cannot see the
+          # forever 鈥?`check_lockfile` (`definition.rb:973-1014`) cannot see the
           # gap. Refresh the edges of the locked specs fetched in this run from
           # their real gemspecs, keeping every locked version. Runs before the
           # lockfile is written and does not touch the pending/install flow.
@@ -1110,7 +1111,7 @@ module Celerite
           end
         end
 
-        # Plugin lifecycle hook (architecture 閹?.2); no-op without plugins.
+        # Plugin lifecycle hook (architecture 闁?.2); no-op without plugins.
         # The reference runs `gem_after_install` from inside the installer once
         # per spec whose install just finished (`parallel_installer.rb:217`),
         # including specs that were already installed and the running Bundler's
@@ -1243,7 +1244,7 @@ module Celerite
           text = resolution.generated_lockfile.to_lock
           existing = File.file?(definition.lockfile_path) ? File.read(definition.lockfile_path) : nil
           # Reference parity: install leaves the lockfile untouched when the
-          # semantic content is unchanged — formatting-only deltas (BUNDLED
+          # semantic content is unchanged 鈥?formatting-only deltas (BUNDLED
           # WITH indent across profiles) do not trigger a rewrite. A locked
           # reuse also preserves an existing Bundler self-checksum when the
           # explicit-evaluation path has no cache path to regenerate it; this
@@ -1768,6 +1769,76 @@ module Celerite
       configured.is_a?(String) && configured.empty?
     end
 
+    # task-628: `refresh_app_cache` runs on every install while `vendor/cache`
+    # exists and is not frozen. On a warm bundle there is nothing to install,
+    # so the check `Installer#install` performs on a freshly materialized
+    # package never ran; the refresh then copied the correct package from
+    # `<install_root>/cache` over a tampered `vendor/cache` file and exited 0.
+    # The reference rejects that disagreement (`ChecksumMismatchError`, status
+    # 37) before any install work, so verify the on-disk package against the
+    # lockfile CHECKSUMS entry before the refresh can rewrite it. Matching
+    # entries keep the legitimate refresh semantics; a lock without CHECKSUMS
+    # keeps its accepting path (`m9_local_checksum_spec.cr` task-483).
+    private def self.verify_vendor_cache_checksums!(definition : Definition, specs : Array(Resolution::ResolvedSpec), _resolution : Resolution) : Nil
+      return if definition.config["disable_checksum_validation"] == true
+      return unless definition.lockfile_exists?
+      entries = definition.lockfile!.checksums
+      return if entries.empty?
+      cache_dir = app_cache_path(definition)
+      return unless Dir.exists?(cache_dir)
+
+      specs.each do |spec|
+        next unless spec.source_type == "GEM"
+        platform = spec.platform
+        entry = entries.find do |candidate|
+          next false unless candidate.name == spec.name && candidate.version == spec.version.to_s
+          candidate_platform = candidate.platform
+          if candidate_platform.nil? || candidate_platform == "ruby"
+            platform.nil? || platform == "ruby"
+          else
+            candidate_platform == platform
+          end
+        end
+        next unless entry
+        digest = entry.checksums.compact_map { |raw| Checksum.normalize_hex(raw) }.first?
+        next unless digest
+
+        gem_path = File.join(cache_dir, "#{spec.full_name}.gem")
+        next unless File.file?(gem_path)
+        actual = Checksum.file_sha256_hex(gem_path)
+        next if actual == digest
+
+        lock_name = "#{spec.name} (#{spec.version})"
+        raise LockfileChecksumMismatchError.new(
+          lock_name,
+          digest,
+          actual,
+          gem_path.gsub('\\', "/"),
+          lockfile_checksum_location(definition, spec.name, spec.version.to_s, platform, digest))
+      end
+    end
+
+    private def self.lockfile_checksum_location(definition : Definition, name : String, version : String, platform : String?, digest : String) : String
+      path = definition.lockfile_path
+      display = lockfile_display_path(path)
+      return display unless File.file?(path)
+      suffix = (platform.nil? || platform == "ruby") ? "" : "-#{platform}"
+      prefix = "  #{name} (#{version}#{suffix})"
+      File.read(path).each_line.with_index(1) do |line, number|
+        next unless line.starts_with?(prefix)
+        offset = line.index("sha256=#{digest}")
+        return "#{display}:#{number}:#{offset + 1}" if offset
+      end
+      display
+    end
+
+    private def self.lockfile_display_path(path : String) : String
+      normalized = path.gsub('\\', "/")
+      current = Dir.current.gsub('\\', "/")
+      prefix = current.ends_with?("/") ? current : "#{current}/"
+      normalized.starts_with?(prefix) ? normalized[prefix.size..] : normalized
+    end
+
     private def self.refresh_app_cache?(definition : Definition, frozen : Bool, rest : Array(String)) : Bool
       Dir.exists?(app_cache_path(definition)) && !frozen && !rest.includes?("--no-cache")
     end
@@ -1815,7 +1886,7 @@ module Celerite
       cache_arg = flag_value(rest, "--cache-path") if rest.any? { |a| a == "--cache-path" || a.starts_with?("--cache-path=") }
       # `Bundler.app_cache` = `Pathname.new(custom_path || root).join(cache_path)`
       # (bundler.rb:340-343), and `cache_path` defaults to "vendor/cache"
-      # (settings.rb:304-306) — both resolve against the Gemfile root, never the
+      # (settings.rb:304-306) 鈥?both resolve against the Gemfile root, never the
       # invocation cwd. `CLI::Cache#run` installs a `--cache-path` flag as a
       # command-option setting (cli/cache.rb:11), so the flag wins over the
       # configured/env value, and `runtime.rb:115` prints the raw setting.
@@ -1824,7 +1895,7 @@ module Celerite
       cache_label = cache_arg || (configured_cache.nil? || configured_cache.empty? ? "vendor/cache" : configured_cache)
       cache_target = File.expand_path(cache_label, gemfile_root)
 
-      # `cache` always runs the install pipeline (reference `CLI::Cache#run` → `CLI::Install`); `--no-install` only suppresses unpacking the gems.
+      # `cache` always runs the install pipeline (reference `CLI::Cache#run` 鈫?`CLI::Install`); `--no-install` only suppresses unpacking the gems.
       code = install(stdout, stderr, install_args_from_cache(rest), no_install: rest.includes?("--no-install"), cli_arguments: false, refresh_cache: false)
       return code if code != 0
 
@@ -1891,7 +1962,7 @@ module Celerite
             # directory name instead of one gem's name.
             dir_name = File.basename(source_path)
             destination = File.join(cache_target, dir_name)
-            # `rm_rf` then `cp_r("<src>/.", dest)` — the reference replaces the
+            # `rm_rf` then `cp_r("<src>/.", dest)` 鈥?the reference replaces the
             # whole directory rather than merging into a stale copy.
             FileUtils.rm_rf(destination)
             Dir.mkdir_p(destination)
@@ -2645,7 +2716,7 @@ module Celerite
     # target; celerite spawns, so it must forward the same signals to avoid
     # orphaning the child. The child is forwarded the signal and celerite
     # reports 128+signo, matching the shell-observed `$?` (the wait-status
-    # encoding differs: WIFEXITED here vs the reference's WIFSIGNALED — the same
+    # encoding differs: WIFEXITED here vs the reference's WIFSIGNALED 鈥?the same
     # accepted tradeoff as SIGINT/task-503).
     #
     # task-511: the traps are installed *before* the spawn. Previously a signal
@@ -2666,7 +2737,7 @@ module Celerite
         # and `pending` are shared between that fiber and this one. Crystal's
         # default scheduler is cooperative and single-threaded, so the handler
         # can only observe `child` before the spawn (it records `pending`) or
-        # after the assignment (it forwards directly) — never a torn value — and
+        # after the assignment (it forwards directly) 鈥?never a torn value 鈥?and
         # both branches are consumed below, so a signal is never forwarded
         # twice. `pending` is a single slot: if several distinct signals arrive
         # before the spawn, each overwrites the previous one and only the last
@@ -2810,14 +2881,14 @@ module Celerite
       header = Bytes.new(4)
       read = File.open(path, "rb") { |io| io.read(header) }
       return false if read < 2
-      # PE/COFF (MZ) — Windows executables
+      # PE/COFF (MZ) 鈥?Windows executables
       return true if header[0] == 0x4D && header[1] == 0x5A
       return false if read < 4
-      # ELF — Linux executables
+      # ELF 鈥?Linux executables
       if header[0] == 0x7F && header[1] == 0x45 && header[2] == 0x4C && header[3] == 0x46
         return true
       end
-      # Mach-O 32/64 and fat variants — macOS executables
+      # Mach-O 32/64 and fat variants 鈥?macOS executables
       mach_o = {0xCE, 0xCF, 0xCA, 0xBE}.any? do |first|
         header[0] == first && header[1] == 0xFA
       end
@@ -2861,7 +2932,7 @@ module Celerite
     end
 
     # Reference parity: install leaves the lockfile untouched when the
-    # semantic content is unchanged — formatting-only deltas (BUNDLED WITH
+    # semantic content is unchanged 鈥?formatting-only deltas (BUNDLED WITH
     # indent across profiles) do not trigger a rewrite. Comparison strips
     # blank lines, the BUNDLED WITH heading and its version line.
     private def self.semantic_content(text : String) : String
@@ -3085,7 +3156,7 @@ module Celerite
           bindir = "bin" if bindir.empty?
           # `Bundler.bin_path` memoizes and mkdir_p's on first use (bundler.rb:120-126),
           # which the installer reaches only once a spec with executables is at
-          # hand (installer.rb:121-130) — so a missing gem never leaves `bin/` behind.
+          # hand (installer.rb:121-130) 鈥?so a missing gem never leaves `bin/` behind.
           Dir.mkdir_p(target)
           exists = [] of String
           executables.each do |executable|

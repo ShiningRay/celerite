@@ -182,3 +182,16 @@ detail 原文（JSON 报告）：
 - `README.md` 只有 234 行且无 `CELERITE_FAST_PATH`，任务书所指 `README.md:386` 不存在，未改 README（如实披露）。
 - `docs/roadmap.md:168` 未勾选（任务明确留给下一步）。
 - hanlin-t620 审计原文未在本仓库检出，第 4.3 节 D2/D3/D4/D6/D7/D9 的「满足」沿用 lead 派单结论。
+
+## 10. task-628 默认路径篡改 vendor/cache 的静默修复（P0）
+
+- 缺陷：暖安装树（无待装 gem）且 `vendor/cache/<gem>.gem` 被同名异字节篡改时，默认 env 的 `celerite install --local` 退出 0，且 `refresh_app_cache` 把 `<install_root>/cache` 内的正确包复制回 `vendor/cache`（实测 SHA-256 `ba7ecb44…` → `6a877929…`）。参考语义与 task-483 的既有校验应为 exit 37，且不得改写篡改字节。
+- 根因链：
+  1. `src/celerite/install_fast_path.cr:224-228`、`:571-605`：`app_cache_incomplete_reason` 发现 lock CHECKSUMS 与 vendor/cache 实际摘要不符，返回 `app-cache:sha256:<full_name>`，快路径正确 miss。
+  2. miss 后进入兼容路径；暖树 `specs` 全部已安装，`Installer#install` 在 `src/celerite/installer.cr:275` 直接返回 false，故 `verified_package_checksum`（`:222-233`）从未执行——校验缺口出现在「无待装 gem」而非快路径。
+  3. `src/celerite/cli/commands_install.cr:1219-1221` 的 `refresh_app_cache` 在 vendor/cache 存在且非 frozen 时无条件运行；`:1732-1768` 从 `<install_root>/cache` 复制 gem，覆盖篡改文件后 exit 0。
+- 修法：`src/celerite/cli/commands_install.cr` 在 `resolution.resolve!` 后新增 `verify_vendor_cache_checksums!`，遍历 GEM spec 的 lock `CHECKSUMS` sha256 条目，对 `<app_cache>/<full_name>.gem` 现算摘要；不符即抛 `LockfileChecksumMismatchError`（status 37），不改写文件。`disable_checksum_validation` 与无 CHECKSUMS 锁保持原语义；快路径命中条件未改，暖无篡改仍 0/0。
+- 父红/子绿：`spec/m9_local_checksum_spec.cr` 新增 2 例（task-628）。父 `b8bbe36`（仅回退 src 修复）`2 examples, 2 failures`，均 `Expected: 37 / got: 0`；子树 `5 examples, 0 failures, 0 errors`。`CELERITE_FAST_PATH=0` 同场景同断言。**诚实披露**：本机父提交上 `CELERITE_FAST_PATH=0` 与 `CELERITE_EVAL_CACHE=0` 同样是 exit 0 + 静默修复，任务书所述「=0 已 exit 37」未复现；修法因此覆盖默认与关闭两条路径。
+- bench：`ruby script/bench_m9.rb --runs 1` → `assertions: 82 passed / 0 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`；S5d 5/5、S5l 7/7、S7 8/8 均 PASS（contract 内零 Ruby 进程断言）。
+- 门禁：`crystal tool format --check src spec`、`ruby script/compat-claims-index --check`（320 claims）、`git diff --check`、`shards build` 均 exit 0。
+- 未验证：全量 `crystal spec`；`spec/m8_install_fast_path_spec.cr` 未整跑（只跑 m9 全 5 例 + bench）；Linux/macOS/第二 ABI 未跑。

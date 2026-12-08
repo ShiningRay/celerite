@@ -172,4 +172,78 @@ describe "M9 task-483 vendor/cache lockfile CHECKSUMS" do
       end
     end
   end
+
+  # task-628: a warm bundle (nothing left to install) whose `vendor/cache`
+  # package was modified in place. `refresh_app_cache` used to copy the
+  # install tree's package over it and exit 0; the reference exits 37 and
+  # leaves the bytes alone.
+  it "task-628 rejects a tampered warm vendor/cache and leaves it untouched" do
+    digest = Celerite::Checksum.file_sha256_hex(local_checksum_fixture)
+    lock = local_checksum_lock(local_checksum_remote, digest)
+    tampered = File.read(local_checksum_fixture) + "TAMPERED"
+    tampered_digest = Digest::SHA256.hexdigest(tampered)
+
+    local_checksum_bridge do
+      with_project({
+        "Gemfile"                          => local_checksum_gemfile(local_checksum_remote),
+        "Gemfile.lock"                     => lock,
+        "vendor/cache/plain-gem-0.2.0.gem" => File.read(local_checksum_fixture),
+      }) do |dir|
+        with_local_checksum_env(dir) do
+          code, _output, _errors = run_cli(["install", "--local"])
+          code.should eq(0)
+
+          cache_path = File.join(dir, "vendor", "cache", "plain-gem-0.2.0.gem")
+          File.write(cache_path, tampered)
+
+          code, _output, errors = run_cli(["install", "--local"])
+
+          code.should eq(37)
+          errors.should contain("Bundler found mismatched checksums. This is a potential security risk.")
+          errors.should contain("sha256=#{digest}")
+          errors.should contain("sha256=#{tampered_digest}")
+          File.read(cache_path).should eq(tampered)
+        end
+      end
+    end
+  end
+
+  it "task-628 rejects a tampered warm vendor/cache with the fast path disabled" do
+    digest = Celerite::Checksum.file_sha256_hex(local_checksum_fixture)
+    lock = local_checksum_lock(local_checksum_remote, digest)
+    tampered = File.read(local_checksum_fixture) + "TAMPERED"
+    tampered_digest = Digest::SHA256.hexdigest(tampered)
+
+    local_checksum_bridge do
+      with_project({
+        "Gemfile"                          => local_checksum_gemfile(local_checksum_remote),
+        "Gemfile.lock"                     => lock,
+        "vendor/cache/plain-gem-0.2.0.gem" => File.read(local_checksum_fixture),
+      }) do |dir|
+        with_local_checksum_env(dir) do
+          code, _output, _errors = run_cli(["install", "--local"])
+          code.should eq(0)
+
+          cache_path = File.join(dir, "vendor", "cache", "plain-gem-0.2.0.gem")
+          File.write(cache_path, tampered)
+          previous = ENV["CELERITE_FAST_PATH"]?
+          ENV["CELERITE_FAST_PATH"] = "0"
+          begin
+            code, _output, errors = run_cli(["install", "--local"])
+            code.should eq(37)
+            errors.should contain("Bundler found mismatched checksums. This is a potential security risk.")
+            errors.should contain("sha256=#{digest}")
+            errors.should contain("sha256=#{tampered_digest}")
+            File.read(cache_path).should eq(tampered)
+          ensure
+            if previous
+              ENV["CELERITE_FAST_PATH"] = previous
+            else
+              ENV.delete("CELERITE_FAST_PATH")
+            end
+          end
+        end
+      end
+    end
+  end
 end
