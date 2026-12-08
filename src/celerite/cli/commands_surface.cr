@@ -2909,7 +2909,12 @@ module Celerite
       else
         # `plugin` is a Thor subcommand; an unknown subcommand is reported
         # without the parent command prefix (`cli.rb` subcommand dispatch).
-        stderr.puts "Could not find command \"#{sub}\"."
+        # Thor's `normalize_command_name` (thor.rb:605-620) applies
+        # `tr("-", "_")` to the token before `find_command_possibilities`, so
+        # `--zzz-unknown` is reported as `__zzz_unknown` (measured on 4.0.24).
+        # Known subcommands (`list`/`install`/`uninstall`) contain no dash and
+        # are unaffected.
+        stderr.puts "Could not find command \"#{sub.tr("-", "_")}\"."
         15
       end
     end

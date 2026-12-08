@@ -114,6 +114,18 @@ module Celerite
           return 15
         end
       end
+      # The deprecated 4.x `install_or_cli_help` alias declares no method
+      # options in the reference (`cli.rb` `desc`/`def install_or_cli_help`,
+      # no `method_option`), so Thor validates only the class options before
+      # the warning is printed and the command forwards to `install`. Measured
+      # on 4.0.24: `bundle install_or_cli_help --zzz-unknown` and
+      # `... --local` both print `Unknown switches "..."` and exit 15 with no
+      # deprecation notice. 2.7.2 has no such command, so nothing to check.
+      if command == "install_or_cli_help" && !profile_2_x?
+        if code = reject_unknown_switches(stderr, rest, SWITCH_FLAGS_CLASS, SWITCH_VALUES_CLASS)
+          return code
+        end
+      end
       command = expand_deprecated_alias(command, stderr)
 
       # `BUNDLE_GEMFILE` pointing at a file that does not exist is reported as
@@ -1217,6 +1229,16 @@ module Celerite
     # version
     # ------------------------------------------------------------------
     def self.version(worded : Bool, stdout : IO, stderr : IO, rest : Array(String)) : Int32
+      # Thor parses the command's switch surface before the body runs, and the
+      # reference declares no method options for `version` (cli.rb:549-557), so
+      # every token outside the class options is an unknown switch. Measured on
+      # 4.0.24: `bundle version --zzz-unknown` and `bundle version --local`
+      # both print `Unknown switches "..."` and exit 15 -- never the
+      # UnknownArgumentError below.
+      if code = reject_unknown_switches(stderr, rest, SWITCH_FLAGS_CLASS, SWITCH_VALUES_CLASS)
+        return code
+      end
+
       unless rest.empty?
         # Thor's `UnknownArgumentError` rendering (error.rb:65-89): the command
         # rejects positional arguments, and the reference exits 15.
