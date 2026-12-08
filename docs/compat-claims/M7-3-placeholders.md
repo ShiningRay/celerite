@@ -202,15 +202,15 @@
 - 生效：M7(3) 迭代内（哈希未记录（evidence 未记））
 - 取代：无
 
-## C-M7-3-021 IRB 可用时的交互式 console 会话行为未验证
+## C-M7-3-021 交互式 console 会话依赖真实 TTY，未逐键比对，记为已声明差异
 
-- 状态：未验证
+- 状态：已声明差异
 - 参考行为（4.0.24）：`bundler/cli/console.rb:16` 的 `console.start` 在当前进程内进入真实 IRB 或 pry 提示符；bundle 内 `require "irb"` 有两条路径（见 018）：`force_activate` 成功则 `console.start`，失败则 `Failed to activate irb...` 加 ERROR REPORT 并 exit 1。
 - 我方行为：`src/celerite/cli/commands_surface.cr:3706` 起 `ruby assets/bridge/console_boot.rb` 子进程，`:3721` 的 `console_boot_path` 定位脚本；脚本 `assets/bridge/console_boot.rb:72` 调 `console.start`。
-- 判据：`crystal spec spec/m7_console_spec.cr`
-- 边界：真实 TTY 交互未做 A/B，只用「打印后 exit 0」的探针控制台取证。两侧在 bundle 内都进不了 IRB：bundler 4.0.24 在 `cli/console.rb:24-28` 的 `force_activate "irb"` 后仍 `LoadError`（打 `Failed to activate irb, please install it with 'gem install irb'` 加 ERROR REPORT，exit 1），celerite 打 `irb is not available`（exit 1）。真实 IRB 会话需 Gemfile 声明 `irb` 且可离线安装，本机 gem-index 无 irb，故不可达；这是本机环境限制，不是产品缺口。bundle 外 `require` irb/reline/fiddle 均可（IRB 1.19.0 / reline 0.7.0 / fiddle 1.1.8）。
-- 生效：M7(3) 迭代内（哈希未记录（evidence 未记））
-- 取代：task-210 改写边界：删除「本机 irb/reline/fiddle 链不可用」这一已被证伪的表述（bundle 外三者均可 require），改记「两侧 bundle 内都不可达真实 IRB 会话」的实测事实；状态仍为未验证（本机环境限制）。
+- 判据：`crystal spec spec/m7_console_spec.cr`（探针控制台：打印后 exit 0 的路径）；交互式会话无自动化证据，仅代码审计
+- 边界：TTY 不可在管道内自动化；`console` 走 IRB 可用性检查与 `C-M7-3-020` 的退出码路径，交互式会话未逐键比对。两侧在 bundle 内都进不了 IRB：bundler 4.0.24 在 `cli/console.rb:24-28` 的 `force_activate "irb"` 后仍 `LoadError`（打 `Failed to activate irb, please install it with 'gem install irb'` 加 ERROR REPORT，exit 1），celerite 打 `irb is not available`（exit 1）。真实 IRB 会话需 Gemfile 声明 `irb` 且可离线安装，本机 gem-index 无 irb，故不可达；bundle 外 `require` irb/reline/fiddle 均可（IRB 1.19.0 / reline 0.7.0 / fiddle 1.1.8）。
+- 生效：M7(3) 迭代内（哈希未记录（evidence 未记））；task-609 改判为已声明差异
+- 取代：task-210 改写边界：删除「本机 irb/reline/fiddle 链不可用」这一已被证伪的表述（bundle 外三者均可 require），改记「两侧 bundle 内都不可达真实 IRB 会话」的实测事实；task-609 按 hanlin-t603 审计将状态由「未验证」改「已声明差异」：TTY 交互不可在夹具管道内自动化，残留面按已声明差异登记，不再以「未验证」悬置。
 
 ## C-M7-3-022 `env` 的 Gem Path 用平台分隔符并按 `Gem.path` 追加默认目录
 
@@ -362,4 +362,74 @@
 - 边界：参考在 Windows 不 dlopen，坏 bundle 汇总在该平台是 celerite 单侧行为（差异已记录）；参考扫 `Bundler.bundle_path`（`<install_path>/ruby/<abi>`），本实现扫整个 install path，属超集；`check_home_permissions` 另三类（他人所有可读/不可读、不可读）与 `--verbose` 分层、`doctor <域>` 值域仍不覆盖；参考对不存在的 bundle path 抛 `Errno::ENOENT`，本实现容忍缺失。
 - 归属：M7-3 独立待办（由 C-M7-3-031 拆出）
 - 生效：task-555（`docs/roadmap-evidence/M7-doctor-diagnostics.md`）
+- 取代：无
+
+## C-M7-3-037 `bundle open` 的错参退出码、编辑器回退、`--path` 拼接与 default gem 提示
+
+- 状态：已实现
+- 参考行为（4.0.24）：`bundler/cli.rb:541-546`（`--path` 为 `type: :string, lazy_default: ""`，`open(name)` 转 `Open.new(options, name).run`）；`cli/open.rb:12-26` 的 `run`（`--path` 空值抛 `InvalidOption`；编辑器取 `BUNDLER_EDITOR`/`VISUAL`/`EDITOR` 首个非空；无编辑器打 `To open a bundled gem, set $EDITOR or $BUNDLER_EDITOR` 并返回；`select_spec(name, :regex_match)`；default gem 单独提示；否则 `system(*editor_command(editor) << File.join([root_path, path].compact), chdir: root_path)`，失败打 `Could not run '<command>'`）；`:28-37` 的 `editor_command`（Windows 且 `File.file?` 时单字，其余 `Shellwords.split`）；无参/多参由 Thor 在 `run` 之前抛 `UnknownArgumentError`，渲 `ERROR: "bundle open" was called with ...` 与 `Usage: "bundle open GEM"` 并 exit 15
+- 我方行为：`src/celerite/cli/commands_surface.cr:2524` 的 `self.open`：`:2545-2554` 复刻两种参数错误文案与 15；`:2555-2558` 空 `--path` 报 `Cannot specify \`--path\` option without a value` 并 15；`:2560-2564` 编辑器回退与提示；`:2575-2635` 精确名/正则命中/default gem/编号选择（`N : name`、`0 : - exit -`、`>  `）；`:2641-2648` default gem 提示；`:2664-2687` 的 `run_editor`（`:2667` 目标路径转 `/`，`:2670-2674` Windows 现存文件单字、其余按空白切分，失败打 `Could not run '...'`）
+- 判据：`bash script/differential open-no-arguments open-extra-arguments`；`crystal spec spec/m7_open_spec.cr`
+- 边界：编辑器成功拉起、正则歧义编号选择、default gem 提示三条路径无差分夹具（夹具无法稳定拉起真实编辑器），只由 spec 覆盖；`editor_command` 的 `Shellwords.split` 仅在带引号参数时与按空白切分不同，未对齐；`--path` 为目录不存在时的报错不属本命令判据
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-038 `bundle licenses` 按 license 降序、同 license 保持依赖序打印，空 license 走 stderr
+
+- 状态：已实现
+- 参考行为（4.0.24）：`bundler/cli.rb:570-582` 遍历 `Bundler.load.specs.sort_by {|s| s.license.to_s }.reverse_each`，`license = s.license || s.licenses`，空值 `Bundler.ui.warn "#{gem_name}: Unknown"`（stderr），非空 `Bundler.ui.info "#{gem_name}: #{license}"`（stdout）；`Bundler.load.specs` 先列运行中的 Bundler 自身，再按 Gemfile 依赖顺序
+- 我方行为：`src/celerite/cli/commands_surface.cr:2201` 的 `self.licenses`：未知开关/位置参数走 `BARE_SWITCH_*` 拒绝（15）；`Definition` 物化后以 `bundler` 条目开头、按 Gemfile 依赖序接锁文件 specs，再按 license 降序（稳定性由位置键兜底）；license 读取见 `:2272` 的 `spec_license`（live gemspec → path 源 → 缓存 `.gem`）
+- 判据：`bash script/differential licenses-order licenses-path-source unknown-switch-licenses`；`crystal spec spec/m7_licenses_spec.cr`
+- 边界：`Unknown` 行与正常行分属 stderr/stdout，混排顺序（两侧都先缓冲后刷）未逐行比对；`licenses-after-cache-removal` 夹具本轮未纳入判据（同文件另有 `licenses-path-source` 覆盖缓存移除后的取值）
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-039 `bundle init` 只覆盖默认模板路径：`--gemspec` 与不可写目录检查未实现
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`bundler/cli.rb:209-219`（`--gemspec`/`--gemfile` 两个 `type: :string` 选项）转 `cli/init.rb:10-47` 的 `run`：`File.exist?(gemfile)` 时 `#{gemfile} already exists at #{File.expand_path(gemfile)}` 并 exit 1；`Dir.pwd` 不可写时 `Can not create #{gemfile} as the current directory is not writable.` 并 exit 1；`--gemspec` 分支读 gemspec、`spec.to_gemfile` 写入并前置 `# Generated from <path>`；否则复制 `templates/Gemfile`；成功打 `Writing new #{gemfile} to #{SharedHelpers.pwd}/#{gemfile}`
+- 我方行为：`src/celerite/cli/commands_surface.cr:3498-3510` 的 `self.init`：`:3502` 取 `--gemfile=` 值或默认 `Gemfile`；`:3503-3506` 已存在报错（路径 `\`→`/`）并 exit 1；`:3507-3508` 写 `INIT_TEMPLATE`（`:3489`）并打 `Writing new Gemfile to <path>`；开关面见 `src/celerite/cli/commands.cr:904-905`
+- 判据：`bash script/differential init-fresh init-exists init-verbose`
+- 边界：`--gemspec` 被 `INIT_SWITCH_VALUES`（`commands.cr:905`）接受但实现忽略，仍写默认模板——参考会按 gemspec 生成依赖，属未实现；`Dir.pwd` 不可写检查未实现；`--gemfile` 空值时回落 `Gemfile`（参考按 Thor 选项取值报错）；本命令无 spec，判据只有三个差分夹具
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-040 `bundle cli_help` 打印 `Bundler commands:` 两段命令表与 class options
+
+- 状态：已实现
+- 参考行为（4.0.24）：`bundler/cli.rb:99-121` 的 `cli_help`：先 `version`（带 `Bundler version ` 前缀与构建元数据）再空行；`printable_commands(true)` 按命令名分组，`primary_commands = ["install", "update", "cache", "exec", "config", "help"]`，其余排序为 utilities；`shell.say "Bundler commands:\n\n"`、`Primary commands:` 与 `Utilities:` 两段 `print_table(indent: 4, truncate: true)`，最后 `class_options_help`；`hide: true` 的命令（含 `cli_help` 自身与 `install_or_cli_help`/`viz`/`inject`）不进表
+- 我方行为：`src/celerite/cli/commands.cr:3686` 的 `self.cli_help`：`:3689-3697` 先拒未知开关/多余位置参数（15）；`:3729` 的 `version_banner` 打 `Bundler version <profile> (<date> commit <sha>)`；随后 `Bundler commands:`、`Primary commands:`、`Utilities:` 两段（`render_command_table`，indent 4 / truncate 80）与 `CLASS_OPTION_LINES`
+- 判据：`bash script/differential cli-help cli-help-extra-arg cli-help-unknown-switch`；`crystal spec spec/m7_cli_help_spec.cr`
+- 边界：夹具把 `bundle cli_help` 与 `celerite cli_help` 的行尾统一后逐字比对；命令表内容随 profile 变化（4.0.24 30 行、2.7.2 21 行），2.7.2 profile 未单独跑本命令
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-041 4.0.24 的 `viz` 以 RemovedError 文案 exit 9；2.7.2 分支缺参考的异常回显行
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`bundler/cli.rb:584-587` 的 `viz` 调 `SharedHelpers.feature_removed!`（`shared_helpers.rb:135-138`，`:137` 的 `raise RemovedError, "[REMOVED] #{message}"`），经 friendly errors 渲染并 exit 9；`desc "viz [OPTIONS]"` 使 Thor 先拒位置参数（`ERROR: "bundle viz" was called with arguments ...` + `Usage: "bundle viz [OPTIONS]"`，15）。2.7.2：`cli.rb:531-532` 的 `viz` 先 `major_deprecation 2` 再进 `cli/viz.rb:10-29`，缺 `ruby-graphviz` 时 `:21-24` 先 `ui.error e.inspect`（行内嵌宿主 gem 计数与 `GEM_PATH`），再打安装提示，仍 exit 0
+- 我方行为：`src/celerite/cli/commands.cr:3890` 的 `removed_command` 按 profile 分派；4.0.24 分支 `:3894-3918`（位置参数 15、`RemovedError` 文案逐字），2.7.2 分支 `:3926-3948`（`[DEPRECATED]` 文案 + 安装提示 + exit 0）
+- 判据：`bash script/differential removed-viz`
+- 边界：4.0.24 侧文案与退出码一致，stderr 行尾 LF 对参考 CRLF（C-M7-3-027）；2.7.2 侧夹具 `fixtures/differential/removed-viz` 记 `deferred-2.7.2`，差异是参考在 `rescue LoadError` 里多打一行 `e.inspect`（宿主 gem 计数与 `GEM_PATH` 不可复现），我方省略该行——此为本条声明的差异；2.7.2 的 `--requirements`/`--file` 等选项只做拒绝面，不生成图
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-042 4.0.24 的 `inject` 以 RemovedError 文案 exit 9；2.7.2 的真实注入未实现
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`bundler/cli.rb:635-638` 的 `def inject(*)` 调 `SharedHelpers.feature_removed! "The \`inject\` command has been replaced by the \`add\` command"`，`RemovedError` 渲染后 exit 9；`(*)` 接受任意位置参数，故 `inject`、`inject a` 都直接走 body。2.7.2：`cli.rb:583-585` 的 `def inject(name, version)` 先 `major_deprecation 2`，再 `require_relative "cli/inject"` 执行真实注入（改 Gemfile 并重装），无 Gemfile 时抛 `GemfileNotFound`（10）
+- 我方行为：4.0.24 分支 `src/celerite/cli/commands.cr:3915-3917` 直接抛 `RemovedError`（文案逐字）；2.7.2 分支 `:3951-3980` 复刻 Thor 位置参数校验，随后抛 `UnsupportedCommandError.new("The 'inject' command is not implemented yet.")`（exit 9），无 Gemfile 时先抛 `GemfileNotFound`
+- 判据：`bash script/differential removed-inject`
+- 边界：4.0.24 侧文案与退出码一致，stderr 行尾 LF 对参考 CRLF（C-M7-3-027）；2.7.2 侧夹具 `fixtures/differential/removed-inject` 记 `deferred-2.7.2`，差异是本仓不实现真实注入（参考改 Gemfile 并重装），只对齐弃用告警、参数校验与失败文案——此为本条声明的差异
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
+- 取代：无
+
+## C-M7-3-043 `bundle version` 的构建日期取固定发布常量，与源码树参考的运行时日期不同源
+
+- 状态：已声明差异
+- 参考行为（4.0.24）：`bundler/cli.rb:554-566` 在 `ARGV.include?("version")` 时拼 `" (#{BuildMetadata.timestamp} commit #{BuildMetadata.git_commit_sha})"`；`bundler/build_metadata.rb:7` 的 `@built_at = "2026-11-05"` 是打包 gem 的烘焙常量，`:21` 的 `@timestamp ||= @built_at || Time.now.utc.strftime("%Y-%m-%d")` 在 `@built_at` 为 nil（未构建的源码树 `.upstream-specs/v4.0.24/bundler/lib/bundler/build_metadata.rb:7` 即如此）时回落到运行当天
+- 我方行为：`src/celerite/release_metadata.cr:10-14` 的 `RELEASES` 固定 `4.0.24 => {"2026-11-05", "3b396e4"}`，`src/celerite/cli/commands.cr:1231` 的 `self.version` 只在 `worded` 时拼接
+- 判据：`bash script/differential version-plain`（`script/differential:116` 把 `YYYY-MM-DD` 归一为 `{DATE}`，故差分通过）；原始字节 A/B：`celerite version` 与打包 gem 的 `bundle version` 都是 `4.0.24 (2026-11-05 commit 3b396e4)`，源码树参考实测 `4.0.24 (2026-12-08 commit 3b396e4)`（dalisi-t608，`2026-12-08` 即其运行日）
+- 边界：本仓为固定构建日期 `2026-11-05`，参考的 `Bundler::VERSION` 同源但日期来自其构建；与源码树参考的运行时日期不再对齐，与打包 gem 逐字一致；差分归一化会掩盖该差异，故单列本条
+- 生效：task-609（`docs/roadmap-evidence/M7-l106-cli-surface.md`）
 - 取代：无

@@ -167,7 +167,7 @@
 | C-M7-3-018 | 配置的控制台不在 bundle 内时回退 irb，irb 亦不可用时 exit 1 且末行 `irb is not available` | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_console_spec.cr'` |
 | C-M7-3-019 | `console` 的多余位置参数按 Thor 报错并 exit 15 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_console_spec.cr'` |
 | C-M7-3-020 | 控制台在独立 ruby 子进程中运行，不是参考的进程内 `console.start` | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_console_spec.cr'` |
-| C-M7-3-021 | IRB 可用时的交互式 console 会话行为未验证 | 未验证 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_console_spec.cr'` |
+| C-M7-3-021 | 交互式 console 会话依赖真实 TTY，未逐键比对，记为已声明差异 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_console_spec.cr'（探针控制台：打印后 exit 0 的路径）；交互式会话无自动化…` |
 | C-M7-3-022 | `env` 的 Gem Path 用平台分隔符并按 `Gem.path` 追加默认目录 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_env_output_spec.cr'` |
 | C-M7-3-023 | `env` 的 Config Dir 取系统配置目录并以正斜杠渲染 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_env_output_spec.cr'` |
 | C-M7-3-024 | `env` 的 Bin Dir 取 `Gem.bindir` | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_env_output_spec.cr'` |
@@ -183,6 +183,13 @@
 | C-M7-3-034 | `env` 的 OpenSSL 块按解释器加载情况打印 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_env_output_spec.cr'` |
 | C-M7-3-035 | `env` 的多 `gemspec` 指令按 Gemfile 求值序输出且不去重，已钉住 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential env-gemspec-multi'（stdout 逐字含 '### aaa.gemsp…` |
 | C-M7-3-036 | `doctor` 汇总坏 `*.bundle` 并以 status 16 退出、报告断链符号链接 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'crystal spec spec/m7_doctor_diagnose_spec.cr'（9 examples, 0 failures，…` |
+| C-M7-3-037 | `bundle open` 的错参退出码、编辑器回退、`--path` 拼接与 default gem 提示 | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential open-no-arguments open-extra-arguments'；'cry…` |
+| C-M7-3-038 | `bundle licenses` 按 license 降序、同 license 保持依赖序打印，空 license 走 stderr | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential licenses-order licenses-path-source unknown-…` |
+| C-M7-3-039 | `bundle init` 只覆盖默认模板路径：`--gemspec` 与不可写目录检查未实现 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential init-fresh init-exists init-verbose'` |
+| C-M7-3-040 | `bundle cli_help` 打印 `Bundler commands:` 两段命令表与 class options | 已实现 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential cli-help cli-help-extra-arg cli-help-unknown…` |
+| C-M7-3-041 | 4.0.24 的 `viz` 以 RemovedError 文案 exit 9；2.7.2 分支缺参考的异常回显行 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential removed-viz'` |
+| C-M7-3-042 | 4.0.24 的 `inject` 以 RemovedError 文案 exit 9；2.7.2 的真实注入未实现 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential removed-inject'` |
+| C-M7-3-043 | `bundle version` 的构建日期取固定发布常量，与源码树参考的运行时日期不同源 | 已声明差异 | [M7-3-placeholders.md](M7-3-placeholders.md) | `'bash script/differential version-plain'（'script/differential:116' 把 '…` |
 | C-M7-4-001 | 配置 `mirror.<url>` 后抓取先走镜像，镜像失败再回退原 remote | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_download_settings_spec.cr'；'crystal spec spec/co…` |
 | C-M7-4-002 | `mirror.<url>.fallback_timeout` 按 Bundler 语义解析：true→0.1 秒、false→0、其余按 `to_i` 整数截断 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_download_settings_spec.cr'` |
 | C-M7-4-003 | HTTP 代理按 `http_proxy`/`HTTP_PROXY` 或 config `proxy` 生效：http 用绝对 URI 请求行，https 先 CONNECT 建隧道 | 已实现 | [M7-4-network-options.md](M7-4-network-options.md) | `'crystal spec spec/m7_proxy_spec.cr'` |
@@ -424,5 +431,5 @@
 | C-cross-015 | `bundler/inline` 的 path 源用例在两侧同形（L180） | 已实现 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m9_differential_inline_spec.cr'` |
 | C-cross-016 | 锁内 yanked 版本在 `install` 无 unlock 时 celerite 信任锁并安装（exit 0），参考 4.0.24 报 exit 7 | 已声明差异 | [cross-cutting.md](cross-cutting.md) | `'crystal spec spec/m7_yank_resolution_spec.cr'（'keeps a locked yanked …` |
 
-合计 312 条断言（已实现 267 · 已声明差异 37 · 未实现 1 · 未验证 2 · 已取代 5）。
+合计 319 条断言（已实现 270 · 已声明差异 42 · 未实现 1 · 未验证 1 · 已取代 5）。
 <!-- END GENERATED INDEX -->

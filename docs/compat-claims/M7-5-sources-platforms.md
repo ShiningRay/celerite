@@ -125,6 +125,7 @@
 - 我方行为：`src/celerite/cli/commands_install.cr:900 if refresh_cache && refresh_app_cache?(...)`，`:1311 refresh_app_cache?` 等价判定（`Dir.exists?(app_cache_path) && !frozen && !rest.includes?("--no-cache")`），`:1272 refresh_app_cache`
 - 判据：`bash script/differential install-refreshes-app-cache`；`crystal spec spec/m7_install_app_cache_spec.cr`
 - 边界：逐包 `  * <file>.gem` 行的顺序未逐字对照；`cache` / `package` 对 monorepo glob 源的复制仍挂账
+- 指引：`add`/`remove` 的 Gemfile 改写、参数面与失败回滚不在本条内，断言散在 `spec/m7_add_argument_parsing_spec.cr`、`spec/m7_add_failure_rollback_spec.cr`、`spec/m7_add_github_source_spec.cr`、`spec/m7_add_strict_write_spec.cr`、`spec/m7_add_version_requirement_spec.cr`、`spec/m7_remove_failure_modes_spec.cr`、`spec/m7_quiet_and_add_spec.cr` 与差分夹具 `add-*`/`remove-*`，实现见 `src/celerite/cli/commands_surface.cr:415-950`（`add`）与 `:956`（`remove`）；未另立 claims 条目：其断言面横跨安装、锁文件与缓存三条链，逐项拆条会与 C-M7-5-012 及 M7-5 分册重复
 - 生效：task-87（bc8caea）
 - 取代：无
 
