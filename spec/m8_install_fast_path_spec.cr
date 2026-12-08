@@ -800,6 +800,37 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
     end
   end
 
+  it "keys native-extension plan evidence on the platform it is given" do
+    with_project({} of String => String) do |project|
+      abi = "4.0.0"
+      full_name = "native-two-1.0.0"
+      root = File.join(project, "bundle", "ruby", abi)
+      gem_dir = File.join(root, "gems", full_name)
+      specs_dir = File.join(root, "specifications")
+      FileUtils.mkdir_p(gem_dir)
+      FileUtils.mkdir_p(specs_dir)
+      File.write(File.join(gem_dir, "native.rb"), "module NativeTwo; end\n")
+      File.write(File.join(specs_dir, "#{full_name}.gemspec"), <<-GEMSPEC)
+        Gem::Specification.new do |spec|
+          spec.name = "native-two"
+          spec.version = "1.0.0"
+          spec.extensions = ["ext/native_two/extconf.rb"]
+        end
+        GEMSPEC
+
+      ext_dir = File.join(root, "extensions", "probe-platform", abi, full_name)
+      FileUtils.mkdir_p(ext_dir)
+      File.write(File.join(ext_dir, "gem.build_complete"), "built\n")
+
+      lock_path = File.join(project, "Gemfile.lock")
+      File.write(lock_path, %(GEM\n  remote: https://example.invalid/\n  specs:\n    native-two (1.0.0)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  native-two\n))
+      lock = Celerite::Lockfile::Parser.parse(File.read(lock_path))
+
+      Celerite::InstallFastPath.plan_digest(lock, root, abi, nil, "probe-platform").should_not be_nil
+      Celerite::InstallFastPath.plan_digest(lock, root, abi, nil, "probe-platform-other").should be_nil
+    end
+  end
+
   it "preserves the old nonce and all commit markers when an after-install hook fails" do
     with_project({} of String => String) do |project|
       ifp_ready(project)

@@ -195,3 +195,16 @@ detail 原文（JSON 报告）：
 - bench：`ruby script/bench_m9.rb --runs 1` → `assertions: 82 passed / 0 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`；S5d 5/5、S5l 7/7、S7 8/8 均 PASS（contract 内零 Ruby 进程断言）。
 - 门禁：`crystal tool format --check src spec`、`ruby script/compat-claims-index --check`（320 claims）、`git diff --check`、`shards build` 均 exit 0。
 - 未验证：全量 `crystal spec`；`spec/m8_install_fast_path_spec.cr` 未整跑（只跑 m9 全 5 例 + bench）；Linux/macOS/第二 ABI 未跑。
+
+## 11. task-644 macOS S6d fast-path 平台证据的验证（macOS runner 不可得）
+
+- 派单与现状：任务书写 HEAD 应为 `6350b72`，实际工作树 HEAD 为 `fac5143`（task-640 的文档提交），其父 `0f5bea5`（task-640）已把「fast-path 计划证据使用目标 Ruby 平台」落地；CI 红证据 run `48155853731` 的 head 是 `45abd7c`，早于该修法。故本轮不重复改 `src/`。
+- 复核修法（`git show 0f5bea5 -- src/celerite/install_fast_path.cr`）：`plan_evidence`/`plan_digest` 新增 `platform : String?` 形参（`src/celerite/install_fast_path.cr:624-633`）；mint 传 `facts.platform.value`（约 `:351-352`）；hot 命中与 revalidate 改用 `hit.record.platform`（`:235`、`:285-287`）；native 记录查找改为 `platform = platform || Gem::Platform.local.to_s`（`:665`），与安装侧 `Installer#extension_platform`（`src/celerite/installer.cr:156-167`，桥端 `ruby_environment.platform`，回退 `Gem::Platform.local.to_s`）同源。`RuntimeFacts#platform_field`（`src/celerite/runtime_facts.cr:368-385`）已在 task-613 统一 Darwin arch（`arm64-darwin24` → `arm64-darwin-24`）。
+- 新增 spec（本文件此前无该参数覆盖）：`spec/m8_install_fast_path_spec.cr:803`「keys native-extension plan evidence on the platform it is given」构造 `extensions/<platform>/<abi>/<full_name>/gem.build_complete`，断言 5 参 `plan_digest(..., "probe-platform")` 非 nil、`..., "probe-platform-other"` 为 nil。
+- 父红/子绿：父 `6350b72` 干净导出到 `.tmp-644-parent` 后同文件同例编译失败 `Error: wrong number of arguments for 'Celerite::InstallFastPath.plan_digest' (given 5, expected 3..4)`（父红，编译期）；`fac5143` + 本改动 `1 examples, 0 failures, 0 errors, 0 pending`（子绿，82.56 ms）。
+- 门禁：`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` exit 0；`shards build` 在本轮未改 `src/` 的 HEAD 上 exit 0（仅既有 `File.executable?` 2 条弃用告警）。
+- macOS CI：未验证，不写成通过。
+  - run `48161980966`（head `fac5143`）：ubuntu job `147827833992` success；macOS job `147816661793` `cancelled`、`steps=0`、`runner=""`，21:09:38Z 入队 → 21:24:39Z 取消；`gh run rerun 48161980966 --job 147816661793` 后新 job `147827830870` 21:26:03Z 入队 → 21:41:04Z 再次 `cancelled`（steps 空、runner 空）。
+  - 换标签试验（首辅授权一次）：临时分支 `task-644-macos14-probe`（397b2a2，仅改 `runs-on: macos-14`）触发 run `48169414688`，macOS job `147843030766` 21:48:57Z 入队即 `cancelled`（steps 空、runner 空），ubuntu job `147843031353` success；随后已删除该分支（本地与远端），`main` 上 `runs-on` 仍为 `macos-latest`。
+  - 结论：GitHub-hosted macOS runner 对本仓库两次（含换标签）均不可分配，`S6d.zero_procs_rpc` / `S6d.zero_ruby_processes` 在 `0f5bea5` 之后**仍未由 macOS CI 验证**；`docs/roadmap-evidence/M9-l181-bench.md:904` 的待办未被本轮关闭。
+- 未验证：macOS 上的实际 mint/hit 时序与断言；全量 `crystal spec`；`spec/m8_install_fast_path_spec.cr` 整跑仍是 Windows 既有 3 例失败基线（`:1455`、`:1507`、`:1787`，父 `6350b72` 同样红，见 §7）；本轮 ubuntu 腿只跑 bench contract，不覆盖新增 spec。
