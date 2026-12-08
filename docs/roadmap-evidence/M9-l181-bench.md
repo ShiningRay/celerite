@@ -684,4 +684,44 @@ wall 中位（task-495 → 本次）：S1 1.2125→1.4318、S2 0.3475→0.2218�
 - L168 未达成（默认路径 `procs=1 rpc=9`）；S5d 仍是 known_gap，不是 PASS。
 - `--runs 3` 的 wall 仅作本机记录，不据此下速度结论。
 
+## task-621 lock 侧无变化场景（HEAD a2c56496e19b52a7cc205169baaf7960ac944b15）
+
+### 场景定义与命令
+
+- 新增两个场景（`script/bench_m9.rb:119-133` 场景表）：`S5l`「default-path no-change lock (known gap)」、`S5lf`「no-change lock (fast path opt-in)」。场景矩阵由 10 变 12，`--list-scenarios` 已列出两者的断言与 `expectation`（`script/bench_m9.rb:1128-1129` 分派）。
+- lock 命令 argv：`["<repo>/bin/celerite.exe", "lock"]`，无任何开关。来源：`src/celerite/cli/commands.cr:2985`（`lock`）→ `:3028`（`run_lock`）；`LockFastPath.attempt` 在 `src/celerite/lock_fast_path.cr:145`，`enabled?` 要求 `FastPathStore.enabled? && EvalCacheStore.enabled?`（`:104`）。
+- 两场景同形：fixture（`Gemfile`、`vendor/cache/hello-1.0.0.gem`、seed `Gemfile.lock`）上先 seed `celerite install --local`，记录 `Gemfile.lock` 的 SHA-256，再连续执行两次 `celerite lock`。`S5l` 用默认 env（三个开关都不设）；`S5lf` 用 `CELERITE_FAST_PATH=1` + `CELERITE_EVAL_CACHE=1` + `CELERITE_FAST_PATH_DEBUG=1`。
+- 采样沿用 S5f 既有机制，未新增计数器：RPC/procs 取自 `bridge: procs=.. rpc=..` 行（`bridge_stats`，`script/bench_m9.rb:998`）；Ruby 进程数取自既有 collector 的 `ruby_process_count`（Win32 50 ms 进程树，`script/bench_m9.rb:440`）。第二次 lock 是判据样本；opt-in 场景的第一次 lock 只负责铸证书（`capture`，不进零断言）。
+
+### 实测（`--runs 1`）
+
+- 运行：`ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t621`，**exit 1**；报告 `.tmp-t621/bench_m9_20261208T102142Z.json`；`host.git_head=a2c56496e19b52a7cc205169baaf7960ac944b15`。
+- 汇总：`assertions: 41 passed / 4 known_gap / 1 failed / 0 unexpected_pass; unmeasured: 0; overall: FAIL`。4 条 known_gap = S5d 两条（`procs=1 rpc=9`、`1`）+ S5l 两条。
+- **S5l**：`S5l.exit_zero` PASS `[[0, 0]]`；`S5l.lock_bytes_unchanged` PASS，lock 前后同值 `f1437f38e371e55e4523f617f7616a059f1e8691b4706a69584ca5ea4bf0d36b`；`S5l.zero_rpc` KNOWN_GAP，detail `[{"first" => {"procs" => 1, "rpc" => 1}, "second" => {"procs" => 1, "rpc" => 1}}]`；`S5l.zero_ruby_processes` KNOWN_GAP，detail `[1]`。场景判定 `KNOWN_GAP 2/2 +2 known_gap`。
+- **S5lf**：5/5 PASS，`[[0, 0]]`、同一 lock SHA-256、`{"procs" => 0, "rpc" => 0}`、`ruby_process_count=[0]`；命中详情：第一次 lock `fast-path: lock miss (verdict:certificate-command)`，第二次 `fast-path: lock hit (digest=ec0a66deba59)`。
+- 断言登记方式：S5l 的 `zero_rpc` / `zero_ruby_processes` 与 S5d 同法登记为 `known_gap`（场景表 `known_gaps:`，断言 `expectation: "known_gap"`），如实保持红，未放宽；S5l 的 exit / bytes 与 S5lf 全部五条登记为 `pass`。S5lf 实测命中且 0/0，故没有降级成 known_gap。
+
+### 与 install 侧（S5d / S5f）的差别
+
+- lock 快路径要到第二把 lock 才命中：第一次实测 miss，reason `verdict:certificate-command`；install 侧的 S5f 则是第一次无变化 install 即命中（seed 铸记录、第二次 install 命中）。这决定了 `run_s5_lock_fastpath`（`script/bench_m9.rb:1399`）把第一次 lock 作为 mint、第二次作为测量样本。
+- 默认 lock 的 RPC 比默认 install 小：1 vs 9（S5d 仍 `rpc=9`、`procs=1`）。两者都不是 0，L168 的零启动目标在两侧都未达成。
+
+### S3 预存红点（非本任务引入）
+
+- 本次报告 `S3.default_exec_loads_bundler` 为 FAIL：`loaded=false bundler=1 setup_source_file=...assets/runtime/setup.rb:567`。已定位为产品改动的预期变化在 bench 里未同步：`b7948e2`（task-525，2026-12-07，晚于 task-520 的 `5e3d7b0`）把默认（未设 `CELERITE_RUNTIME`）exec 改为 auto——前置齐全时走 runtime adapter（`src/celerite/cli/commands_install.cr:2320-2346`），而 S3 的断言（`script/bench_m9.rb:1238`）仍要求默认路径加载 `-rbundler/setup`。S3 在 S5l/S5lf 之前执行，本任务未触碰 `run_s3`；修法与口径留给单独任务，本任务不改断言。
+- 其余 11 个场景与既有口径一致：S5d/S5l 四条 known_gap、S5f 5/5、S1/S2/S4/S6/S7/S8 全绿。
+
+### L168 结论（只写实测）
+
+- **L168 仍未达成**：无变化 install 默认路径实测 1 Ruby / 9 RPC（S5d），无变化 lock 默认路径实测 1 Ruby / 1 RPC（S5l）。两侧默认路径的 Ruby 启动次数都不是零。
+- **lock 侧从此有实测数据**：此前 L168 的 lock 半边只有推理；现在 `S5l`（默认，2 条 known_gap）与 `S5lf`（opt-in，5/5 绿）分别固定了默认不可达、opt-in 可达 0/0 且 lock 字节不变。
+- **opt-in 0/0 不等于 L168 达成**：S5f（install）与 S5lf（lock）只在两个开关同时为 1 时 0/0；L168 的默认路径判据没有满足。
+
+### 未验证 / 风险
+
+- 只跑 1 轮（`--runs 1`），无 3 次中位；wall（S5l 1.1163 s、S5lf 0.0832 s）仅本机记录，不据此下速度结论。
+- 只在本机 Windows x64-mingw-ucrt、Ruby 4.0.6、Bundler 4.0.24 上跑；未走 Linux/CI，未在干净机复跑。
+- `.tmp-t621/` 未提交、不入库。
+- `spec/m9_bench_harness_spec.cr:108-126` 仍断言「恰好十场景」且 `matrix.size == 10`：新增 S5l/S5lf 后该 example 会红。本任务写入范围只含 `script/bench_m9.rb` 与本文件本节，未改 spec，也未跑 `crystal spec`（任务禁全量 spec）；spec 矩阵更新需单独任务。
+
 M10 复评口径见 `M10-decision.md` §4（M1–M5）；本文件实测结论不变。

@@ -7,7 +7,9 @@
 #   S1 bundle exec reference, S2 direct runtime adapter, S3 celerite default exec,
 #   S4 cold install, S5 no-change install (default shape observation),
 #   S5d default-path L168 gate (0 Ruby / 0 RPC, registered as a known gap),
-#   S5f opt-in fast-path L168 gate, S6 native extension install + load,
+#   S5f opt-in fast-path L168 gate, S5l default-path no-change lock gate
+#   (0 Ruby / 0 RPC, registered as a known gap), S5lf opt-in fast-path
+#   no-change lock gate, S6 native extension install + load,
 #   S7 failed install cleanup + retry, S8 install-root disk writes.
 #
 # Collector contract: when the host cannot sample a metric the value is nil and
@@ -24,6 +26,13 @@
 # green, every known_gap assertion is still red, and no metric is unmeasured.
 # A known_gap that turns green, a pass assertion that turns red, or any
 # unmeasured metric exits 1. Fixture/preparation failures exit 2.
+#
+# task-621: L168 covers lock as well as install. The install half is S5d/S5f;
+# the lock half is S5l (default shape: a seed install writes Gemfile.lock, then
+# two consecutive `celerite lock` runs must exit 0 and keep the lock bytes; the
+# zero-* pair is a known_gap) and S5lf (opt-in fast path: the first lock mints
+# the command certificate, the second unchanged lock must hit, keep the bytes
+# and stay 0 Ruby / 0 RPC).
 
 require "digest"
 require "fileutils"
@@ -104,6 +113,21 @@ module BenchM9
       name: "no-change install (fast path opt-in)",
       definition: "the S5 shape with CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1: one cold install mints the record, then the unchanged install must hit the fast path; a parallel round, S5 keeps the default-off shape",
       assertions: %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5l",
+      name: "default-path no-change lock (known gap)",
+      definition: "the lock side of L168: a seed install writes Gemfile.lock, then two consecutive `celerite lock` runs on the unchanged fixture with the default env must exit 0 and leave the lock bytes identical. The current product default is 1 Ruby / 1 RPC, so both zero-* assertions are registered as known_gap, not pass",
+      assertions: %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes],
+      known_gaps: %w[S5l.zero_rpc S5l.zero_ruby_processes],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5lf",
+      name: "no-change lock (fast path opt-in)",
+      definition: "the S5l shape with CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1: the seed install and the first lock mint the records, the second unchanged lock must hit the lock fast path, keep the lock bytes identical and perform 0 Ruby / 0 RPC",
+      assertions: %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes],
       n: DEFAULT_RUNS,
     },
     {
@@ -879,6 +903,21 @@ module BenchM9
       [celerite_bin, "install", "--local"]
     end
 
+    # task-621: `celerite lock` takes no switches; the argv is exactly
+    # ["lock"]. Confirmed in src/celerite/cli/commands.cr (`lock` :2985,
+    # `run_lock` :3028), which is where LockFastPath.attempt is called.
+    def lock_command
+      [celerite_bin, "lock"]
+    end
+
+    def lock_path(dir)
+      File.join(dir, "Gemfile.lock")
+    end
+
+    def lock_digest(path)
+      File.file?(path) ? Digest::SHA256.file(path).hexdigest : nil
+    end
+
     def celerite_bin
       @celerite_bin ||= begin
         path = Gem.win_platform? ? File.join(ROOT, "bin", "celerite.exe") : File.join(ROOT, "bin", "celerite")
@@ -1014,6 +1053,19 @@ module BenchM9
       }
     end
 
+    # The literal `fast-path: lock ...` lines the lock fast path prints when
+    # CELERITE_FAST_PATH_DEBUG=1 (src/celerite/lock_fast_path.cr), kept verbatim
+    # so the evidence doc can quote the hit / miss reason.
+    def lock_report(stderr)
+      lines = stderr.to_s.lines.map(&:strip).select { |line| line.start_with?("fast-path: lock") }
+      miss = lines.find { |line| line.include?("lock miss") }
+      {
+        "hit" => lines.any? { |line| line.include?("lock hit") },
+        "reason" => miss && miss[/\(([^)]*)\)/, 1],
+        "lines" => lines,
+      }
+    end
+
     def exit_zero?(samples)
       samples.all? { |sample| sample["exit_code"] == 0 && sample["timed_out"] != true }
     end
@@ -1073,6 +1125,8 @@ module BenchM9
       when "S5" then run_s5(scenario)
       when "S5d" then run_s5d(scenario)
       when "S5f" then run_s5_fastpath(scenario)
+      when "S5l" then run_s5l(scenario)
+      when "S5lf" then run_s5_lock_fastpath(scenario)
       when "S6" then run_s6(scenario)
       when "S7" then run_s7(scenario)
       when "S8" then run_s8(scenario)
@@ -1292,6 +1346,100 @@ module BenchM9
         "S5f sample #{index + 1} missed the fast path: reason=#{sample["fast_path"]["reason"].inspect} lines=#{sample["fast_path"]["lines"].inspect} seed=#{sample["seed_fast_path"]["lines"].inspect}"
       end
       scenario_result(scenario, samples: samples, assertions: assertions, values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
+    end
+
+    # task-621: the lock side of L168. `celerite lock` has no install bridge
+    # twin: the first unchanged lock still runs the Ruby bridge (1 RPC) and
+    # mints the lock record; the default shape never takes a fast path, so both
+    # zero-* assertions are known_gap here, exactly like S5d on the install
+    # side. When the product default reaches 0/0 they turn green and --evaluate
+    # fails with "known gap unexpectedly passed" until the expectation is
+    # promoted.
+    def run_s5l(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5l-%02d", index + 1))
+        seed = capture(install_command, chdir: dir, env: install_env(dir), label: "S5l seed #{index + 1}")
+        seeded = lock_digest(lock_path(dir))
+        first = capture(lock_command, chdir: dir, env: install_env(dir), label: "S5l lock1 #{index + 1}")
+        sample = measure("S5l", index, lock_command, chdir: dir, env: install_env(dir))
+        sample["seed_exit_code"] = seed[:status]
+        sample["first_lock_exit_code"] = first[:status]
+        sample["first_lock_bridge"] = bridge_stats(first[:stderr])
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        sample["lock_sha256_seeded"] = seeded
+        sample["lock_sha256_after"] = lock_digest(lock_path(dir))
+        sample["lock_bytes_unchanged"] = !seeded.nil? && seeded == sample["lock_sha256_after"]
+        samples << sample
+      end
+      exits = samples.all? { |sample| sample["first_lock_exit_code"] == 0 && sample["exit_code"] == 0 }
+      bytes = samples.all? { |sample| sample["lock_bytes_unchanged"] }
+      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      assertions = [
+        assertion("S5l.exit_zero", "two consecutive no-change lock runs exit 0", exits,
+                  samples.map { |sample| [sample["first_lock_exit_code"], sample["exit_code"]] }.inspect),
+        assertion("S5l.lock_bytes_unchanged", "the lock file bytes are unchanged across the no-change lock", bytes,
+                  samples.map { |sample| [sample["lock_sha256_seeded"], sample["lock_sha256_after"]] }.inspect),
+        assertion("S5l.zero_rpc", "default-path no-change lock performs 0 bridge RPC (L168)", zero_rpc,
+                  samples.map { |sample| { "first" => sample["first_lock_bridge"], "second" => sample["bridge"] } }.inspect,
+                  expectation: "known_gap"),
+        assertion("S5l.zero_ruby_processes", "default-path no-change lock spawns 0 Ruby processes (L168)", zero_ruby,
+                  samples.map { |sample| sample["ruby_process_count"] }.inspect,
+                  expectation: "known_gap"),
+      ]
+      scenario_result(scenario, samples: samples, assertions: assertions,
+                      values: { "wall_s" => samples.map { |sample| sample["wall_s"] } })
+    end
+
+    # task-621: the opt-in lock fast path. The seed install and the first
+    # unchanged lock still run the bridge (the lock miss reason is
+    # verdict:certificate-command) and mint the certificate; the second lock is
+    # the no-change measurement and must hit with 0 Ruby / 0 RPC.
+    def run_s5_lock_fastpath(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5lf-%02d", index + 1))
+        seed = capture(install_command, chdir: dir, env: install_env(dir, fast_path: true), label: "S5lf seed #{index + 1}")
+        seeded = lock_digest(lock_path(dir))
+        mint = capture(lock_command, chdir: dir, env: install_env(dir, fast_path: true), label: "S5lf lock1 #{index + 1}")
+        sample = measure("S5lf", index, lock_command, chdir: dir, env: install_env(dir, fast_path: true))
+        sample["seed_exit_code"] = seed[:status]
+        sample["mint_lock_exit_code"] = mint[:status]
+        sample["mint_lock_fast_path"] = lock_report(mint[:stderr])
+        sample["mint_lock_bridge"] = bridge_stats(mint[:stderr])
+        sample["bridge"] = bridge_stats(sample["stderr"])
+        sample["fast_path"] = lock_report(sample["stderr"])
+        sample["lock_sha256_seeded"] = seeded
+        sample["lock_sha256_after"] = lock_digest(lock_path(dir))
+        sample["lock_bytes_unchanged"] = !seeded.nil? && seeded == sample["lock_sha256_after"]
+        samples << sample
+      end
+      exits = samples.all? { |sample| sample["mint_lock_exit_code"] == 0 && sample["exit_code"] == 0 }
+      bytes = samples.all? { |sample| sample["lock_bytes_unchanged"] }
+      hits = samples.all? { |sample| sample["fast_path"]["hit"] }
+      zero_rpc = samples.all? { |sample| sample["bridge"]["rpc"] == 0 }
+      zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
+      assertions = [
+        assertion("S5lf.exit_zero", "the opt-in no-change lock exits 0", exits,
+                  samples.map { |sample| [sample["mint_lock_exit_code"], sample["exit_code"]] }.inspect),
+        assertion("S5lf.lock_bytes_unchanged", "the lock file bytes are unchanged on the opt-in lock path", bytes,
+                  samples.map { |sample| [sample["lock_sha256_seeded"], sample["lock_sha256_after"]] }.inspect),
+        assertion("S5lf.fast_path_hit", "the opt-in no-change lock takes the fast path and prints the hit line", hits,
+                  samples.map { |sample| { "mint" => sample["mint_lock_fast_path"], "measured" => sample["fast_path"] } }.inspect),
+        assertion("S5lf.zero_rpc", "a fast-path no-change lock performs 0 bridge RPC", zero_rpc,
+                  samples.map { |sample| sample["bridge"] }.inspect),
+        assertion("S5lf.zero_ruby_processes", "a fast-path no-change lock spawns 0 Ruby processes", zero_ruby,
+                  samples.map { |sample| sample["ruby_process_count"] }.inspect),
+      ]
+      notes = samples.each_with_index.filter_map do |sample, index|
+        next if sample["fast_path"]["hit"]
+
+        "S5lf sample #{index + 1} missed the lock fast path: reason=#{sample["fast_path"]["reason"].inspect} " \
+          "lines=#{sample["fast_path"]["lines"].inspect} mint=#{sample["mint_lock_fast_path"]["lines"].inspect}"
+      end
+      scenario_result(scenario, samples: samples, assertions: assertions,
+                      values: { "wall_s" => samples.map { |sample| sample["wall_s"] } }, notes: notes)
     end
 
     def run_s6(scenario)
