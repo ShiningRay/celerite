@@ -496,33 +496,279 @@ module BenchM9
         stderr_path: stderr_path,
         timeout_s: timeout_s
       )
-      io = raw[:tree_io] || raw[:root_io] || {}
-      read = io[:read_bytes] || io[:rchar]
-      write = io[:write_bytes] || io[:wchar]
-      missing = raw[:missing_metrics].to_a.map { |metric| { "metric" => metric.to_s, "reason" => "bench_m8 collector missing metric" } }
-      capabilities = []
-      # ruby_process_count is not sampled on Linux by this collector; keep it as an explicit
-      # capability annotation instead of a generic missing-metric failure.
-      if raw[:ruby_process_count].nil?
-        capabilities << { "metric" => "ruby_process_count", "status" => "capability_unavailable", "reason" => "Linux collector does not classify Ruby processes on this platform" }
+      BenchM9.linux_collector_result(raw, name: @name)
+    end
+  end
+
+  def self.linux_collector_result(raw, name: "linux-proc-sampling")
+    io = raw[:tree_io] || raw[:root_io] || {}
+    read = io[:read_bytes]
+    read = io[:rchar] unless read.is_a?(Numeric)
+    write = io[:write_bytes]
+    write = io[:wchar] unless write.is_a?(Numeric)
+    cpu_user = raw[:tree_cpu_user_s]
+    cpu_user = raw[:root_cpu_user_s] unless cpu_user.is_a?(Numeric)
+    cpu_system = raw[:tree_cpu_system_s]
+    cpu_system = raw[:root_cpu_system_s] unless cpu_system.is_a?(Numeric)
+    rss = raw[:tree_rss_peak_kb]
+    rss = raw[:root_rss_peak_kb] unless rss.is_a?(Numeric)
+    exit_code = raw.key?(:exit_status) ? raw[:exit_status] : raw[:exit_code]
+    ruby_count = raw[:ruby_process_count]
+
+    capabilities = []
+    # ruby_process_count is not sampled on Linux by this collector; keep it as an explicit
+    # capability annotation instead of a generic missing-metric failure.
+    if ruby_count.nil?
+      capabilities << {
+        "metric" => "ruby_process_count",
+        "status" => "capability_unavailable",
+        "reason" => "Linux collector does not classify Ruby processes on this platform",
+      }
+    end
+
+    mapped = {
+      "cpu_user_s" => cpu_user,
+      "cpu_system_s" => cpu_system,
+      "rss_peak_kb" => rss,
+      "read_bytes" => read,
+      "write_bytes" => write,
+      "process_count" => raw[:observed_process_count],
+      "ruby_process_count" => ruby_count,
+    }
+    unmeasured = []
+    mapped.each do |metric, value|
+      next if metric == "ruby_process_count" && ruby_count.nil? && capabilities.any? { |entry| entry["metric"] == metric }
+
+      unmeasured << { "metric" => metric, "reason" => "Linux collector missing metric" } unless value.is_a?(Numeric)
+    end
+
+    {
+      "collector" => name,
+      "coverage" => raw[:coverage] || "sampled /proc process tree lower bound",
+      "wall_s" => raw[:wall_s],
+      "cpu_user_s" => cpu_user,
+      "cpu_system_s" => cpu_system,
+      "rss_peak_kb" => rss,
+      "read_bytes" => read,
+      "write_bytes" => write,
+      "process_count" => raw[:observed_process_count],
+      "ruby_process_count" => ruby_count,
+      "exit_code" => exit_code,
+      "timed_out" => raw[:timed_out],
+      "unmeasured" => unmeasured,
+      "capabilities" => capabilities,
+    }
+  end
+
+  class MacCollector
+    include ProcessRunner
+
+    attr_reader :name
+
+    def initialize(sample_ms: DEFAULT_SAMPLE_MS)
+      @sample_ms = sample_ms
+      @name = "macos-ps-sampling"
+    end
+
+    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      started = now
+      pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
+      samples = 0
+      max_rss_kb = 0
+      cpu_s = 0.0
+      observed = Hash.new(0)
+      timed_out = false
+      status = nil
+      deadline = started + timeout_s
+      loop do
+        snap = sample_process_tree(pid)
+        samples += 1
+        max_rss_kb = [max_rss_kb, snap[:rss_kb]].max
+        cpu_s = [cpu_s, snap[:cpu_s]].max
+        snap[:pids].each { |seen_pid| observed[seen_pid] += 1 }
+        done = Process.waitpid(pid, Process::WNOHANG)
+        if done
+          status = $?
+          break
+        end
+        if now > deadline
+          kill_tree(pid)
+          begin
+            Process.waitpid(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          status = $?
+          timed_out = true
+          break
+        end
+        sleep(@sample_ms / 1000.0)
+      end
+      wall = now - started
+      final = sample_process_tree(pid)
+      max_rss_kb = [max_rss_kb, final[:rss_kb]].max
+      cpu_s = [cpu_s, final[:cpu_s]].max
+      final[:pids].each { |seen_pid| observed[seen_pid] += 1 }
+      metrics = {
+        "cpu_total_s" => cpu_s,
+        "rss_peak_kb" => max_rss_kb.positive? ? max_rss_kb : nil,
+        "process_count" => observed.empty? ? nil : observed.size,
+        "ruby_process_count" => observed.empty? ? nil : final[:ruby_count],
+      }
+      capabilities = BenchM9.mac_unavailable_io_capabilities
+      unmeasured = []
+      metrics.each do |metric, value|
+        unmeasured << { "metric" => metric, "reason" => "macOS collector missing metric" } unless value.is_a?(Numeric)
       end
       {
         "collector" => @name,
-        "coverage" => raw[:coverage] || "sampled /proc process tree lower bound",
-        "wall_s" => raw[:wall_s],
-        "cpu_user_s" => raw[:tree_cpu_user_s] || raw[:root_cpu_user_s],
-        "cpu_system_s" => raw[:tree_cpu_system_s],
-        "rss_peak_kb" => raw[:tree_rss_peak_kb],
-        "read_bytes" => read,
-        "write_bytes" => write,
-        "process_count" => raw[:observed_process_count],
-        "ruby_process_count" => raw[:ruby_process_count],
-        "exit_code" => raw[:exit_code],
-        "timed_out" => raw[:timed_out],
-        "unmeasured" => missing,
+        "coverage" => "sampled ps process tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; ps reports combined CPU time; IO byte counters unavailable on macOS",
+        "wall_s" => wall,
+        "cpu_user_s" => nil,
+        "cpu_system_s" => nil,
+        "cpu_total_s" => metrics["cpu_total_s"],
+        "rss_peak_kb" => metrics["rss_peak_kb"],
+        "read_bytes" => nil,
+        "write_bytes" => nil,
+        "process_count" => metrics["process_count"],
+        "ruby_process_count" => metrics["ruby_process_count"],
+        "exit_code" => status&.exitstatus,
+        "timed_out" => timed_out,
+        "samples" => samples,
+        "sample_ms" => @sample_ms,
+        "unmeasured" => unmeasured,
         "capabilities" => capabilities,
       }
     end
+
+    def sample_process_tree(root_pid)
+      table = BenchM9.ps_snapshot
+      pids = BenchM9.descendant_pids(root_pid, table)
+      pids = [root_pid] if pids.empty? && BenchM9.pid_alive?(root_pid)
+      rss_kb = 0
+      cpu_s = 0.0
+      ruby_count = 0
+      pids.each do |pid|
+        row = table[pid]
+        next unless row
+
+        rss_kb += row[:rss_kb].to_i
+        cpu_s += row[:cpu_s].to_f
+        comm = row[:comm].to_s.downcase
+        ruby_count += 1 if comm == "ruby" || comm.end_with?("/ruby")
+      end
+      { pids: pids, rss_kb: rss_kb, cpu_s: cpu_s, ruby_count: ruby_count }
+    rescue StandardError
+      { pids: [], rss_kb: 0, cpu_s: 0.0, ruby_count: 0 }
+    end
+  end
+
+  # task-635: ps reports one combined CPU time per process, so macOS cannot
+  # split user from system time. The split is declared as a capability gap while
+  # the combined total still counts as measured CPU.
+  def self.mac_unavailable_io_capabilities
+    [
+      {
+        "metric" => "read_bytes",
+        "status" => "capability_unavailable",
+        "reason" => "macOS has no /proc and BSD time does not report byte counters",
+      },
+      {
+        "metric" => "write_bytes",
+        "status" => "capability_unavailable",
+        "reason" => "macOS has no /proc and BSD time does not report byte counters",
+      },
+      {
+        "metric" => "cpu_user_s",
+        "status" => "capability_unavailable",
+        "reason" => "macOS ps reports combined CPU time; the user/system split is unavailable",
+      },
+      {
+        "metric" => "cpu_system_s",
+        "status" => "capability_unavailable",
+        "reason" => "macOS ps reports combined CPU time; the user/system split is unavailable",
+      },
+    ]
+  end
+
+  def self.parse_ps_time(value)
+    text = value.to_s.strip
+    return nil if text.empty?
+
+    days = 0
+    if text.include?("-")
+      day_text, text = text.split("-", 2)
+      return nil unless day_text.match?(/\A\d+\z/)
+
+      days = day_text.to_i
+    end
+    parts = text.split(":")
+    return nil if parts.empty? || parts.length > 3
+    return nil unless parts.all? { |part| part.match?(/\A\d+(?:\.\d+)?\z/) }
+
+    seconds = parts.pop.to_f
+    minutes = parts.pop.to_f
+    hours = parts.empty? ? 0.0 : parts.pop.to_f
+    ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+  end
+
+  def self.ps_snapshot
+    output = `ps -axo pid=,ppid=,rss=,time=,comm= 2>/dev/null`
+    return {} unless $?.respond_to?(:success?) && $?.success?
+
+    table = {}
+    output.each_line do |line|
+      stripped = line.strip
+      next if stripped.empty?
+
+      match = stripped.match(/\A(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)\z/)
+      next unless match
+
+      pid = match[1].to_i
+      table[pid] = {
+        ppid: match[2].to_i,
+        rss_kb: match[3].to_i,
+        cpu_s: parse_ps_time(match[4]) || 0.0,
+        comm: match[5].to_s.strip,
+      }
+    end
+    table
+  rescue StandardError
+    {}
+  end
+
+  def self.descendant_pids(root_pid, table)
+    children = Hash.new { |hash, key| hash[key] = [] }
+    table.each do |pid, row|
+      children[row[:ppid]] << pid
+    end
+    queue = [root_pid]
+    seen = {}
+    out = []
+    until queue.empty?
+      current = queue.shift
+      next if seen[current]
+
+      seen[current] = true
+      out << current if table.key?(current) || current == root_pid
+      children[current].each { |child| queue << child unless seen[child] }
+    end
+    out
+  end
+
+  def self.pid_alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
+  rescue Errno::EPERM
+    true
+  rescue StandardError
+    false
+  end
+
+  def self.darwin_host?
+    RbConfig::CONFIG["host_os"].to_s.match?(/darwin/i)
   end
 
   def self.build_collector(sample_ms:)
@@ -530,8 +776,10 @@ module BenchM9
       Win32Collector.new(sample_ms: sample_ms)
     elsif File.directory?("/proc") && File.executable?("/usr/bin/time")
       LinuxCollector.new(sample_ms: sample_ms)
+    elsif darwin_host?
+      MacCollector.new(sample_ms: sample_ms)
     else
-      NullCollector.new(reason: "no Win32 or /proc+/usr/bin/time collector available")
+      NullCollector.new(reason: "no Win32, /proc+/usr/bin/time or macOS ps collector available")
     end
   rescue StandardError => error
     NullCollector.new(reason: "collector initialisation failed: #{error.class}: #{error.message}")
@@ -551,9 +799,16 @@ module BenchM9
     }
   end
 
-  def self.declared_expectation(scenario_id, assertion_id)
+  # task-635: macOS has no reliable source for IO byte counters, so the IO
+  # assertion is a declared known gap there; on every other platform it must pass.
+  def self.io_assertion_expectation(darwin: darwin_host?)
+    darwin ? "known_gap" : "pass"
+  end
+
+  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?)
     scenario = SCENARIO_BY_ID[scenario_id]
     return "pass" unless scenario
+    return io_assertion_expectation(darwin: darwin) if assertion_id.end_with?(".io_read_measured")
 
     Array(scenario[:known_gaps]).include?(assertion_id) ? "known_gap" : "pass"
   end
@@ -1023,9 +1278,9 @@ module BenchM9
 
       # task-625: "cpu_user_s + cpu_system_s > 0, or 采样器明确给出了值".
       # Accept explicit numeric samples (sum may be 0.0 on a very fast run).
-      cpu_measured = cpu_user_values.all? { |value| value.is_a?(Numeric) } &&
-                     cpu_system_values.all? { |value| value.is_a?(Numeric) } &&
-                     cpu_values.all? { |value| value.is_a?(Numeric) }
+      # task-635: macOS ps only reports combined CPU time, so the measured
+      # criterion is the total (cpu_seconds accepts cpu_total_s or the split).
+      cpu_measured = cpu_values.all? { |value| value.is_a?(Numeric) }
       cpu_positive = cpu_values.any? { |value| value.is_a?(Numeric) && value > 0 }
       rss_measured = rss_values.all? { |value| value.is_a?(Numeric) && value > 0 }
       read_measured = read_values.all? { |value| value.is_a?(Numeric) && value > 0 }
@@ -1046,12 +1301,16 @@ module BenchM9
           "#{scenario_id}.io_read_measured",
           "read_bytes was sampled (> 0)",
           read_measured,
-          read_values.inspect
+          read_values.inspect,
+          expectation: BenchM9.io_assertion_expectation
         ),
       ]
     end
 
     def cpu_seconds(sample)
+      total = sample["cpu_total_s"]
+      return total.to_f if total.is_a?(Numeric)
+
       user = sample["cpu_user_s"]
       system = sample["cpu_system_s"]
       return nil unless user.is_a?(Numeric) || system.is_a?(Numeric)
@@ -1064,6 +1323,7 @@ module BenchM9
         "wall_s" => samples.map { |sample| sample["wall_s"] },
         "cpu_user_s" => samples.map { |sample| sample["cpu_user_s"] },
         "cpu_system_s" => samples.map { |sample| sample["cpu_system_s"] },
+        "cpu_total_s" => samples.map { |sample| sample["cpu_total_s"] },
         "rss_peak_kb" => samples.map { |sample| sample["rss_peak_kb"] },
         "read_bytes" => samples.map { |sample| sample["read_bytes"] },
         "write_bytes" => samples.map { |sample| sample["write_bytes"] },

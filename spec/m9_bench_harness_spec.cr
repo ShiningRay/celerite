@@ -49,16 +49,31 @@ private def scenario_assertions : Hash(String, Array(String))
     "S5l"  => %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
     "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
     "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
+    "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
     "S7"   => %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
     "S8"   => %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured S8.cpu_measured S8.rss_measured S8.io_read_measured],
   }
 end
 
-private def known_gap_id?(assertion_id : String) : Bool
-  false
+# task-635: macOS cannot measure IO byte counters, so the harness declares
+# every *.io_read_measured assertion as a known_gap on darwin only.
+private def darwin? : Bool
+  {% if flag?(:darwin) %}
+    true
+  {% else %}
+    false
+  {% end %}
 end
 
-# Builds a full ten-scenario report. By default every pass assertion is green
+private def known_gap_id?(assertion_id : String) : Bool
+  darwin? && assertion_id.ends_with?(".io_read_measured")
+end
+
+private def expected_expectation(assertion_id : String) : String
+  known_gap_id?(assertion_id) ? "known_gap" : "pass"
+end
+
+# Builds a full thirteen-scenario report. By default every pass assertion is green
 # and both S5d known_gap assertions are red. Knobs inject one breach at a time.
 # The top-level summary block is recomputed from the same assertions, so a knob
 # that only edits the summary (summary_passed / top_passed / drop_known_gaps)
@@ -110,14 +125,14 @@ private def contract_report(name : String,
 end
 
 describe "M9 L181 benchmark harness" do
-  it "declares all twelve scenarios (S5 / S5d / S5f / S5l / S5lf) with N=5 and assertions" do
+  it "declares all thirteen scenarios (S5 family / S6d) with N=5 and assertions" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
 
     matrix = JSON.parse(output).as_a
-    matrix.size.should eq(12)
-    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S6 S7 S8])
+    matrix.size.should eq(13)
+    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S6 S6d S7 S8])
     matrix.each do |scenario|
       scenario["name"].as_s.empty?.should be_false
       scenario["definition"].as_s.empty?.should be_false
@@ -151,18 +166,18 @@ describe "M9 L181 benchmark harness" do
     s5d = matrix.find { |entry| entry["id"].as_s == "S5d" }.not_nil!
     s5d["assertions"].as_a.map { |entry| entry["id"].as_s }.should eq(%w[S5d.zero_rpc S5d.zero_ruby_processes S5d.cpu_measured S5d.rss_measured S5d.io_read_measured])
     s5d["assertions"].as_a.each do |assertion|
-      assertion["expectation"].as_s.should eq("pass")
+      assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
     end
 
     s5l = matrix.find { |entry| entry["id"].as_s == "S5l" }.not_nil!
     s5l["assertions"].as_a.map { |entry| entry["id"].as_s }.should eq(%w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured])
     s5l["assertions"].as_a.each do |assertion|
-      assertion["expectation"].as_s.should eq("pass")
+      assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
     end
 
     s5f = matrix.find { |entry| entry["id"].as_s == "S5f" }.not_nil!
     s5f["assertions"].as_a.each do |assertion|
-      assertion["expectation"].as_s.should eq("pass")
+      assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
     end
   end
 
@@ -201,7 +216,7 @@ describe "M9 L181 benchmark harness" do
     error.includes?("S7.checksum_rejected").should be_true
   end
 
-  it "declares no known_gap assertions in the L181 matrix (task-625: S5d/S5l promoted to pass)" do
+  it "declares the expected pass/known_gap matrix (task-635: IO is a darwin-only known gap)" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
@@ -209,7 +224,7 @@ describe "M9 L181 benchmark harness" do
     matrix = JSON.parse(output).as_a
     matrix.each do |scenario|
       scenario["assertions"].as_a.each do |assertion|
-        assertion["expectation"].as_s.should eq("pass")
+        assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
       end
     end
   end
@@ -219,9 +234,13 @@ describe "M9 L181 benchmark harness" do
     status, output, error = run_benchmark(["--evaluate", path])
     status.success?.should be_true
     output.includes?("evaluate: PASS").should be_true
-    # task-625: 12 scenarios * resource assertions = 82 total pass assertions, 0 known_gap.
-    output.includes?("passed=82").should be_true
-    output.includes?("known_gap=0").should be_true
+    # task-625/task-635: every declared assertion is a pass on non-darwin; on
+    # darwin each scenario's IO assertion is a declared known gap instead.
+    total = scenario_assertions.values.sum(&.size)
+    io_gaps = scenario_assertions.values.sum { |ids| ids.count { |id| id.ends_with?(".io_read_measured") } }
+    known_gap_count = darwin? ? io_gaps : 0
+    output.includes?("passed=#{total - known_gap_count}").should be_true
+    output.includes?("known_gap=#{known_gap_count}").should be_true
     output.includes?("failed=0").should be_true
     error.should eq("")
   end
@@ -268,7 +287,10 @@ describe "M9 L181 benchmark harness" do
     status.success?.should be_false
     status.exit_code.should eq(1)
     error.includes?("report summary mismatch").should be_true
-    error.includes?("passed=999 recomputed=82").should be_true
+    total = scenario_assertions.values.sum(&.size)
+    io_gaps = scenario_assertions.values.sum { |ids| ids.count { |id| id.ends_with?(".io_read_measured") } }
+    recomputed_passed = total - (darwin? ? io_gaps : 0)
+    error.includes?("passed=999 recomputed=#{recomputed_passed}").should be_true
   end
 
   it "exits non-zero when the top-level passed flag lies about a red assertion" do
@@ -280,12 +302,19 @@ describe "M9 L181 benchmark harness" do
     error.includes?("passed=true recomputed=false").should be_true
   end
 
-  it "accepts a report when the top-level known_gaps array is empty and none are declared" do
+  # task-635: on darwin the matrix declares one IO known gap per scenario, so an
+  # empty known_gaps array is a mismatch there; elsewhere the report is accepted.
+  it "cross-checks the top-level known_gaps array against the declared matrix" do
     path = contract_report("report-gaps-dropped", drop_known_gaps: true)
     status, output, error = run_benchmark(["--evaluate", path])
-    status.success?.should be_true
-    output.includes?("evaluate: PASS").should be_true
-    error.should eq("")
+    if darwin?
+      status.success?.should be_false
+      error.includes?("report summary mismatch").should be_true
+    else
+      status.success?.should be_true
+      output.includes?("evaluate: PASS").should be_true
+      error.should eq("")
+    end
   end
 
   # task-517: an assertion that the matrix never declared must be rejected, even
