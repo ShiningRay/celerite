@@ -150,7 +150,19 @@ jobs:
             echo "old binary unexpectedly passed expected_miss_after_lock_tamper" >&2
             exit 1
           fi
-          grep -F "expected_miss_after_lock_tamper: stats=" old-binary-capability.log
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # The pinned baseline d9009b1 predates the task-613 Darwin platform
+            # fix, so on macOS it never takes the lock fast path at all and the
+            # capability example fails one assertion earlier: the warm-stats
+            # precondition (spec/m8_install_fast_path_spec.cr:1765) never sees
+            # {0, 0, 0, 0}. That is still a failure of the same example — the
+            # current binary passes it in the step above — but on Darwin this
+            # leg proves "the baseline has no fast path", not the tamper branch.
+            grep -F "expected_miss_after_lock_tamper" old-binary-capability.log
+            grep -F "Failure/Error: stats.should eq({0, 0, 0, 0})" old-binary-capability.log
+          else
+            grep -F "expected_miss_after_lock_tamper: stats=" old-binary-capability.log
+          fi
           echo "old binary failed the capability gate as required (exit=$status)"
 
       - name: Remove old worktree
