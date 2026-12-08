@@ -733,3 +733,67 @@ job id：`47997625777` → macOS 4.0.24 `147244746492`、macOS 2.7.2 `1472447464
 - 其它 Darwin 版本号（`darwin22`/`darwin25` 等）：规则 `\A(.+)-darwin(\d+)\z` 与实测 `arm64-darwin24`/`arm64-darwin23`/`x86_64-darwin23` 一致，但未逐一实跑。
 - 旧基线在 macOS 上的第 13 步能否在补丁后通过：未实测（需改 `.github/**`）。
 - 未跑全量 `crystal spec`；按约束未跑 bench。
+
+## task-614
+
+### 结论
+- **矩阵首绿**：run [48004355029](https://github.com/ShiningRay/celerite/actions/runs/48004355029)（head `d4721ce`，push 触发）六腿全绿，且六腿的第 13、14 步均为 `success`。
+- 矩阵首绿，但受支持 Ruby 多版本矩阵与 `macos-15-intel` 腿仍未覆盖。
+- 改动两笔，均只动 `.github/workflows/fast-path-gates.yml`：
+  - `13eb714`（`ci: apply the ENOTSUP compatibility patch on macOS too (task-614)`）：第 13 步条件 `[[ "$RUNNER_OS" == "Linux" ]]` → `[[ "$RUNNER_OS" != "Windows" ]]`，并加注释（Darwin stdlib 无 `Errno::ENOTSUP`，`EOPNOTSUPP` 两侧都有，Windows 保留原字面量）；同笔把 `sed -i 's/…/'` 改为 `sed -i.bak 's/…/'` + `rm -f "$source_file.bak"`，因为 BSD sed 的 `-i` 必须带参数，否则会把脚本当备份后缀。
+  - `d4721ce`（`ci: match the macOS shape of the old-binary capability gate (task-614)`）：第 14 步在 macOS 上接受旧基线「更早一处断言」的失败形态，理由见下「第 14 步」。
+- 只改第 13 步不够：run `48002911280`（head `13eb714`）macOS 两腿第 13 步绿、第 14 步红，故补第二刀。
+
+### 六腿（run `48004355029` / head `d4721ce`）
+| 腿 | job id | 结论 | 第 13 步 | 第 14 步 |
+| --- | --- | --- | --- | --- |
+| macos-latest / Bundler 2.7.2 | `147266876895` | success | success | success |
+| macos-latest / Bundler 4.0.24 | `147266877087` | success | success | success |
+| ubuntu-latest / Bundler 2.7.2 | `147266877088` | success | success | success |
+| ubuntu-latest / Bundler 4.0.24 | `147266876578` | success | success | success |
+| windows-latest / Bundler 2.7.2 | `147266876914` | success | success | success |
+| windows-latest / Bundler 4.0.24 | `147266876903` | success | success | success |
+
+原文摘录（macOS 4.0.24 腿，`gh run view --job 147266877087 --log`，去时间戳与 ANSI 色标）：
+
+```
+fast-path-gates: PASS profile=4.0.24 artifacts=/Users/runner/work/celerite/celerite/fast-path-gates-artifacts
+1 examples, 0 failures, 0 errors, 0 pending
+    sed -i.bak 's/os == Errno::ENOTSUP/os == Errno::EOPNOTSUPP/' "$source_file"
+old binary failed the capability gate as required (exit=1)
+```
+
+### 第 13 步改法
+- 原形（`efa8c7d:.github/workflows/fast-path-gates.yml`）：`if [[ "$RUNNER_OS" == "Linux" ]]; then` 只包住 `src/celerite/filesystem_errors.cr` 的 `sed`，随后的 `shards build` 用打过补丁的源码。
+- 旧基线 `d9009b1:src/celerite/filesystem_errors.cr:30` = `return OperationNotSupportedError.new(path, action) if os == Errno::ENOTSUP`，该行位于 `{% unless flag?(:win32) %}`（第 28 行）内，Windows 上整段被编译掉，故 Windows 腿无需补丁；当前 HEAD 已在 `src/celerite/filesystem_errors.cr:30` 用 `Errno::EOPNOTSUPP`。Darwin 的 Crystal stdlib 没有 `Errno::ENOTSUP`，必须替换；`EOPNOTSUPP` 在 Linux/macOS 都有。
+- BSD sed 兼容：macOS 上 `sed -i 's/…/'` 会吞掉脚本参数、报 invalid command，故 `-i.bak` + 删备份；GNU sed 4.9 本机模拟同样通过（1 处命中、替换生效、备份被删）。
+
+### 第 14 步（超出任务书「最小改动」的附加改动，请审计注意）
+- run `48002911280`（head `13eb714`）macOS 两腿原文一致：第 13 步 success，第 14 步 failure：
+
+```
+1) install takes the no-Ruby fast path on an unchanged project CI capability: expected_miss_after_lock_tamper
+   Failure/Error: stats.should eq({0, 0, 0, 0})
+   # spec/m8_install_fast_path_spec.cr:1765
+1 examples, 1 failures, 0 errors, 0 pending
+Failed examples:
+crystal spec spec/m8_install_fast_path_spec.cr:1759 # install takes the no-Ruby fast path on an unchanged project CI capability: expected_miss_after_lock_tamper
+```
+
+- 机理：task-613 的 Darwin 平台拼写修复是 `3497b1a`，不在旧基线 `d9009b1` 里，旧基线在 macOS 上根本没走 lock 快路径。同一例（`spec/m8_install_fast_path_spec.cr:1759`）先在 warm 前置断言（第 1763–1765 行 `stats.should eq({0, 0, 0, 0})`）就红，走不到第 1772 行的 `fail "expected_miss_after_lock_tamper: stats=…"`。Linux/Windows 旧基线能走到第 1772 行，原 grep 不变。
+- 现改法：第 14 步按 `RUNNER_OS` 分支——macOS 上要求「同一例失败」且失败点为 `Failure/Error: stats.should eq({0, 0, 0, 0})`；其余平台仍要求 `expected_miss_after_lock_tamper: stats=`。
+- 未放宽的边界：旧二进制仍必须**非零退出**（`if [[ $status -eq 0 ]]` 分支未动）；macOS 分支两条 `grep -F` 任一不命中即因 `set -e` 失败；未改 spec、未改 `script/fast-path-gates` 判据。
+
+### 本地门禁
+- `ruby -ryaml -e 'YAML.load_file(".github/workflows/fast-path-gates.yml")'` → OK（`matrix.os=[windows-latest, ubuntu-latest, macos-latest]`、`matrix.bundler_ref=[4.0.24, 2.7.2]`）。
+- `git diff --check` → 空（exit 0）；`crystal tool format --check src spec` → exit 0。
+- workflow 文件保持 LF（`.gitattributes` 的 `* -text`），两笔提交只碰 `.github/workflows/fast-path-gates.yml`。
+
+### 缺口
+- 矩阵首绿，但受支持 Ruby 多版本矩阵与 `macos-15-intel` 腿仍未覆盖：workflow 矩阵是 `os × bundler_ref`（4.0.24 / 2.7.2），没有 Ruby 版本维度；macOS 只有 `macos-latest`（arm64、`darwin24`），无 x86_64 Intel 腿。
+- macOS 第 14 步语义弱于 Linux/Windows：它证明「旧基线在 Darwin 没有快路径」，未证明「旧基线在 Darwin 走进快路径后被 tamper 断言拦住」——后者在 `d9009b1` 上不可能出现。
+- `docs/roadmap.md:96` 未勾选，勾选留给审计裁定。
+
+### 未验证
+- 无 Darwin 主机，macOS 分支未本地实跑；macOS 结论全部取自 CI 日志。
+- 未跑全量 `crystal spec`；按约束未跑 bench。
