@@ -1,0 +1,123 @@
+name: M9 bench contract
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/m9-bench.yml"
+      - "script/bench_m9.rb"
+      - "src/**"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.os }} / Ruby ${{ matrix.ruby }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # bench_m9.rb picks its collector at run time: Win32 on Windows, the
+        # /proc+/usr/bin/time collector on Linux, and a null collector
+        # everywhere else. That is why the Linux leg installs GNU time below
+        # (mirroring .github/workflows/m8-rails-final.yml) and why the macOS
+        # leg reports null/unmeasured metrics instead of host numbers.
+        os: [ubuntu-latest, macos-latest]
+        # Same Ruby series as ci.yml and the 4.0 legs of fast-path-gates.yml.
+        ruby: ["4.0"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "latest"
+
+      - name: Install Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+
+      # Reuses the reference-Bundler preparation from fast-path-gates.yml:
+      # the legs install the pinned Bundler releases the bench invokes through
+      # `bundle exec`. bench_m9.rb reads neither BUNDLER_REF_VERSION nor
+      # CELERITE_REFERENCE_BUNDLER_LIB (grep-verified), so those are not set.
+      - name: Prepare reference Bundlers
+        run: |
+          set -euo pipefail
+          gem install bundler -v 4.0.24
+          gem install bundler -v 2.7.2
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          ruby -v
+          gem -v
+          gem list -e bundler
+          bundle _4.0.24_ -v
+          bundle _2.7.2_ -v
+          crystal --version
+          shards --version
+          uname -a
+
+      # The Linux collector requires GNU time at /usr/bin/time; without it
+      # bench_m9.rb falls back to the null collector and every metric stays
+      # unmeasured. macOS has no /proc, so its null-collector outcome is not
+      # something a package install can fix.
+      - name: Ensure GNU time
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/time ]] || ! /usr/bin/time --version 2>&1 | grep -q "GNU time"; then
+            sudo apt-get update
+            sudo apt-get install -y time
+          fi
+          /usr/bin/time --version 2>&1 | head -n 1
+
+      - name: Build celerite binary
+        run: |
+          set -euo pipefail
+          shards build
+          ./bin/celerite --version
+
+      # bench_m9.rb runs every scenario and prints the assertion summary,
+      # `contract.satisfied`, and the JSON report path. Its exit status is
+      # already the contract verdict (0 only when the report passes), and the
+      # contract flag is printed below so a red leg still records the verdict.
+      - name: Run M9 bench contract
+        run: |
+          set -euo pipefail
+          ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-m9bench
+
+      # The task asks for the `--evaluate` form as well. `--evaluate PATH` is a
+      # separate mode that re-checks a saved report, so it is run here against
+      # the report produced by the step above.
+      - name: Evaluate M9 bench report
+        if: always()
+        run: |
+          set -euo pipefail
+          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${report}" ]]; then
+            echo "no bench_m9 report was produced; the contract could not be evaluated" >&2
+            exit 1
+          fi
+          echo "report=${report}"
+          ruby script/bench_m9.rb --evaluate "${report}"
+
+      - name: Upload M9 bench artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m9-bench-${{ matrix.os }}-ruby-${{ matrix.ruby }}
+          path: |
+            .tmp-m9bench/
+          if-no-files-found: warn
