@@ -357,13 +357,31 @@ module Celerite
       "#{major}.#{minor}.#{teeny}"
     end
 
-    # `Gem::Platform.local` is `RbConfig::CONFIG["arch"]`, with `_60` appended
-    # only for the legacy `mswin32`/`mswin64` platforms (RubyGems
-    # `platform.rb`); mingw and every other arch are taken verbatim.
+    # `Gem::Platform.local` is `Gem::Platform.new(RbConfig::CONFIG["arch"]).to_s`
+    # (RubyGems `platform.rb`), not the raw arch string: `_60` is appended only
+    # for the legacy `mswin32`/`mswin64` platforms, and RubyGems splits the
+    # version off the OS name and rejoins the parts with `-`. On macOS the two
+    # spellings differ — `RbConfig::CONFIG["arch"]` is `arm64-darwin24` while
+    # `Gem::Platform.local` is `arm64-darwin-24` — and the bridge reports the
+    # RubyGems spelling (`assets/bridge/server.rb`), so a raw-arch value here
+    # makes `FastPathStore.record_from` discard every macOS record.
     private def self.platform_field(arch : String?) : Field
       return Field.new(nil, Source::Unknown) if arch.nil?
       value = arch.matches?(/mswin(?:32|64)$/) ? "#{arch}_60" : arch
-      Field.new(value, Source::Rbconfig)
+      Field.new(rubygems_platform(value), Source::Rbconfig)
+    end
+
+    # `Gem::Platform.new(arch).to_s` for the arch strings `RbConfig::CONFIG`
+    # carries. RubyGems turns `<cpu>-<os><version>` into
+    # `<cpu>-<os>-<version>` for the OS names it splits that way; Darwin is the
+    # platform where this is observable (`arm64-darwin24` -> `arm64-darwin-24`,
+    # `x86_64-darwin23` -> `x86_64-darwin-23`), while `x86_64-linux`,
+    # `x86_64-linux-gnu`, `x64-mingw-ucrt` and versionless `*-darwin` round-trip
+    # unchanged.
+    private def self.rubygems_platform(arch : String) : String
+      match = /\A(.+)-darwin(\d+)\z/.match(arch)
+      return arch if match.nil?
+      "#{match[1]}-darwin-#{match[2]}"
     end
 
     # `<root>/lib/ruby/<lib version>/rubygems.rb` carries `Gem::VERSION` as a

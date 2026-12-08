@@ -14,15 +14,15 @@ private def real_ruby? : Bool
 end
 
 # Builds `<dir>/RubyFake/bin/ruby.exe` plus, unless `with_rbconfig` is false, a
-# synthetic `lib/ruby/9.9.0/fake-arch/rbconfig.rb`. The rbconfig carries a
+# synthetic `lib/ruby/9.9.0/<arch>/rbconfig.rb`. The rbconfig carries a
 # commented-out `CONFIG["arch"]`, a `RUBY_VERSION.start_with? ... or raise`
 # guard and a non-literal `prefix`, so a passing parse proves the parser only
 # accepts the literal assignment shape.
-private def with_fake_ruby(with_rbconfig = true, shared : String? = "yes", gem_dir : Bool = true, &)
+private def with_fake_ruby(with_rbconfig = true, shared : String? = "yes", gem_dir : Bool = true, arch : String = "fake-arch", &)
   dir = File.join(Dir.tempdir, "celerite-runtime-facts-#{Process.pid}-#{Random.rand(1_000_000)}")
   root = File.join(dir, "RubyFake")
   bin = File.join(root, "bin")
-  arch_dir = File.join(root, "lib", "ruby", "9.9.0", "fake-arch")
+  arch_dir = File.join(root, "lib", "ruby", "9.9.0", arch)
   Dir.mkdir_p(bin)
   File.write(File.join(bin, "ruby.exe"), "")
   if with_rbconfig
@@ -42,7 +42,7 @@ private def with_fake_ruby(with_rbconfig = true, shared : String? = "yes", gem_d
       %q(  CONFIG["prefix"] = (TOPDIR || DESTDIR + "/.")),
       %q(  CONFIG["exec_prefix"] = "$(prefix)"),
       %q(  CONFIG["libdir"] = "$(exec_prefix)/lib"),
-      %q(  CONFIG["arch"] = "fake-arch"),
+      %q(  CONFIG["arch"] = "fake-arch").sub("fake-arch", arch),
       %q(  CONFIG["ruby_version"] = "9.9.0"),
     ]
     if gem_dir
@@ -144,6 +144,32 @@ describe Celerite::RuntimeFacts do
       # TOPDIR comes from the fixture's own location.
       facts.prefix.value.should eq(root.gsub('\\', "/"))
       facts.libdir.value.should eq("#{root.gsub('\\', "/")}/lib")
+    end
+  end
+
+  # `Gem::Platform.local` is `Gem::Platform.new(RbConfig::CONFIG["arch"]).to_s`,
+  # so macOS reports the raw arch `arm64-darwin24` as `arm64-darwin-24`. The
+  # bridge reports the RubyGems spelling; reporting the raw arch here makes every
+  # macOS fast-path record disagree with fresh facts, and
+  # `FastPathStore.record_from` then refuses to store at all.
+  it "reports the RubyGems spelling of the Darwin platform" do
+    with_fake_ruby(arch: "arm64-darwin24") do |root|
+      facts_for(File.join(root, "bin", "ruby.exe")).platform.value.should eq("arm64-darwin-24")
+    end
+    with_fake_ruby(arch: "x86_64-darwin23") do |root|
+      facts_for(File.join(root, "bin", "ruby.exe")).platform.value.should eq("x86_64-darwin-23")
+    end
+  end
+
+  it "keeps arch strings that RubyGems round-trips unchanged" do
+    {"x86_64-linux", "x86_64-linux-gnu", "x64-mingw-ucrt", "arm64-darwin"}.each do |arch|
+      with_fake_ruby(arch: arch) do |root|
+        facts_for(File.join(root, "bin", "ruby.exe")).platform.value.should eq(arch)
+      end
+    end
+    # The legacy Windows spelling keeps its `_60` suffix.
+    with_fake_ruby(arch: "mswin64") do |root|
+      facts_for(File.join(root, "bin", "ruby.exe")).platform.value.should eq("mswin64_60")
     end
   end
 
