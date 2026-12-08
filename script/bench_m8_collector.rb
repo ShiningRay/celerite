@@ -236,7 +236,7 @@ module BenchM8
       # or an incomplete tree is a measurement capability gap, not a contract
       # failure. Declare it here so the harness can derive the expectation from
       # this sample instead of guessing from a global POSIX switch.
-      result[:capabilities] = unavailable_sampling_capabilities(result, sampler)
+      result[:capabilities] = self.class.unavailable_sampling_capabilities(result, sampler)
       exact = cgroup_metrics[:complete] ? cgroup_metrics[:exact] == true : sampler.exact?
       result[:collector_exact] = exact
       unless exact
