@@ -1,3 +1,9 @@
+# task-640: the default push evidence leg is ubuntu only. GitHub-hosted macOS
+# runners are not reliably available for this repository: run 147717354661
+# queued for 15 minutes with no runner assigned and was cancelled with
+# `steps: []` and `runner: ""`. The macOS leg is therefore opt-in via
+# workflow_dispatch; when no macOS runner is available it will be
+# queue-cancelled again, which is an evidence gap, not a passing leg.
 name: M9 bench contract
 
 on:
@@ -20,12 +26,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # bench_m9.rb picks its collector at run time: Win32 on Windows, the
-        # /proc+/usr/bin/time collector on Linux, and a null collector
-        # everywhere else. That is why the Linux leg installs GNU time below
-        # (mirroring .github/workflows/m8-rails-final.yml) and why the macOS
-        # leg reports null/unmeasured metrics instead of host numbers.
-        os: [ubuntu-latest, macos-latest]
+        # bench_m9.rb picks its collector at run time: Win32 on Windows and the
+        # /proc+/usr/bin/time collector on Linux. macOS is a separate opt-in
+        # job below because its runner is not reliably assignable here.
+        os: [ubuntu-latest]
         # Same Ruby series as ci.yml and the 4.0 legs of fast-path-gates.yml.
         ruby: ["4.0"]
     defaults:
@@ -71,8 +75,7 @@ jobs:
 
       # The Linux collector requires GNU time at /usr/bin/time; without it
       # bench_m9.rb falls back to the null collector and every metric stays
-      # unmeasured. macOS has no /proc, so its null-collector outcome is not
-      # something a package install can fix.
+      # unmeasured.
       - name: Ensure GNU time
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -118,6 +121,82 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: m9-bench-${{ matrix.os }}-ruby-${{ matrix.ruby }}
+          path: |
+            .tmp-m9bench/
+          if-no-files-found: warn
+
+  # task-640: opt-in macOS leg. It uses the same bench steps as the ubuntu job
+  # but runs only on workflow_dispatch. A queue cancellation here means the
+  # macOS evidence is not obtainable, not that the contract passed.
+  bench-macos:
+    name: macos-latest / Ruby 4.0 (dispatch only)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "latest"
+
+      - name: Install Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Prepare reference Bundlers
+        run: |
+          set -euo pipefail
+          gem install bundler -v 4.0.24
+          gem install bundler -v 2.7.2
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          ruby -v
+          gem -v
+          gem list -e bundler
+          bundle _4.0.24_ -v
+          bundle _2.7.2_ -v
+          crystal --version
+          shards --version
+          uname -a
+
+      - name: Build celerite binary
+        run: |
+          set -euo pipefail
+          shards build
+          ./bin/celerite --version
+
+      - name: Run M9 bench contract
+        run: |
+          set -euo pipefail
+          ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-m9bench
+
+      - name: Evaluate M9 bench report
+        if: always()
+        run: |
+          set -euo pipefail
+          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${report}" ]]; then
+            echo "no bench_m9 report was produced; the contract could not be evaluated" >&2
+            exit 1
+          fi
+          echo "report=${report}"
+          ruby script/bench_m9.rb --evaluate "${report}"
+
+      - name: Upload M9 bench artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m9-bench-macos-latest-ruby-4.0
           path: |
             .tmp-m9bench/
           if-no-files-found: warn

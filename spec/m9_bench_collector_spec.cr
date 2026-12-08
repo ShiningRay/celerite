@@ -169,6 +169,25 @@ describe "M9 collector adapters" do
     sampled["counted"].as_i.should eq(1)
   end
 
+  # task-640: the macOS collector used to count only the final ps snapshot, so
+  # a Ruby child that exited between snapshots could make zero_ruby_processes
+  # falsely green. Pids are merged across snapshots and nil is kept when the
+  # window observed nothing at all.
+  it "accumulates macOS ruby pids across snapshots and keeps nil when unsampled" do
+    result = ruby_json(<<-RUBY)
+      pids = {}
+      BenchM9::MacCollector.track_ruby_pids(pids, { ruby_pids: [11, 12] })
+      BenchM9::MacCollector.track_ruby_pids(pids, { ruby_pids: [12, 13] })
+      BenchM9::MacCollector.track_ruby_pids(pids, { ruby_pids: [] })
+      { counted: BenchM9::MacCollector.ruby_process_count({ 11 => 1 }, pids),
+        empty: BenchM9::MacCollector.ruby_process_count({}, pids),
+        distinct: pids.keys.sort }.to_json
+      RUBY
+    result["counted"].as_i.should eq(3)
+    result["empty"].raw.should be_nil
+    result["distinct"].as_a.map(&.as_i).should eq([11, 12, 13])
+  end
+
   it "parses ps TIME columns in M:SS.cc, H:MM:SS and D-HH:MM:SS forms" do
     parsed = ruby_json(<<-RUBY)
       ["1:02.50", "01:02:03", "2-01:02:03", "", "bogus"].map { |v| BenchM9.parse_ps_time(v) }.to_json
@@ -209,6 +228,104 @@ describe "M9 collector adapters" do
     selected["declared_windows"].as_s.should eq("pass")
     selected["cpu_linux"].as_s.should eq("pass")
     selected["rss_linux"].as_s.should eq("pass")
+  end
+
+  # task-640: the m8 collector declares an empty sampling window / incomplete
+  # tree in the sample itself. The mapped result must carry that declaration and
+  # must not also report the same metric as generically unmeasured.
+  it "maps sampling capability gaps and does not repeat them as unmeasured" do
+    mapped = ruby_json(<<-RUBY)
+      r = BenchM9.linux_collector_result({
+        wall_s: 1.0, exit_status: 0,
+        observed_process_count: 0, ruby_process_count: nil,
+        capabilities: [
+          { "metric" => "cpu_user_s", "status" => "capability_unavailable",
+            "reason" => "no process samples were observed in the sampling window" },
+          { "metric" => "rss_peak_kb", "status" => "capability_unavailable",
+            "reason" => "no process samples were observed in the sampling window" }
+        ]
+      })
+      { capabilities: r["capabilities"].map { |e| e["metric"] },
+        reasons: r["capabilities"].select { |e| e["metric"] == "cpu_user_s" }.map { |e| e["reason"] },
+        unmeasured: r["unmeasured"].map { |m| m["metric"] } }.to_json
+      RUBY
+    caps = mapped["capabilities"].as_a.map(&.as_s)
+    caps.should contain("cpu_user_s")
+    caps.should contain("rss_peak_kb")
+    mapped["reasons"].as_a.map(&.as_s).should eq(["no process samples were observed in the sampling window"])
+    unmeasured = mapped["unmeasured"].as_a.map(&.as_s)
+    unmeasured.should_not contain("cpu_user_s")
+    unmeasured.should_not contain("rss_peak_kb")
+    unmeasured.should contain("cpu_system_s")
+    unmeasured.should contain("ruby_process_count")
+  end
+
+  # task-640: a metric that has a numeric value must never be declared as a
+  # capability, even if a caller hands the mapper a stale declaration.
+  it "drops a declared capability when the mapped metric has a numeric value" do
+    mapped = ruby_json(<<-RUBY)
+      r = BenchM9.linux_collector_result({
+        wall_s: 1.0, exit_status: 0, root_cpu_user_s: 1.0,
+        capabilities: [
+          { "metric" => "cpu_user_s", "status" => "capability_unavailable",
+            "reason" => "stale declaration" }
+        ]
+      })
+      { cpu: r["cpu_user_s"], capabilities: r["capabilities"].map { |e| e["metric"] } }.to_json
+      RUBY
+    mapped["cpu"].as_f.should eq(1.0)
+    mapped["capabilities"].as_a.map(&.as_s).should_not contain("cpu_user_s")
+  end
+
+  # task-640: expectation is per scenario and per declared metric. The same
+  # cpu_measured assertion is a known_gap in S7 (whose sample declared it) but
+  # a hard pass in S1 (whose sample did not).
+  it "derives known_gap from the sample capabilities of that scenario only" do
+    selected = ruby_json(<<-RUBY)
+      sample = { "capabilities" => [
+        { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "no samples" },
+        { "metric" => "ruby_process_count", "status" => "capability_unavailable", "reason" => "no samples" },
+        { "metric" => "write_bytes", "status" => "capability_unavailable", "reason" => "no byte counters" }
+      ] }
+      {
+        s7_cpu: BenchM9.declared_expectation("S7", "S7.cpu_measured", samples: [sample]),
+        s1_read: BenchM9.declared_expectation("S1", "S1.io_read_measured", samples: [sample]),
+        s5l_ruby: BenchM9.declared_expectation("S5l", "S5l.zero_ruby_processes", samples: [sample]),
+        s8_write: BenchM9.declared_expectation("S8", "S8.nochange_write_lower_bound", samples: [sample]),
+        s8_io: BenchM9.declared_expectation("S8", "S8.io_measured", samples: [sample]),
+        no_detail: BenchM9.declared_expectation("S7", "S7.cpu_measured", darwin: false, linux: true)
+      }.to_json
+      RUBY
+    selected["s7_cpu"].as_s.should eq("known_gap")
+    selected["s1_read"].as_s.should eq("pass")
+    selected["s5l_ruby"].as_s.should eq("known_gap")
+    selected["s8_write"].as_s.should eq("known_gap")
+    selected["s8_io"].as_s.should eq("known_gap")
+    selected["no_detail"].as_s.should eq("pass")
+  end
+
+  # task-640: the single normalization point must make a truly failing assertion
+  # known_gap, while a declared known_gap that turns green stays a contract
+  # violation (unexpected_pass).
+  it "normalizes scenario assertions to known_gap only when the metric is declared" do
+    result = ruby_json(<<-RUBY)
+      runner = BenchM9::Runner.allocate
+      runner.instance_variable_set(:@runs, 1)
+      scenario = { id: "S7", name: "injected", definition: "injected" }
+      sample = { "wall_s" => 1.0, "capabilities" => [
+        { "metric" => "cpu_user_s", "status" => "capability_unavailable", "reason" => "no samples" }
+      ] }
+      red_entry = { "id" => "S7.cpu_measured", "pass" => false, "detail" => "nil", "expectation" => "pass" }
+      green_entry = { "id" => "S7.cpu_measured", "pass" => true, "detail" => "1.0", "expectation" => "pass" }
+      red = runner.send(:scenario_result, scenario, samples: [sample], assertions: [red_entry])
+      green = runner.send(:scenario_result, scenario, samples: [sample], assertions: [green_entry])
+      { red_expectation: red["assertions"][0]["expectation"], red_status: red["status"],
+        green_expectation: green["assertions"][0]["expectation"], green_status: green["status"] }.to_json
+      RUBY
+    result["red_expectation"].as_s.should eq("known_gap")
+    result["red_status"].as_s.should eq("KNOWN_GAP")
+    result["green_expectation"].as_s.should eq("known_gap")
+    result["green_status"].as_s.should eq("FAIL")
   end
 
   it "picks the macOS ps collector on darwin" do

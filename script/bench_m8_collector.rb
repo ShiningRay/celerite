@@ -232,6 +232,11 @@ module BenchM8
       result[:cgroup_path] = cgroup_metrics[:path]
       result[:collector] = cgroup_metrics[:kind]
       result[:coverage] = cgroup_metrics[:coverage]
+      # task-640: a null CPU/RSS/ruby count caused by an empty sampling window
+      # or an incomplete tree is a measurement capability gap, not a contract
+      # failure. Declare it here so the harness can derive the expectation from
+      # this sample instead of guessing from a global POSIX switch.
+      result[:capabilities] = unavailable_sampling_capabilities(result, sampler)
       exact = cgroup_metrics[:complete] ? cgroup_metrics[:exact] == true : sampler.exact?
       result[:collector_exact] = exact
       unless exact
@@ -247,6 +252,35 @@ module BenchM8
       result
     ensure
       @cgroup.cleanup
+    end
+
+    # task-640: CPU/RSS/ruby counts are unknown when the window saw no process
+    # or the tree is known incomplete. Declare only the metrics that stayed nil
+    # after the cgroup merge and GNU-time root fallback; never declare a metric
+    # that has a numeric value.
+    def self.unavailable_sampling_capabilities(result, sampler)
+      return [] unless sampler.observed_count.zero? || sampler.tree_incomplete
+
+      reason =
+        if sampler.observed_count.zero?
+          "no process samples were observed in the sampling window"
+        else
+          "process tree incomplete; descendant processes were missed"
+        end
+      {
+        "cpu_user_s" => result[:tree_cpu_user_s] || result[:root_cpu_user_s],
+        "cpu_system_s" => result[:tree_cpu_system_s] || result[:root_cpu_system_s],
+        "rss_peak_kb" => result[:tree_rss_peak_kb] || result[:root_rss_peak_kb],
+        "ruby_process_count" => result[:ruby_process_count],
+      }.filter_map do |metric, value|
+        next if value.is_a?(Numeric)
+
+        {
+          "metric" => metric,
+          "status" => "capability_unavailable",
+          "reason" => "#{reason}; #{metric} cannot be attributed from this sample",
+        }
+      end
     end
 
     private
@@ -613,7 +647,7 @@ module BenchM8
 
     class TreeSampler
       attr_accessor :root_identity
-      attr_reader :observed_count, :missed_descendants
+      attr_reader :observed_count, :missed_descendants, :tree_incomplete
 
       def initialize(clock_ticks:, page_size:, classifier: nil)
         @classifier = classifier || ->(pid) { LinuxCollector.ruby_process?(pid) }

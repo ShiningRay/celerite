@@ -523,11 +523,6 @@ module BenchM9
     exit_code = raw.key?(:exit_status) ? raw[:exit_status] : raw[:exit_code]
     ruby_count = raw[:ruby_process_count]
 
-    # task-637: the byte counters are a declared capability gap, not a harness
-    # failure; declaring them keeps the value honest without emitting a second
-    # generic `unmeasured` entry for the same metric.
-    capabilities = linux_unavailable_io_capabilities(read: read, write: write)
-
     mapped = {
       "cpu_user_s" => cpu_user,
       "cpu_system_s" => cpu_system,
@@ -537,6 +532,12 @@ module BenchM9
       "process_count" => raw[:observed_process_count],
       "ruby_process_count" => ruby_count,
     }
+    # task-640: the m8 collector declares sampling-related capability gaps in
+    # the sample itself (empty window / incomplete tree). Keep those alongside
+    # the byte-level IO gap; never declare a metric that mapped to a number.
+    capabilities = linux_unavailable_io_capabilities(read: read, write: write) +
+                   linux_sampling_capabilities(raw, mapped)
+    capabilities = capabilities.uniq { |entry| entry["metric"] }
     unmeasured = []
     declared = capabilities.map { |entry| entry["metric"] }
     mapped.each do |metric, value|
@@ -563,6 +564,29 @@ module BenchM9
     }
   end
 
+  # task-640: copy the m8 sample-level sampling gaps into the mapped result.
+  # A raw result built by an older collector (or a test fixture) has no
+  # `capabilities` key; absence means "nothing declared", not "measured".
+  def self.linux_sampling_capabilities(raw, mapped)
+    entries = raw[:capabilities]
+    return [] unless entries.is_a?(Array)
+
+    entries.filter_map do |entry|
+      next unless entry.is_a?(Hash)
+
+      metric = entry["metric"]
+      next unless mapped.key?(metric)
+      next unless entry["status"] == "capability_unavailable"
+      next if mapped[metric].is_a?(Numeric)
+
+      {
+        "metric" => metric,
+        "status" => "capability_unavailable",
+        "reason" => entry["reason"].to_s,
+      }
+    end
+  end
+
   # task-637: /proc/<pid>/io only yields byte counters while the process lives,
   # so a short-lived scenario is sampled after exit; this harness has no
   # ptrace/eBPF fallback. Declare the gap instead of failing the whole run.
@@ -585,6 +609,19 @@ module BenchM9
       @name = "macos-ps-sampling"
     end
 
+    # task-640: Ruby processes can appear in any snapshot, not only the last
+    # one. Merge the pids seen by each snapshot so a short-lived child is not
+    # lost just because the final `ps` no longer shows it.
+    def self.track_ruby_pids(ruby_pids, snapshot)
+      Array(snapshot[:ruby_pids]).each { |ruby_pid| ruby_pids[ruby_pid] = true }
+    end
+
+    # nil (not 0) when the window saw no process at all; otherwise the distinct
+    # Ruby pids accumulated across snapshots.
+    def self.ruby_process_count(observed, ruby_pids)
+      observed.empty? ? nil : ruby_pids.size
+    end
+
     def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
       started = now
       pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
@@ -592,6 +629,7 @@ module BenchM9
       max_rss_kb = 0
       cpu_s = 0.0
       observed = Hash.new(0)
+      ruby_pids = {}
       timed_out = false
       status = nil
       deadline = started + timeout_s
@@ -601,6 +639,7 @@ module BenchM9
         max_rss_kb = [max_rss_kb, snap[:rss_kb]].max
         cpu_s = [cpu_s, snap[:cpu_s]].max
         snap[:pids].each { |seen_pid| observed[seen_pid] += 1 }
+        MacCollector.track_ruby_pids(ruby_pids, snap)
         done = Process.waitpid(pid, Process::WNOHANG)
         if done
           status = $?
@@ -624,11 +663,14 @@ module BenchM9
       max_rss_kb = [max_rss_kb, final[:rss_kb]].max
       cpu_s = [cpu_s, final[:cpu_s]].max
       final[:pids].each { |seen_pid| observed[seen_pid] += 1 }
+      MacCollector.track_ruby_pids(ruby_pids, final)
       metrics = {
         "cpu_total_s" => cpu_s,
         "rss_peak_kb" => max_rss_kb.positive? ? max_rss_kb : nil,
         "process_count" => observed.empty? ? nil : observed.size,
-        "ruby_process_count" => observed.empty? ? nil : final[:ruby_count],
+        # task-640: distinct Ruby pids across all snapshots, not just the final
+        # one. nil only when no process was sampled at all.
+        "ruby_process_count" => MacCollector.ruby_process_count(observed, ruby_pids),
       }
       capabilities = BenchM9.mac_unavailable_io_capabilities
       unmeasured = []
@@ -662,7 +704,7 @@ module BenchM9
       pids = [root_pid] if pids.empty? && BenchM9.pid_alive?(root_pid)
       rss_kb = 0
       cpu_s = 0.0
-      ruby_count = 0
+      ruby_pids = []
       pids.each do |pid|
         row = table[pid]
         next unless row
@@ -670,11 +712,11 @@ module BenchM9
         rss_kb += row[:rss_kb].to_i
         cpu_s += row[:cpu_s].to_f
         comm = row[:comm].to_s.downcase
-        ruby_count += 1 if comm == "ruby" || comm.end_with?("/ruby")
+        ruby_pids << pid if comm == "ruby" || comm.end_with?("/ruby")
       end
-      { pids: pids, rss_kb: rss_kb, cpu_s: cpu_s, ruby_count: ruby_count }
+      { pids: pids, rss_kb: rss_kb, cpu_s: cpu_s, ruby_pids: ruby_pids }
     rescue StandardError
-      { pids: [], rss_kb: 0, cpu_s: 0.0, ruby_count: 0 }
+      { pids: [], rss_kb: 0, cpu_s: 0.0, ruby_pids: [] }
     end
   end
 
@@ -818,17 +860,54 @@ module BenchM9
     }
   end
 
+  # task-640: an assertion's expectation comes from the capabilities declared by
+  # the samples in that scenario, not from the host platform. A scenario whose
+  # sample says "cpu_user_s unavailable" expects its cpu_measured assertion to be
+  # red (known_gap); the same assertion stays a hard pass in a scenario whose
+  # sample measured CPU. `samples: nil` means "no sample detail" (for example
+  # --list-scenarios) and falls back to the platform-level IO declaration.
+  def self.resource_metrics_for(assertion_id)
+    case assertion_id
+    when /\.cpu_measured\z/ then %w[cpu_user_s cpu_system_s]
+    when /\.rss_measured\z/ then %w[rss_peak_kb]
+    when /\.zero_ruby_processes\z/ then %w[ruby_process_count]
+    when /\.io_read_measured\z/ then %w[read_bytes]
+    when /\.io_measured\z/ then %w[write_bytes]
+    when /\.nochange_write_lower_bound\z/ then %w[write_bytes]
+    else []
+    end
+  end
+
+  def self.capability_metrics(samples)
+    Array(samples).flat_map { |sample| sample.is_a?(Hash) ? Array(sample["capabilities"]) : [] }
+                  .select { |entry| entry.is_a?(Hash) && entry["status"] == "capability_unavailable" }
+                  .map { |entry| entry["metric"] }
+                  .compact
+                  .uniq
+  end
+
   # task-635/task-637: neither macOS nor Linux can sample byte-level IO
-  # reliably, so the IO assertion is a declared known gap on both POSIX hosts;
-  # only Windows must pass it.
+  # reliably, so the no-detail matrix declares IO as known_gap on both POSIX
+  # hosts; only Windows must pass it. Reports with sample detail use the
+  # per-sample capabilities above instead.
   def self.io_assertion_expectation(darwin: darwin_host?, linux: linux_host?)
     darwin || linux ? "known_gap" : "pass"
   end
 
-  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?)
+  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?, samples: nil)
     scenario = SCENARIO_BY_ID[scenario_id]
     return "pass" unless scenario
-    return io_assertion_expectation(darwin: darwin, linux: linux) if assertion_id.end_with?(".io_read_measured")
+
+    metric_expectation = resource_metrics_for(assertion_id)
+    if samples
+      declared = capability_metrics(samples)
+      return "known_gap" if metric_expectation.any? { |metric| declared.include?(metric) }
+      # A resource assertion with samples but no declaration is expected to be
+      # measured; the platform switch is only the no-detail default.
+      return "pass" unless metric_expectation.empty?
+    elsif assertion_id.end_with?(".io_read_measured")
+      return io_assertion_expectation(darwin: darwin, linux: linux)
+    end
 
     Array(scenario[:known_gaps]).include?(assertion_id) ? "known_gap" : "pass"
   end
@@ -1321,8 +1400,7 @@ module BenchM9
           "#{scenario_id}.io_read_measured",
           "read_bytes was sampled (> 0)",
           read_measured,
-          read_values.inspect,
-          expectation: BenchM9.io_assertion_expectation
+          read_values.inspect
         ),
       ]
     end
@@ -1514,6 +1592,12 @@ module BenchM9
       measured = samples.any? { |sample| sample["wall_s"].is_a?(Numeric) }
       sample_unmeasured = samples.flat_map { |sample| sample["unmeasured"].to_a }
       unmeasured = (unmeasured + sample_unmeasured).uniq
+      # task-640: derive each expectation from the capabilities declared by this
+      # scenario's samples. This is the single place that decides known_gap, so
+      # resource, Ruby-count, and IO assertions cannot disagree with the sample.
+      assertions.each do |entry|
+        entry["expectation"] = BenchM9.declared_expectation(scenario[:id], entry["id"], samples: samples)
+      end
       failed = assertions.count { |entry| entry["expectation"] == "pass" && entry["pass"] != true }
       unexpected = assertions.count { |entry| entry["expectation"] == "known_gap" && entry["pass"] == true }
       known_gap = assertions.count { |entry| entry["expectation"] == "known_gap" && entry["pass"] != true }
@@ -2173,7 +2257,7 @@ module BenchM9
       reported = scenario["assertions"].is_a?(Array) ? scenario["assertions"] : []
       declared_ids.each do |assertion_id|
         entry = reported.find { |assertion| assertion["id"] == assertion_id }
-        expected = declared_expectation(scenario["id"], assertion_id)
+        expected = declared_expectation(scenario["id"], assertion_id, samples: scenario["samples"])
         if entry.nil?
           message = expected == "known_gap" ? "missing known_gap assertion" : "missing assertion"
           violations << "#{message}: #{assertion_id}"
