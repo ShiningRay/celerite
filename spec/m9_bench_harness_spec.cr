@@ -8,7 +8,9 @@ require "json"
 # green, an assertion is missing or invented, or the report's own summary block
 # disagrees with a recomputation from the assertions. task-625 adds CPU/RSS/IO
 # resource assertions to every scenario and aligns S3 with the post-task-525
-# default exec adapter path.
+# default exec adapter path. task-647 adds the plugin/source boundary scenarios
+# (S5p/S5s), the hit-vs-compat four-way comparison (S5a) and the optional
+# `--bundler-ref` profile selector.
 # These examples only exercise the harness CLI; no gem is installed and no
 # benchmark scenario is run.
 
@@ -33,10 +35,28 @@ private def run_benchmark(args : Array(String))
   {status, output.to_s, error.to_s}
 end
 
+# task-647: the harness's pure helpers (stdout normalization, `--bundler-ref`
+# environment mapping) are Ruby functions, so they are exercised by requiring the
+# script in a throwaway Ruby process. `require` only defines the module: the
+# bench's `main` is guarded by `$PROGRAM_NAME == __FILE__`.
+private def run_benchmark_ruby(code : String)
+  output = IO::Memory.new
+  error = IO::Memory.new
+  status = Process.run(
+    ENV["RUBY"]? || "ruby",
+    ["-e", code],
+    chdir: benchmark_root,
+    output: output,
+    error: error
+  )
+  {status, output.to_s, error.to_s}
+end
+
 # The assertion matrix the harness must declare. task-513 kept S5's L168 zero-*
 # gate as S5d and added S5f for the opt-in path. task-621 added S5l/S5lf for the
 # lock side. task-625 adds CPU/RSS/IO assertions to every scenario and aligns S3
-# with the post-task-525 default exec adapter path.
+# with the post-task-525 default exec adapter path. task-647 adds S5p/S5s (the
+# structural plugin/source boundary misses) and S5a (hit vs compat equivalence).
 private def scenario_assertions : Hash(String, Array(String))
   {
     "S1"   => %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded S1.cpu_measured S1.rss_measured S1.io_read_measured],
@@ -48,6 +68,9 @@ private def scenario_assertions : Hash(String, Array(String))
     "S5f"  => %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged S5f.cpu_measured S5f.rss_measured S5f.io_read_measured],
     "S5l"  => %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
     "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
+    "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+    "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+    "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
     "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
     "S7"   => %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
@@ -73,7 +96,7 @@ private def expected_expectation(assertion_id : String) : String
   known_gap_id?(assertion_id) ? "known_gap" : "pass"
 end
 
-# Builds a full thirteen-scenario report. By default every pass assertion is green
+# Builds a full sixteen-scenario report. By default every pass assertion is green
 # and both S5d known_gap assertions are red. Knobs inject one breach at a time.
 # The top-level summary block is recomputed from the same assertions, so a knob
 # that only edits the summary (summary_passed / top_passed / drop_known_gaps)
@@ -125,14 +148,14 @@ private def contract_report(name : String,
 end
 
 describe "M9 L181 benchmark harness" do
-  it "declares all thirteen scenarios (S5 family / S6d) with N=5 and assertions" do
+  it "declares all sixteen scenarios (S5 family / S6d) with N=5 and assertions" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
 
     matrix = JSON.parse(output).as_a
-    matrix.size.should eq(13)
-    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S6 S6d S7 S8])
+    matrix.size.should eq(16)
+    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5a S6 S6d S7 S8])
     matrix.each do |scenario|
       scenario["name"].as_s.empty?.should be_false
       scenario["definition"].as_s.empty?.should be_false
@@ -325,5 +348,82 @@ describe "M9 L181 benchmark harness" do
     status.success?.should be_false
     status.exit_code.should eq(1)
     error.includes?("undeclared assertion: S5.invented").should be_true
+  end
+
+  # task-647: the L181 sentence also asks for the plugin/source edges, which the
+  # fast path can only ever miss (plugin root non-empty, non-remote source), and
+  # for the hit-vs-compat equivalence the old S5 never measured.
+  it "declares S5p/S5s boundary misses and S5a hit-vs-compat equivalence (task-647)" do
+    status, output, _error = run_benchmark(["--list-scenarios"])
+    status.success?.should be_true
+
+    matrix = JSON.parse(output).as_a
+    {
+      "S5p" => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+      "S5s" => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+      "S5a" => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
+    }.each do |scenario_id, expected|
+      entry = matrix.find { |item| item["id"].as_s == scenario_id }.not_nil!
+      entry["n"].as_i.should eq(5)
+      entry["assertions"].as_a.map { |assertion| assertion["id"].as_s }.should eq(expected)
+      entry["assertions"].as_a.each do |assertion|
+        assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
+      end
+    end
+  end
+
+  it "accepts --bundler-ref VERSION and documents the 2.7.2 profile (task-647)" do
+    status, output, error = run_benchmark(["--bundler-ref", "2.7.2", "--list-scenarios"])
+    status.success?.should be_true
+    error.should eq("")
+    JSON.parse(output).as_a.map { |entry| entry["id"].as_s }.should eq(
+      %w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5a S6 S6d S7 S8]
+    )
+
+    status, help, error = run_benchmark(["--help"])
+    status.success?.should be_true
+    error.should eq("")
+    help.includes?("--bundler-ref VERSION").should be_true
+    help.includes?("default 4.0.24").should be_true
+  end
+
+  # task-647: the two pure helpers behind S5a and --bundler-ref are Ruby
+  # functions; require the script (main is guarded) and assert their contract.
+  it "normalizes compat stdout and maps --bundler-ref to profile selectors (task-647)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      nl = 10.chr
+      summary = ["Bundle complete! 1 Gemfile dependency, 1 gem now installed.",
+                 "",
+                 "Bundled gems are installed into `./vendor/bundle`"]
+      sample = ["bridge: procs=1 rpc=2",
+                "fast-path: install hit (digest=abc)",
+                "log=/tmp/app/.celerite-cache/fast-path.log",
+                *summary].join(nl) + nl
+      want = summary.join(nl) + nl
+      got = BenchM9.normalize_compat_stdout(sample)
+      raise "normalize mismatch: " + got.inspect unless got == want
+      raise "default bundler ref changed" unless BenchM9::DEFAULT_BUNDLER_REF == "4.0.24"
+      raise "default env not empty" unless BenchM9.bundler_ref_env(BenchM9::DEFAULT_BUNDLER_REF) == {}
+      env = BenchM9.bundler_ref_env("2.7.2")
+      unless env["CELERITE_REFERENCE_BUNDLER_VERSION"] == "2.7.2"
+        raise "missing reference version: " + env.inspect
+      end
+      unless env["CELERITE_PROFILE_BUNDLER_VERSION"] == "2.7.2"
+        raise "missing profile selector: " + env.inspect
+      end
+      other = BenchM9.bundler_ref_env("9.9.9")
+      raise "unexpected keys: " + other.keys.inspect unless other.keys == ["CELERITE_REFERENCE_BUNDLER_VERSION"]
+      raise "parse mismatch" unless BenchM9.parse_bundler_ref("2.7.2") == "2.7.2"
+      begin
+        BenchM9.parse_bundler_ref(nil)
+        raise "nil accepted"
+      rescue ArgumentError
+      end
+      puts "ok"
+      RUBY
+    status.success?.should be_true
+    output.to_s.strip.should eq("ok")
+    error.to_s.should eq("")
   end
 end

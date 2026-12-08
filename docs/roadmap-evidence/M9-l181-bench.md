@@ -904,3 +904,87 @@ S6d 样本（run 1）：
 - 已追加修复（未在 48155853731 中验证）：`0f5bea5` 将 install fast-path plan evidence 的 native extension marker 查找改为使用记录/事实 ruby platform（`src/celerite/install_fast_path.cr`），对应 macOS `plan:native-ext:native-two-1.0.0` miss 根因；本机 `crystal tool format --check`/`shards build` 通过。该提交已 push，但按任务“最多等一次 CI”限制，本轮未再触发/等待新 run（macOS S6d 仍未由 CI 验证为绿）。
 
 - 未验证/缺口：macOS dispatch run 48155853731 的 S6d 仍红（非 IO/capability 语义，而是 native-extension fast-path 证据平台定位残留）；`0f5bea5` 需后续手动 dispatch 验证。未再跑本地 bench（已用掉一次 `--runs 1`）。Linux cpu/rss/ruby 采样在 CI ubuntu 上对多数场景已 declared known_gap（整体 PASS），但真实采样值仍受窗口/平台限制；macOS 字节计数无能力（已 declared）。
+## task-647 场景扩展（S5p/S5s/S5a 与 2.7.2 profile）
+
+- 日期（本地）：2026-12-09（运行于 `Asia/Shanghai`）；git head：`f49d376 fix(m8): cover platform-keyed fast-path plan evidence (task-644)`（本 task 代码落地前的基线）。
+- 目标（`docs/roadmap.md:168` 第③句）：在「缓存复用前后的输出、依赖接受性、文件内容与退出码一致」证据上补齐三类场景：plugin/source 的命中/边界，以及 hit-vs-compat 的四项对照；并让 bench 支持 2.7.2 profile 环境。
+- 代码变更（仅本 task）：
+  - `script/bench_m9.rb`：新增 `S5p`（plugin boundary miss）/`S5s`（source boundary miss）/`S5a`（hit vs compat equivalence），全部登记进 `SCENARIOS` 的 `assertions`（`assertion_matrix_violations` 不会再报 undeclared）。新增 `--bundler-ref VERSION`（默认 `4.0.24`）；新增 `BenchM9.normalize_compat_stdout`、`BenchM9.bundler_ref_env`、`BenchM9.parse_bundler_ref` 纯函数。报告 `host` 段追加 `bundler_ref`。
+  - `spec/m9_bench_harness_spec.cr`：矩阵 13→16（顺序 `S1..S5,S5d,S5f,S5l,S5lf,S5p,S5s,S5a,S6,S6d,S7,S8`），新增 3 条 task-647 例（场景登记 / `--bundler-ref` 解析+`--help` 文案 / stdout 归一与 env 映射纯函数）。
+
+### 场景设计与断言
+
+| 场景 | 构造 | 断言（全部登记） | 预期 reason/结果 |
+|---|---|---|---|
+| S5p plugin boundary miss | 复制 hello app（带 `vendor/cache/hello-1.0.0.gem`），写入本地 `boundary_plugin/`（gemspec files=["plugins.rb","lib/boundary_plugin.rb"]），执行 `bundle plugin install boundary_plugin --path ./boundary_plugin` 产出 `.bundle/plugin/index`；随后默认路径（`CELERITE_FAST_PATH/EVAL_CACHE` 未设，显式 nil + `FAST_PATH_DEBUG=1`）执行一次 `install --local`。 | `S5p.exit_zero`、`S5p.miss_plugin_index`（`fast_path.lines` 含 `plugin-index` / record miss，`hit==false`）、`S5p.no_ruby_hit` + 3 个资源断言 | `fast-path: install miss (plugin-index)`，`fast-path: install record miss (fingerprint-Unknown)`，procs/rpc 不作零断言（边界 miss）。 |
+| S5s source boundary miss | 复制 hello app，复制 `src/hello` 为 `hello-src`，Gemfile 改为 `gem "hello", path: "./hello-src"`，删 `Gemfile.lock`；seed install 一次后再默认路径 install 一次并采样。 | `S5s.exit_zero`（seed+measure 均 0）、`S5s.miss_sources`（lines 含 `sources` 或 `record`）、`S5s.no_ruby_hit` + 3 个资源断言 | 实测 reason=`record`（`fast-path: install miss (record)` + `record miss (plan:install-index:hello-1.0.0)`）；path 源不是远程源，`lock_fast_path.cr:212` 的 `sources` 分支只对 remote-only 判否命中，实际在 record 层先停——仍满足“命中 sources 或 record”且与源码事实一致。 |
+| S5a hit-vs-compat 四对照 | 同一 plain fixture：fast_path seed（`FAST_PATH=1/EVAL_CACHE=1`）→ 删 `vendor/cache`（见“限制”）→ hit run（fast_path）→ 记录 spec 依赖集与安装树 size:sha256 → compat run（`CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0`）→ 再记录。stdout 归一：剔除 strip 后以 `bridge:`/`fast-path:` 开头或含 `.celerite` 的行。spec 依赖集：`specifications/*.gemspec` 中 `add_runtime_dependency/add_development_dependency` 的 name+requirement。 | `S5a.exit_codes_equal`、`S5a.stdout_equal`（归一后逐字节）、`S5a.spec_deps_equal`、`S5a.tree_equal`（size:sha256 映射）、`S5a.hit_observed`、`S5a.compat_exit_zero` + 3 个资源断言 | hit `fast-path: install hit (digest=...)`；compat exit 0；四项对照相等。 |
+
+为什么 S5p/S5s 不是“hit”：`src/celerite/lock_fast_path.cr:59` `REMOTE_SOURCE_TYPES = %w(Rubygems Metadata)`、`:192` plugin root 非空即 miss `"plugin-index"`、`:212` 非远程源即 miss `"sources"`；`src/celerite/install_fast_path.cr:260-263` plugin hooks 启用且 `.bundle/plugin` 非空时同样 miss `"plugin-index"`。因此 plugin/path/git 的 hit 在架构上不可能，只能验证“边界 miss 且原因码正确”（与 8384a008/093c59a1 备忘一致）。
+
+### `--bundler-ref`（2.7.2 profile）键名与实现
+
+- `src/celerite/profile.cr:11` 真正选择器是 `CELERITE_PROFILE_BUNDLER_VERSION`（`ENV_KEY`，默认 `4.0.24`）。
+- `src/celerite/bridge/client.cr:990-1000` 在 spawn bridge 时把 `reference_bundler_version`（=`Profile.bundler_version`）写入子进程 `CELERITE_REFERENCE_BUNDLER_VERSION`，并在 `CELERITE_REFERENCE_BUNDLER_LIB` 非空时透传。只设 `REFERENCE_BUNDLER_VERSION` **不**改变 profile 选择，必须设 `PROFILE_BUNDLER_VERSION`。
+- harness 行为：默认（`4.0.24`）不注入任何新 env（字节不变）；`--bundler-ref 2.7.2` 注入 `CELERITE_REFERENCE_BUNDLER_VERSION=2.7.2` + `CELERITE_PROFILE_BUNDLER_VERSION=2.7.2`，并在候选存在时注入 `CELERITE_REFERENCE_BUNDLER_LIB`（优先 `<root>/.upstream-specs/v2.7.2/bundler/lib`，其次本机 `C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib`，本机命中后者）。`--help`/`--list-scenarios` 证明参数生效。
+
+### 实测（Windows，本机）
+
+环境：`windows/amd64`，`ruby 4.0.1 (2026-01-13 revision e04267a14b) +PRISM [x64-mingw-ucrt]`，`Crystal 1.19.1`，`git f49d376`；运行前 `PATH` 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`；collector `win32-process-sampling`（50ms）；`--runs 1`。
+
+1) 默认 `ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t647` → **PASS**
+- `assertions: 110 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`
+- report：`.tmp-t647/bench_m9_20261208T225237Z.json`（host.bundler_ref=`4.0.24`）
+
+| id | n | med_s | cpu_u_s | cpu_s_s | rss_kb | read_B | write_B | verdict | assertions |
+|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| S1 | 1 | 1.4404 | 0.234 | 0.453 | 25808 | 354899 | 27 | PASS | 6/6 |
+| S2 | 1 | 0.2245 | 0.094 | 0.094 | 18096 | 112873 | 24 | PASS | 7/7 |
+| S3 | 1 | 0.9402 | 0.391 | 0.438 | 30556 | 328639 | 6579 | PASS | 7/7 |
+| S4 | 1 | 1.2724 | 0.609 | 0.703 | 46568 | 3691831 | 307151 | PASS | 6/6 |
+| S5 | 1 | 0.2346 | 0.047 | 0.141 | 17628 | 1006032 | 4868 | PASS | 6/6 |
+| S5d | 1 | 0.2389 | 0.156 | 0.156 | 17568 | 1006104 | 4872 | PASS | 5/5 |
+| S5f | 1 | 0.2150 | 0.031 | 0.156 | 17620 | 1006104 | 4980 | PASS | 8/8 |
+| S5l | 1 | 0.1535 | 0.031 | 0.062 | 16488 | 355146 | 5190 | PASS | 7/7 |
+| S5lf | 1 | 0.0812 | 0.031 | 0.062 | 16544 | 355162 | 5237 | PASS | 8/8 |
+| S5p | 1 | 1.3558 | 0.625 | 0.625 | 46868 | 3575035 | 301874 | PASS | 6/6 |
+| S5s | 1 | 0.5622 | 0.219 | 0.266 | 30232 | 300249 | 4594 | PASS | 6/6 |
+| S5a | 1 | 0.2131 | 0.078 | 0.141 | 17500 | 1002008 | 4980 | PASS | 9/9 |
+| S6 | 1 | 4.3241 | 1.516 | 2.203 | 253644 | 21059947 | 337551 | PASS | 7/7 |
+| S6d | 1 | 0.3426 | 0.141 | 0.109 | 17592 | 1110389 | 4985 | PASS | 7/7 |
+| S7 | 1 | 1.3348 | 0.531 | 0.703 | 45428 | 3568048 | 293814 | PASS | 8/8 |
+| S8 | 1 | 0.2228 | 0.094 | 0.125 | 17652 | 1022087 | 4868 | PASS | 7/7 |
+
+新场景断言证据（JSON）：
+- S5p：`exit_zero [0]`；`miss_plugin_index [{"hit":false,"reason":"plugin-index","lines":["fast-path: install miss (plugin-index)","fast-path: install record miss (fingerprint-Unknown)"]}]`；`no_ruby_hit [false]`。
+- S5s：`exit_zero [[0,0]]`；`miss_sources [{"hit":false,"reason":"record","lines":["fast-path: install miss (record)","fast-path: install record miss (plan:install-index:hello-1.0.0)"]}]`；`no_ruby_hit [false]`。
+- S5a：`exit_codes_equal [[0,0]]`；`stdout_equal` 两侧均 `"Bundle complete! 1 Gemfile dependency, 1 gem now installed.\nBundled gems are installed into \`./vendor/bundle\`\n"`；`spec_deps_equal [{"hit":[],"compat":[]}]`；`tree_equal` 两侧 5 文件相同（`ruby/4.0.0/.celerite-runtime-manifest.json` 853B、`.celerite-runtime-manifest.lock` 0B、`cache/hello-1.0.0.gem` 4096B、`gems/hello-1.0.0/lib/hello.rb` 66B、`specifications/hello-1.0.0.gemspec` 510B，sha256 一致）；`hit_observed` 含 `fast-path: install hit (digest=cde20549c3f3)`；`compat_exit_zero [0]`。
+
+2) `ruby script/bench_m9.rb --bundler-ref 2.7.2 --runs 1 --artifact-dir .tmp-t647b` → **FAIL（profile 可执行，但非本次改动引入）**
+- 参数生效：report `host.bundler_ref="2.7.2"`，`--list-scenarios` 在该参数下仍返回 16 场景（count=16 ids=S1..S8），`--help` 含 `--bundler-ref VERSION` 与默认值说明。
+- 总计：`assertions: 102 passed / 0 known_gap / 8 failed / 0 unexpected_pass; unmeasured: 0; overall: FAIL`；report `.tmp-t647b/bench_m9_20261208T230122Z.json`。
+- **task-647 新场景在 2.7.2 profile 下仍全绿**：S5p PASS 6/6、S5s PASS 6/6、S5a PASS 9/9。
+- 失败均为既有场景（与 task-647 无关；归因为 2.7.2 参考路径下 install fast-path 行为/校验与 4.0.24 profile 不同，需单独裁决，不在本 task 内改断言）：
+  - S5d FAIL：`S5d.zero_rpc [{"procs"=>1,"rpc"=>7}]`、`S5d.zero_ruby_processes [1]`（miss reason `app-cache:checksum:hello-1.0.0`，但 install exit 0、root unchanged）。
+  - S5f FAIL：`S5f.fast_path_hit`（miss `app-cache:checksum:hello-1.0.0`）、`S5f.zero_rpc [{"procs"=>1,"rpc"=>7}]`、`S5f.zero_ruby_processes [1]`。
+  - S6d FAIL：`S6d.zero_procs_rpc`/`S6d.zero_ruby_processes`（bridge procs=1 rpc=7, ruby_process_count=1，miss `app-cache:checksum:native-two-1.0.0`，root unchanged）。
+  - S7 FAIL：`S7.checksum_rejected [0]`（2.7.2 profile 下 checksum 损坏路径未按预期拒绝；与 task-647 无关，单独记录）。
+- S5（无 fast-path 开关的默认 no-change）在 2.7.2 下 PASS 6/6（1.2691s，procs/rpc 非零是预期）；S5l/S5lf/S8 等亦 PASS。
+
+### 门禁与父红对照
+
+- `crystal spec spec/m9_bench_harness_spec.cr`：19 examples, 0 failures（含 task-647 三例）。
+- `crystal tool format --check src spec`：通过（exit 0）。
+- `shards build`：exit 0（仅既有 `File.executable?` deprecation warning 两处，非本 task 引入）。
+- `ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`。
+- `git diff --check`：通过（exit 0）。
+- 父红对照（`git archive f49d376` 解出 → 拷入本 task 的 `spec/m9_bench_harness_spec.cr` → `crystal spec spec/m9_bench_harness_spec.cr`）：**19 examples, 12 failures, 1 error, 0 pending**（FAIL：`declares all sixteen scenarios` 计数/顺序不匹配；新增 S5p/S5s/S5a/--bundler-ref/pure-function 例因 f49d376 bench 不支持而红；`contract_report` 的 13/16 矩阵错位亦触发既有红例）。证明新 spec 确实卡住了“缺场景/缺参数”的父基线。
+
+### 限制 / 未验证
+
+- **S5p 不能用 Gemfile `plugin "..."`**：上游 `.upstream-specs/v4.0.24/bundler/lib/bundler/cli/install.rb:41` 每次 install 都 `Plugin.gemfile_install`，`plugin.rb:104-125` 对声明插件执行 `definition.remotely!` 重新解析；Gemfile 含 `plugin "boundary_plugin", path: ...` 时在本机离线源（`127.0.0.1:9`）下 install exit 17（`Could not reach host 127.0.0.1:9`，bridge procs=1 rpc=3）。S5p 改为 `bundle plugin install --path` 造 `.bundle/plugin/index`，再对**不含 plugin 声明**的 Gemfile 做 install，从而稳定触发 `plugin-index` miss；这验证的是“plugin 索引存在 → fast-path 边界 miss + 原因码正确”，而非“Gemfile plugin 声明的 install 路径”。
+- **S5s 的 reason 是 `record` 而非 `sources`**：path 源会在 lock_fast_path 的 record 层先 miss（`plan:install-index:hello-1.0.0`），未走到 `:212 sources` 分支；断言按任务允许条件接受 `sources` 或 `record`。
+- **S5a spec 依赖集为空集**：fixture `hello` gem 无 `add_*_dependency`，故 `spec_deps_equal` 比较的是 `[] == []`（弱证据）；tree/exit/stdout 三轴是强证据。后续若换有依赖的 fixture 应复核。
+- **S5a 需要删 `vendor/cache`**：兼容路径（4.0.24/Bundler 参考实现）在 `vendor/cache` 存在且非 frozen 时会 `cache` 并打印 `Updating files in vendor/cache` / `  * hello-1.0.0.gem`（`commands_install.cr:1215-1225,1733-1760`；上游 install.rb:51-53），而 fast-path hit 只合成 summary 两行，stdout 不可比；故 S5a 在 hit/compat 前删除 vendor/cache，只比较 install 语义产物。
+- **2.7.2 profile**：本机可执行且 S5p/S5s/S5a 全绿，但 S5d/S5f/S6d/S7 在 2.7.2 profile 下失败（见上）；这些失败存在于 2.7.2 参考路径行为差异，不由本 task 引入，需单独立项/裁决（尤其 S7.checksum_rejected 在 2.7.2 下返回 0）。
+- **未验证**：macOS（IO 计数器按 task-635 仍为 known_gap 设计）、Linux CI、`--runs 5` 长稳；本次只跑 `--runs 1`。

@@ -70,6 +70,19 @@ module BenchM9
   DEFAULT_ARTIFACT_DIR = File.expand_path("../.tmp-scratch/bench-m9", __dir__)
   ROOT = File.expand_path("..", __dir__)
   ADAPTER = File.join(ROOT, "assets", "runtime", "setup.rb")
+  # task-647: the reference Bundler release the whole run emulates. The default
+  # keeps the child environment byte-identical to the pre-task-647 bench; only an
+  # explicit non-default `--bundler-ref` injects the profile selectors.
+  DEFAULT_BUNDLER_REF = "4.0.24"
+  BUNDLER_REF_272 = "2.7.2"
+  # `Celerite::Profile.ENV_KEY` selects the reference release, and the bridge
+  # forwards `CELERITE_REFERENCE_BUNDLER_VERSION` from that profile. The 2.7.2
+  # reference lib is needed as well because gem activation is invisible inside
+  # the isolated BUNDLE_PATH the bench uses.
+  BUNDLER_272_LIB_CANDIDATES = [
+    File.join(ROOT, ".upstream-specs", "v2.7.2", "bundler", "lib"),
+    "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib",
+  ].freeze
   HELLO_SOURCE = <<~RUBY
     module Hello
       def self.greet
@@ -149,6 +162,27 @@ module BenchM9
       name: "no-change lock (explicit fast path env)",
       definition: "same no-change lock shape as S2f with the explicit fast-path-on env (legacy spelling: CELERITE_FAST_PATH=1 and CELERITE_EVAL_CACHE=1); same bench now also proves the product default (S5l)",
       assertions: %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5p",
+      name: "plugin boundary miss",
+      definition: "plain project plus a real app plugin tree (.bundle/plugin/index written by `celerite plugin install --path`): a plugin/source hit is structurally impossible (lock_fast_path.cr REMOTE_SOURCE_TYPES + plugin-index gate), so a default-path install must exit 0, miss with reason plugin-index (or record) and never hit",
+      assertions: %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5s",
+      name: "source boundary miss",
+      definition: "project whose Gemfile resolves hello from a local path: a non-Rubygems (source) install cannot mint a fast-path record, so the second default-path install must exit 0, miss with reason record (or sources) and never hit",
+      assertions: %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
+      id: "S5a",
+      name: "hit vs compat equivalence",
+      definition: "same plain fixture: fast-path seed, then a default-path install that hits, then CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0; exit code, stdout bytes (bridge:/fast-path: and cache lines removed), installed-spec dependency set and install-tree size:sha256 must match",
+      assertions: %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -917,6 +951,48 @@ module BenchM9
     darwin || linux ? "known_gap" : "pass"
   end
 
+  # task-647: the fast-path hit and the compatibility run print the same install
+  # result on stdout; only the wrappers' own diagnostics (`bridge:`, `fast-path:`)
+  # and absolute cache paths differ. Drop exactly those lines and keep the rest,
+  # including blank lines, so the comparison still catches real output drift.
+  def self.normalize_compat_stdout(text)
+    text.each_line.reject do |line|
+      stripped = line.strip
+      stripped.start_with?("bridge:", "fast-path:") || stripped.include?(".celerite")
+    end.join
+  end
+
+  # task-647: `--bundler-ref` selects the emulated reference Bundler release. The
+  # effective selectors are CELERITE_PROFILE_BUNDLER_VERSION (Celerite::Profile)
+  # and CELERITE_REFERENCE_BUNDLER_VERSION (forwarded to the bridge from that
+  # profile; setting it alone is overwritten), plus the 2.7.2 reference lib.
+  # The default returns {} so the default path's child environment keeps the
+  # exact bytes it had before this task.
+  def self.bundler_ref_env(ref)
+    return {} if ref == DEFAULT_BUNDLER_REF
+
+    env = { "CELERITE_REFERENCE_BUNDLER_VERSION" => ref }
+    if ref == BUNDLER_REF_272
+      env["CELERITE_PROFILE_BUNDLER_VERSION"] = ref
+      lib = bundler_272_lib
+      env["CELERITE_REFERENCE_BUNDLER_LIB"] = lib if lib
+    end
+    env
+  end
+
+  def self.bundler_272_lib
+    BUNDLER_272_LIB_CANDIDATES.find { |path| File.directory?(path) }
+  end
+
+  # Rejects a flag with no value instead of silently running the default profile.
+  def self.parse_bundler_ref(value)
+    if value.nil? || value.empty?
+      raise ArgumentError, "--bundler-ref needs a version"
+    end
+
+    value
+  end
+
   def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?, samples: nil)
     scenario = SCENARIO_BY_ID[scenario_id]
     return "pass" unless scenario
@@ -1031,10 +1107,14 @@ module BenchM9
   class Runner
     include ProcessRunner
 
-    def initialize(runs:, sample_ms:, artifact_dir:)
+    # task-647: exposed for the spec's default-value check.
+    attr_reader :bundler_ref
+
+    def initialize(runs:, sample_ms:, artifact_dir:, bundler_ref: DEFAULT_BUNDLER_REF)
       @runs = runs
       @sample_ms = sample_ms
       @artifact_dir = File.expand_path(artifact_dir)
+      @bundler_ref = BenchM9.parse_bundler_ref(bundler_ref)
       @scratch = File.join(@artifact_dir, "scratch")
       @logs = File.join(@artifact_dir, "logs")
       @collector = BenchM9.build_collector(sample_ms: sample_ms)
@@ -1268,7 +1348,7 @@ module BenchM9
     def base_env(dir)
       tmp = File.join(dir, "tmp")
       FileUtils.mkdir_p(tmp)
-      {
+      env = {
         "BUNDLE_GEMFILE" => File.join(dir, "Gemfile"),
         "BUNDLE_PATH" => File.join(dir, "vendor", "bundle"),
         "BUNDLE_APP_CONFIG" => File.join(dir, ".bundle"),
@@ -1291,6 +1371,22 @@ module BenchM9
         "CELERITE_RUNTIME_LOCK_DIGEST" => nil,
         "CELERITE_RUNTIME_DEBUG" => nil,
       }
+      # task-647: profile selectors are injected only for a non-default
+      # `--bundler-ref`; on the default this merge is a no-op.
+      env.merge!(BenchM9.bundler_ref_env(@bundler_ref))
+      env
+    end
+
+    # task-647: the S5p/S5s/S5a runs must observe the product default (fast path
+    # on, opt-in switches unset). Nil unsets an inherited CELERITE_FAST_PATH=0 /
+    # CELERITE_EVAL_CACHE=0 so a developer shell cannot change the scenario, and
+    # the reason switch makes the miss visible on stderr.
+    def default_install_env(dir)
+      install_env(dir).merge(
+        "CELERITE_FAST_PATH" => nil,
+        "CELERITE_EVAL_CACHE" => nil,
+        "CELERITE_FAST_PATH_DEBUG" => "1"
+      )
     end
 
     # `fast_path: true` turns on the two opt-in switches named by the source
@@ -1625,6 +1721,9 @@ module BenchM9
       when "S5f" then run_s5_fastpath(scenario)
       when "S5l" then run_s5l(scenario)
       when "S5lf" then run_s5_lock_fastpath(scenario)
+      when "S5p" then run_s5_plugin_boundary(scenario)
+      when "S5s" then run_s5_source_boundary(scenario)
+      when "S5a" then run_s5_compat(scenario)
       when "S6" then run_s6(scenario)
       when "S6d" then run_s6d(scenario)
       when "S7" then run_s7(scenario)
@@ -1962,6 +2061,208 @@ module BenchM9
                       values: resource_values(samples), notes: notes)
     end
 
+    # task-647: S5p pins the structural boundary the roadmap's cache-reuse
+    # sentence runs into. `Celerite::LockFastPath` can never mint a record for a
+    # project whose app plugin root holds an index (`lock_fast_path.cr`'s
+    # plugin_tree_empty? gate runs before the remote-source gate), so the most a
+    # plugin project can prove is a *correct boundary miss*: exit 0, a
+    # plugin-index (or record) miss reason, and no hit.
+    BOUNDARY_PLUGIN = "boundary_plugin"
+
+    def write_boundary_plugin(dir)
+      root = File.join(dir, BOUNDARY_PLUGIN)
+      write_file(File.join(root, "#{BOUNDARY_PLUGIN}.gemspec"), <<~RUBY)
+        Gem::Specification.new do |spec|
+          spec.name = "#{BOUNDARY_PLUGIN}"
+          spec.version = "1.0.0"
+          spec.summary = "task-647 boundary plugin"
+          spec.authors = ["celerite bench"]
+          spec.files = ["plugins.rb", "lib/#{BOUNDARY_PLUGIN}.rb"]
+          spec.license = "MIT"
+        end
+      RUBY
+      write_file(File.join(root, "plugins.rb"), %(require "#{BOUNDARY_PLUGIN}"\n))
+      write_file(File.join(root, "lib", "#{BOUNDARY_PLUGIN}.rb"), <<~RUBY)
+        module BoundaryPlugin
+          VERSION = "1.0.0"
+        end
+      RUBY
+    end
+
+    def run_s5_plugin_boundary(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5p-%02d", index + 1))
+        write_boundary_plugin(dir)
+        plugin = capture(
+          [celerite_bin, "plugin", "install", BOUNDARY_PLUGIN, "--path", "./#{BOUNDARY_PLUGIN}"],
+          chdir: dir,
+          env: default_install_env(dir),
+          label: "S5p plugin install #{index + 1}"
+        )
+        sample = measure("S5p", index, install_command, chdir: dir, env: default_install_env(dir))
+        sample["plugin_install_exit_code"] = plugin[:status]
+        sample["plugin_install_stdout"] = plugin[:stdout]
+        sample["plugin_index_present"] = File.file?(File.join(dir, ".bundle", "plugin", "index"))
+        sample["fast_path"] = fast_path_report(sample["stderr"])
+        samples << sample
+      end
+      exit_ok = samples.all? { |sample| sample["exit_code"] == 0 }
+      boundary = samples.all? do |sample|
+        lines = sample["fast_path"]["lines"]
+        reported = lines.any? { |line| line.include?("plugin-index") || line.include?("record") }
+        reported && !sample["fast_path"]["hit"]
+      end
+      no_hit = samples.all? { |sample| sample["fast_path"]["hit"] == false }
+      assertions = [
+        assertion("S5p.exit_zero", "plugin-project default-path install exits 0", exit_ok,
+                  samples.map { |sample| sample["exit_code"] }.inspect),
+        assertion("S5p.miss_plugin_index",
+                  "the fast path reports a plugin-index (or record) miss and no hit",
+                  boundary,
+                  samples.map { |sample| sample["fast_path"] }.inspect),
+        assertion("S5p.no_ruby_hit", "no sample reached a Ruby fast-path hit", no_hit,
+                  samples.map { |sample| sample["fast_path"]["hit"] }.inspect),
+      ]
+      assertions.concat(resource_assertions("S5p", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions,
+                      values: resource_values(samples))
+    end
+
+    # task-647: S5s pins the second structural boundary: a non-Rubygems (path)
+    # source cannot mint a fast-path record, so the second install misses. The
+    # measured reason is `record` (the plan key never becomes mintable); the
+    # assertion accepts `sources` too because that is the gate a remote-source
+    # lock with a minted record would stop at.
+    def run_s5_source_boundary(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5s-%02d", index + 1))
+        FileUtils.cp_r(File.join(@artifact_dir, "src", "hello"), File.join(dir, "hello-src"))
+        write_file(File.join(dir, "Gemfile"), <<~RUBY)
+          source "http://127.0.0.1:9/"
+          gem "hello", path: "./hello-src"
+        RUBY
+        FileUtils.rm_f(File.join(dir, "Gemfile.lock"))
+        seed = capture(install_command, chdir: dir, env: default_install_env(dir), label: "S5s seed #{index + 1}")
+        sample = measure("S5s", index, install_command, chdir: dir, env: default_install_env(dir))
+        sample["seed_exit_code"] = seed[:status]
+        sample["lockfile_present"] = File.file?(File.join(dir, "Gemfile.lock"))
+        sample["fast_path"] = fast_path_report(sample["stderr"])
+        samples << sample
+      end
+      exit_ok = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 }
+      boundary = samples.all? do |sample|
+        lines = sample["fast_path"]["lines"]
+        reported = lines.any? { |line| line.include?("sources") || line.include?("record") }
+        reported && !sample["fast_path"]["hit"]
+      end
+      no_hit = samples.all? { |sample| sample["fast_path"]["hit"] == false }
+      assertions = [
+        assertion("S5s.exit_zero", "source-project seed and default-path install exit 0", exit_ok,
+                  samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
+        assertion("S5s.miss_sources",
+                  "the fast path reports a sources (or record) miss and no hit",
+                  boundary,
+                  samples.map { |sample| sample["fast_path"] }.inspect),
+        assertion("S5s.no_ruby_hit", "no sample reached a Ruby fast-path hit", no_hit,
+                  samples.map { |sample| sample["fast_path"]["hit"] }.inspect),
+      ]
+      assertions.concat(resource_assertions("S5s", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions,
+                      values: resource_values(samples))
+    end
+
+    # task-647: the roadmap's cache-reuse sentence asks for "outputs, dependency
+    # acceptance, file content and exit code unchanged" across cache reuse. On
+    # the same plain fixture, compare a fast-path hit against the compatibility
+    # path (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) on four axes. vendor/cache
+    # is dropped after the seed because the compat path re-caches it and prints
+    # "Updating files in vendor/cache"; that upstream behavior is S5's subject,
+    # not the cache result this scenario compares.
+    def run_s5_compat(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5a-%02d", index + 1))
+        seed = capture(install_command, chdir: dir, env: install_env(dir, fast_path: true), label: "S5a seed #{index + 1}")
+        FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
+        hit = measure("S5a", index, install_command, chdir: dir, env: install_env(dir, fast_path: true))
+        hit_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        hit_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        compat = measure(
+          "S5a", @runs + index, install_command,
+          chdir: dir,
+          env: install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+        )
+        compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        sample = hit
+        sample["seed_exit_code"] = seed[:status]
+        sample["fast_path"] = fast_path_report(hit["stderr"])
+        sample["hit_exit_code"] = hit["exit_code"]
+        sample["compat_exit_code"] = compat["exit_code"]
+        sample["hit_stdout_normalized"] = BenchM9.normalize_compat_stdout(hit["stdout"].to_s)
+        sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["spec_deps"] = hit_specs
+        sample["compat_spec_deps"] = compat_specs
+        sample["hit_tree"] = hit_tree
+        sample["compat_tree"] = compat_tree
+        samples << sample
+      end
+      exit_codes_equal = samples.all? { |sample| sample["hit_exit_code"] == sample["compat_exit_code"] }
+      stdout_equal = samples.all? { |sample| sample["hit_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      specs_equal = samples.all? { |sample| sample["spec_deps"] == sample["compat_spec_deps"] }
+      trees_equal = samples.all? { |sample| sample["hit_tree"] == sample["compat_tree"] }
+      hits = samples.all? { |sample| sample["fast_path"]["hit"] }
+      compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
+      assertions = [
+        assertion("S5a.exit_codes_equal", "hit and compat installs exit with the same code",
+                  exit_codes_equal,
+                  samples.map { |sample| [sample["hit_exit_code"], sample["compat_exit_code"]] }.inspect),
+        assertion("S5a.stdout_equal", "hit and compat stdout match after bridge/fast-path/cache lines are removed",
+                  stdout_equal,
+                  samples.map { |sample| { "hit" => sample["hit_stdout_normalized"], "compat" => sample["compat_stdout_normalized"] } }.inspect),
+        assertion("S5a.spec_deps_equal", "installed-spec dependency names and requirements match",
+                  specs_equal,
+                  samples.map { |sample| { "hit" => sample["spec_deps"], "compat" => sample["compat_spec_deps"] } }.inspect),
+        assertion("S5a.tree_equal", "install-tree content (size:sha256 per relative path) matches",
+                  trees_equal,
+                  samples.map { |sample| { "hit" => sample["hit_tree"], "compat" => sample["compat_tree"] } }.inspect),
+        assertion("S5a.hit_observed", "the measured default-path install hit the fast path", hits,
+                  samples.map { |sample| sample["fast_path"] }.inspect),
+        assertion("S5a.compat_exit_zero", "the compatibility-path install exits 0", compat_zero,
+                  samples.map { |sample| sample["compat_exit_code"] }.inspect),
+      ]
+      assertions.concat(resource_assertions("S5a", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions,
+                      values: resource_values(samples))
+    end
+
+    # task-647: installed-spec dependency rows, read from the generated gemspecs
+    # (`Gem::Specification#to_ruby` emits add_runtime_dependency /
+    # add_development_dependency with a %q<> or quoted name and a requirement
+    # array). Returns "type:name requirement" so both sides compare structurally.
+    DEPENDENCY_LINE = /\.add_(runtime|development)_dependency\(\s*(?:%q<([^>]+)>|%q\{([^}]+)\}|["']([^"']+)["'])(?:\.freeze)?\s*,\s*(.+)\)\s*$/
+
+    def spec_dependencies(install_root)
+      Dir.glob(File.join(install_root, "**", "specifications", "*.gemspec")).sort.flat_map do |path|
+        File.readlines(path).filter_map do |line|
+          match = line.match(DEPENDENCY_LINE)
+          next unless match
+
+          name = match[2] || match[3] || match[4]
+          "#{match[1]}:#{name} #{match[5].strip}"
+        end
+      end
+    end
+
+    # task-647: the tree comparison ignores mtimes and compares content identity
+    # only: every relative path maps to "<bytes>:<sha256>".
+    def tree_size_sha_map(snapshot)
+      files = snapshot["files"].is_a?(Hash) ? snapshot["files"] : {}
+      files.keys.sort.to_h { |path| [path, "#{files[path]["bytes"]}:#{files[path]["sha256"]}"] }
+    end
+
     def run_s6(scenario)
       if @native_error
         samples = []
@@ -2194,6 +2495,7 @@ module BenchM9
           "crystal" => nil,
           "runs" => @runs,
           "sample_ms" => @sample_ms,
+          "bundler_ref" => @bundler_ref,
           "root" => ROOT,
           "collector" => @collector.name,
           "collector_coverage" => "Windows: sampled process-tree lower bound at #{@sample_ms} ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.",
@@ -2378,7 +2680,12 @@ module BenchM9
   end
 
   def self.run_cli(argv)
-    options = { runs: DEFAULT_RUNS, sample_ms: DEFAULT_SAMPLE_MS, artifact_dir: DEFAULT_ARTIFACT_DIR }
+    options = {
+      runs: DEFAULT_RUNS,
+      sample_ms: DEFAULT_SAMPLE_MS,
+      artifact_dir: DEFAULT_ARTIFACT_DIR,
+      bundler_ref: DEFAULT_BUNDLER_REF,
+    }
     positional = []
     until argv.empty?
       argument = argv.shift
@@ -2389,6 +2696,8 @@ module BenchM9
         options[:sample_ms] = Integer(argv.shift)
       when "--artifact-dir"
         options[:artifact_dir] = File.expand_path(argv.shift)
+      when "--bundler-ref"
+        options[:bundler_ref] = parse_bundler_ref(argv.shift)
       when "--list-scenarios"
         puts JSON.pretty_generate(scenario_matrix)
         return 0
@@ -2409,6 +2718,8 @@ module BenchM9
             --runs N              measured samples per scenario (default #{DEFAULT_RUNS})
             --sample-ms N         Windows sampling interval (default #{DEFAULT_SAMPLE_MS})
             --artifact-dir PATH   JSON/log/scratch root (default .tmp-scratch/bench-m9)
+            --bundler-ref VERSION reference Bundler release to emulate (default #{DEFAULT_BUNDLER_REF};
+                                  #{BUNDLER_REF_272} also sets CELERITE_PROFILE_BUNDLER_VERSION and the 2.7.2 lib)
             --list-scenarios      print the scenario matrix as JSON
             --evaluate PATH       re-check assertions from a saved report
             --selftest-collector  prove that missing metrics are null, not zero
