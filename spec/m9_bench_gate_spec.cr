@@ -1,4 +1,5 @@
 require "./spec_helper"
+require "file_utils"
 require "json"
 
 # task-666: executable performance gate (--gate).
@@ -12,6 +13,10 @@ require "json"
 #   6. a nil resource metric declared as unmeasured is skipped and listed, not
 #      failed.
 # Exercised through `ruby -r ./script/bench_m9.rb`; no gem/bench run.
+# task-668 additions: a CLI-level `--gate --report` invocation reads a saved
+# report instead of running the bench, `--gate-skip-wall` renders the wall
+# rule as an explicit SKIP (cross-platform), first-class `--report` without
+# `--gate` is rejected, and the fresh-run path enforces `--require-measured`.
 
 private def gate_root
   File.expand_path("..", __DIR__)
@@ -47,6 +52,43 @@ private def gate_rules(report_json : String, baseline_json : String) : JSON::Any
   status, output, error = gate_run_ruby(script)
   status.success?.should(be_true, error)
   JSON.parse(output)
+end
+
+private def gate_run_cli(args : Array(String)) : {String, String, String, Int32}
+  output = IO::Memory.new
+  error = IO::Memory.new
+  status = Process.run(
+    ENV["RUBY"]? || "ruby",
+    ["script/bench_m9.rb"] + args,
+    chdir: gate_root,
+    output: output,
+    error: error
+  )
+  {output.to_s, error.to_s, "", status.exit_code}
+end
+
+private def gate_with_saved_reports(report_json : String, baseline_json : String, &) : Nil
+  dir = Dir.tempdir.rstrip("/")
+  stem = "gate-report-#{Random::Secure.hex(4)}"
+  report_path = File.join(dir, "#{stem}.report.json")
+  baseline_path = File.join(dir, "#{stem}.baseline.json")
+  File.write(report_path, report_json)
+  File.write(baseline_path, baseline_json)
+  begin
+    yield report_path, baseline_path
+  ensure
+    FileUtils.rm_f(report_path)
+    FileUtils.rm_f(baseline_path)
+  end
+  nil
+end
+
+private def bench_report_with_saved_gate_passing : String
+  gate_report(gate_full_scenarios)
+end
+
+private def bench_report_with_saved_gate_failing : String
+  gate_report(gate_full_scenarios(s1_wall: 1.5))
 end
 
 private def gate_rule(rules : JSON::Any, name : String) : JSON::Any
@@ -166,6 +208,88 @@ describe "M9 bench gate (task-666)" do
     resources = gate_rule(rules, "resources")
     resources["detail"].as_s.should contain("skipped 1 declared-unmeasured")
     resources["detail"].as_s.should contain("S1.rss_peak_kb")
+  end
+
+  it "gates a saved report via --gate --report without rerunning the bench" do
+    baseline = gate_baseline(gate_full_scenarios)
+    gate_with_saved_reports(bench_report_with_saved_gate_passing, baseline) do |report_path, baseline_path|
+      stdout, stderr, _, code = gate_run_cli(["--gate", baseline_path, "--report", report_path])
+      code.should(eq(0), stderr)
+      stdout.should contain("gate: PASS")
+      stdout.should_not contain("evaluate: PASS")
+      {stdout, stderr, code}
+    end
+    gate_with_saved_reports(bench_report_with_saved_gate_failing, baseline) do |report_path, baseline_path|
+      stdout, stderr, _, code = gate_run_cli(["--gate", baseline_path, "--report", report_path])
+      code.should(eq(1), stderr)
+      stdout.should contain("gate: FAIL")
+      stdout.should contain("S1")
+      {stdout, stderr, code}
+    end
+    gate_with_saved_reports(bench_report_with_saved_gate_failing, baseline) do |report_path, baseline_path|
+      stdout, stderr, _, code = gate_run_cli(["--gate", baseline_path, "--report", report_path, "--gate-skip-wall"])
+      code.should(eq(0), stderr)
+      stdout.should contain("gate wall: SKIP (cross-platform)")
+      stdout.should contain("gate: PASS")
+      {stdout, stderr, code}
+    end
+  end
+
+  it "rejects --report without --gate (no bench run)" do
+    gate_with_saved_reports(bench_report_with_saved_gate_passing, "{}") do |report_path, _baseline_path|
+      stdout, stderr, _, code = gate_run_cli(["--report", report_path])
+      code.should_not(eq(0), stderr)
+      (stdout + stderr).should contain("--report requires --gate")
+      code.should_not(eq(0))
+      (stdout + stderr).should_not contain("gate wall (")
+      {stdout, stderr, code}
+    end
+  end
+
+  it "renders a cross-platform SKIP gate line when --gate-skip-wall is set" do
+    script = <<-RUBY
+      require "json"
+      rule = BenchM9.gate_skip_wall_rule
+      puts BenchM9.gate_line(rule)
+      puts JSON.generate(rule)
+    RUBY
+    status, output, error = gate_run_ruby(script)
+    status.success?.should(be_true, error)
+    output.should contain("gate wall: SKIP (cross-platform)")
+    # gate_run_ruby wraps the script in `puts begin … end`, so the trailing
+    # nil adds a blank line; pick the JSON line instead of the last line.
+    json_line = output.lines.find(&.starts_with?("{"))
+    json_line.should_not(be_nil, output)
+    wall = JSON.parse(json_line.not_nil!)
+    wall["pass"].as_bool.should(be_true)
+    wall["skipped"].as_bool.should(be_true)
+    wall["violations"].as_a.should(be_empty)
+  end
+
+  it "skips the wall rule end to end under --gate-skip-wall" do
+    baseline = gate_baseline(gate_full_scenarios)
+    current = gate_report(gate_full_scenarios(s1_wall: 3.0))
+    script = <<-RUBY
+      require "json"
+      report = JSON.parse(<<~'REPORT'
+      #{current}
+      REPORT
+      )
+      baseline = JSON.parse(<<~'BASELINE'
+      #{baseline}
+      BASELINE
+      )
+      rules = BenchM9.gate_rule_results(report, baseline, skip_wall: true)
+      puts JSON.generate(rules)
+    RUBY
+    status, output, error = gate_run_ruby(script)
+    status.success?.should(be_true, error)
+    rules = JSON.parse(output)
+    wall = gate_rule(rules, "wall")
+    wall["pass"].as_bool.should(be_true)
+    wall["skipped"].as_bool.should(be_true)
+    wall["detail"].as_s.should contain("SKIP (cross-platform)")
+    rules.as_a.each { |rule| rule["pass"].as_bool.should(be_true, rule["detail"].as_s) }
   end
 
   it "fails closed when a nil metric is not declared unmeasured" do

@@ -3097,14 +3097,28 @@ module BenchM9
   # budget, scenario coverage.
   def self.gate_rule_results(report, baseline, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
                              rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
-                             io_tolerance: DEFAULT_GATE_IO_TOLERANCE)
+                             io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
+                             skip_wall: false)
     [
       gate_contract_rule(report, baseline),
       gate_no_change_rule(report),
-      gate_wall_rule(report, baseline, wall_tolerance),
+      skip_wall ? gate_skip_wall_rule : gate_wall_rule(report, baseline, wall_tolerance),
       gate_resource_rule(report, baseline, rss_tolerance, io_tolerance),
       gate_coverage_rule(report, baseline),
     ]
+  end
+
+  # task-669: omitted wall budgeting is still a passing rule, but the skip is
+  # explicit rather than a silent disappearance of the evidence. Cross-
+  # platform comparisons must never be faked as real wall comparisons.
+  def self.gate_skip_wall_rule
+    {
+      "name" => "wall",
+      "pass" => true,
+      "skipped" => true,
+      "detail" => "SKIP (cross-platform)",
+      "violations" => [],
+    }
   end
 
   def self.gate_scenario_index(document)
@@ -3304,18 +3318,39 @@ module BenchM9
   end
 
   def self.gate_line(rule)
+    # A skipped rule still prints (the evidence gap must stay visible) but it is
+    # not a PASS: the detail already carries the SKIP wording.
+    return "gate #{rule["name"]}: #{rule["detail"]}" if rule["skipped"]
+
     "gate #{rule["name"]}: #{rule["pass"] ? "PASS" : "FAIL"} #{rule["detail"]}"
   end
 
   def self.run_gate(report, baseline_path, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
-                    rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE)
+                    rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
+                    skip_wall: false)
     baseline = JSON.parse(File.read(baseline_path))
     rules = gate_rule_results(report, baseline, wall_tolerance: wall_tolerance,
-                                                    rss_tolerance: rss_tolerance, io_tolerance: io_tolerance)
+                                                    rss_tolerance: rss_tolerance, io_tolerance: io_tolerance,
+                                                    skip_wall: skip_wall)
     rules.each { |rule| puts gate_line(rule) }
     violations = rules.sum { |rule| rule["violations"].size }
     puts "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations)"
     violations.zero? ? 0 : 1
+  rescue JSON::ParserError, Errno::ENOENT => error
+    warn "gate: FAIL #{error.message}"
+    1
+  end
+
+  # task-669: CI gates an artifact produced by an earlier step instead of
+  # re-running the benchmark, so `--gate PATH --report PATH` must not need a
+  # fresh report object.
+  def self.run_saved_gate(report_path, baseline_path, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
+                          rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
+                          skip_wall: false)
+    report = JSON.parse(File.read(report_path))
+    run_gate(report, baseline_path, wall_tolerance: wall_tolerance,
+                                   rss_tolerance: rss_tolerance, io_tolerance: io_tolerance,
+                                   skip_wall: skip_wall)
   rescue JSON::ParserError, Errno::ENOENT => error
     warn "gate: FAIL #{error.message}"
     1
@@ -3329,6 +3364,8 @@ module BenchM9
       bundler_ref: DEFAULT_BUNDLER_REF,
       require_measured: [],
       gate: nil,
+      gate_report: nil,
+      gate_skip_wall: false,
       gate_wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
       gate_rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
       gate_io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
@@ -3351,6 +3388,10 @@ module BenchM9
         options[:require_measured].concat(raw.split(","))
       when "--gate"
         options[:gate] = File.expand_path(argv.shift.to_s)
+      when "--report"
+        options[:gate_report] = File.expand_path(argv.shift.to_s)
+      when "--gate-skip-wall"
+        options[:gate_skip_wall] = true
       when "--gate-wall-tolerance"
         options[:gate_wall_tolerance] = Float(argv.shift)
       when "--gate-rss-tolerance"
@@ -3378,6 +3419,8 @@ module BenchM9
             --require-measured M  evaluate fails when metric M has no Numeric sample in any scenario
                                   (comma-separated list accepted; default: no gate)
             --gate PATH           fail when the fresh/evaluated report regresses vs baseline PATH
+            --report PATH         (with --gate) gate against a saved report instead of running the bench
+            --gate-skip-wall      omit cross-platform wall budgeting explicitly (prints a visible SKIP)
             --gate-wall-tolerance R
                                   scenario wall median budget vs baseline (default #{DEFAULT_GATE_WALL_TOLERANCE})
             --gate-rss-tolerance R
@@ -3393,6 +3436,21 @@ module BenchM9
     end
     raise ArgumentError, "unexpected arguments: #{positional.join(" ")}" unless positional.empty?
     raise ArgumentError, "--runs must be positive" unless options[:runs].positive?
+
+    # task-669: `--report` exists so CI can gate the artifact an earlier step
+    # produced. Without `--gate` it has no comparison target and must not fall
+    # through to a plain bench run.
+    if options[:gate_report]
+      unless options[:gate]
+        warn "--report requires --gate (a saved report needs a baseline to compare against)"
+        return 1
+      end
+      return run_saved_gate(options[:gate_report], options[:gate],
+                            wall_tolerance: options[:gate_wall_tolerance],
+                            rss_tolerance: options[:gate_rss_tolerance],
+                            io_tolerance: options[:gate_io_tolerance],
+                            skip_wall: options[:gate_skip_wall])
+    end
 
     if evaluate_path
       report = JSON.parse(File.read(evaluate_path))
@@ -3417,7 +3475,8 @@ module BenchM9
         if options[:gate]
           run_gate(report, options[:gate], wall_tolerance: options[:gate_wall_tolerance],
                                            rss_tolerance: options[:gate_rss_tolerance],
-                                           io_tolerance: options[:gate_io_tolerance])
+                                           io_tolerance: options[:gate_io_tolerance],
+                                           skip_wall: options[:gate_skip_wall])
         else
           0
         end
@@ -3425,15 +3484,24 @@ module BenchM9
     end
 
     runner_options = options.reject do |key, _value|
-      %i[require_measured gate gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
+      %i[require_measured gate gate_report gate_skip_wall gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
     end
     runner = Runner.new(**runner_options)
     status = runner.run
+    # task-669: the fresh-run path must keep --require-measured semantics: a
+    # benchmark with every sample unmeasured is not credible evidence even
+    # when its assertion counts somehow look satisfied.
+    missing_required = missing_required_metrics(runner.report, options[:require_measured])
+    unless missing_required.empty?
+      warn "evaluate: FAIL missing required measured metrics: #{missing_required.join(", ")}"
+      status = 1
+    end
     if options[:gate]
       gate_status = run_gate(runner.report, options[:gate],
                              wall_tolerance: options[:gate_wall_tolerance],
                              rss_tolerance: options[:gate_rss_tolerance],
-                             io_tolerance: options[:gate_io_tolerance])
+                             io_tolerance: options[:gate_io_tolerance],
+                             skip_wall: options[:gate_skip_wall])
       status = 1 unless gate_status.zero?
     end
     status
