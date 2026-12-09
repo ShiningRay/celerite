@@ -814,6 +814,127 @@ describe "M9 runtime adapter (task-420)" do
     end
   end
 
+  # task-691: D-def-9 (registered in docs/roadmap.md:179 from task-530, until
+  # now code-inspected only). Reference Bundler 4.0.24 searches upwards for
+  # the Gemfile and derives the lockfile in
+  # `bundler/shared_helpers.rb:25-35` (`BUNDLE_LOCKFILE` wins, `gems.rb`
+  # maps to `gems.locked`); the adapter's `default_gemfile`/
+  # `default_lockfile` (`assets/runtime/setup.rb:618-627`) does neither.
+  # The adapter side is direct-loaded (`-rassets/runtime/setup.rb`) exactly
+  # like the example above, because `celerite exec` always exports
+  # BUNDLE_GEMFILE/BUNDLE_LOCKFILE and would mask all three differences.
+  it "registers D-def-9 definition path differences from Bundler 4.0.24" do
+    runtime_install_app("definition-ddef9") do |_bin, app|
+      probe_path = File.join(app, "definition_path_probe.rb").gsub('\\', '/')
+      File.write(probe_path, <<-RUBY)
+        outcome = nil
+        lockfile = ""
+        gemfiles = ""
+        begin
+          definition = Bundler.definition
+          outcome = "returned"
+          lockfile = File.basename(definition.lockfile.to_s)
+          gemfiles = definition.gemfiles.map { |file| File.basename(file.to_s) }.join(",")
+        rescue Exception => error
+          outcome = "raised:" + error.class.to_s + ":" + error.message
+        end
+        puts "outcome=" + outcome
+        puts "lockfile=" + lockfile
+        puts "gemfiles=" + gemfiles
+        RUBY
+      reference_lib = runtime_reference_lib.gsub('\\', '/')
+      adapter_path = File.expand_path("../assets/runtime/setup.rb", __DIR__).gsub('\\', '/')
+      manifest = runtime_manifest_path(app)
+      lock_digest = runtime_sha256(File.join(app, "Gemfile.lock"))
+      env_keys = %w(BUNDLE_GEMFILE BUNDLE_LOCKFILE CELERITE_RUNTIME_ROOT CELERITE_RUNTIME_MANIFEST CELERITE_RUNTIME_LOCK_DIGEST CELERITE_RUNTIME)
+      previous_env = env_keys.to_h { |key| {key, ENV[key]?} }
+      begin
+        # A: upward Gemfile search from a subdirectory of the app.
+        subdir = File.join(app, "sub", "deeper")
+        Dir.mkdir_p(subdir)
+        ENV.delete("BUNDLE_GEMFILE")
+        ENV.delete("BUNDLE_LOCKFILE")
+        a_ref_code, a_ref_stdout, a_ref_stderr =
+          runtime_run("ruby", ["-I#{reference_lib}", "-rbundler/setup", probe_path], subdir)
+        a_ref_evidence = "status=#{a_ref_code} stdout=#{a_ref_stdout.inspect} stderr=#{a_ref_stderr.inspect}"
+        a_ref_code.should eq(0), "reference upward-search probe failed: #{a_ref_evidence}"
+        a_ref = runtime_probe_lines(a_ref_stdout)
+        a_ref["outcome"].should eq("returned"), "reference upward probe: #{a_ref_evidence}"
+        a_ref["lockfile"].should eq("Gemfile.lock"), "reference upward probe: #{a_ref_evidence}"
+        a_ref["gemfiles"].should eq("Gemfile"), "reference upward probe: #{a_ref_evidence}"
+
+        ENV["CELERITE_RUNTIME_ROOT"] = File.dirname(manifest)
+        ENV["CELERITE_RUNTIME_MANIFEST"] = manifest
+        ENV["CELERITE_RUNTIME_LOCK_DIGEST"] = lock_digest
+        a_ad_code, a_ad_stdout, a_ad_stderr =
+          runtime_run("ruby", ["-r#{adapter_path}", probe_path], subdir)
+        a_ad_evidence = "status=#{a_ad_code} stdout=#{a_ad_stdout.inspect} stderr=#{a_ad_stderr.inspect}"
+        a_ad_code.should eq(0), "adapter upward-search probe failed: #{a_ad_evidence}"
+        a_ad = runtime_probe_lines(a_ad_stdout)
+        a_ad["outcome"].should eq("raised:Bundler::GemfileNotFound:Could not locate Gemfile"), "adapter upward probe: #{a_ad_evidence}"
+
+        # B: BUNDLE_LOCKFILE is honoured by the reference, ignored by
+        # the adapter. The reference side uses plain `-rbundler` (not
+        # `-rbundler/setup`): custom.lock does not exist, so setup would
+        # fail while materializing before the probe could read
+        # `definition.lockfile`; the probe only reads definition paths.
+        ENV.delete("BUNDLE_GEMFILE")
+        ENV["BUNDLE_LOCKFILE"] = File.join(app, "custom.lock")
+        b_ref_code, b_ref_stdout, b_ref_stderr =
+          runtime_run("ruby", ["-I#{reference_lib}", "-rbundler", probe_path], app)
+        b_ref_evidence = "status=#{b_ref_code} stdout=#{b_ref_stdout.inspect} stderr=#{b_ref_stderr.inspect}"
+        b_ref_code.should eq(0), "reference BUNDLE_LOCKFILE probe failed: #{b_ref_evidence}"
+        b_ref = runtime_probe_lines(b_ref_stdout)
+        b_ref["outcome"].should eq("returned"), "reference BUNDLE_LOCKFILE probe: #{b_ref_evidence}"
+        b_ref["lockfile"].should eq("custom.lock"), "reference BUNDLE_LOCKFILE probe: #{b_ref_evidence}"
+        b_ref["gemfiles"].should eq("Gemfile"), "reference BUNDLE_LOCKFILE probe: #{b_ref_evidence}"
+
+        b_ad_code, b_ad_stdout, b_ad_stderr =
+          runtime_run("ruby", ["-r#{adapter_path}", probe_path], app)
+        b_ad_evidence = "status=#{b_ad_code} stdout=#{b_ad_stdout.inspect} stderr=#{b_ad_stderr.inspect}"
+        b_ad_code.should eq(0), "adapter BUNDLE_LOCKFILE probe failed: #{b_ad_evidence}"
+        b_ad = runtime_probe_lines(b_ad_stdout)
+        b_ad["outcome"].should eq("returned"), "adapter BUNDLE_LOCKFILE probe: #{b_ad_evidence}"
+        b_ad["lockfile"].should eq("Gemfile.lock"), "adapter BUNDLE_LOCKFILE probe: #{b_ad_evidence}"
+        b_ad["gemfiles"].should eq("Gemfile"), "adapter BUNDLE_LOCKFILE probe: #{b_ad_evidence}"
+
+        # C: a gems.rb project maps to gems.locked in the reference but
+        # to gems.rb.lock in the adapter (Gemfile.lock stays untouched).
+        # The reference side again uses `-rbundler` only, because
+        # gems.locked does not exist and `-rbundler/setup` would fail
+        # while materializing; the probe only reads definition paths.
+        File.rename(File.join(app, "Gemfile"), File.join(app, "gems.rb"))
+        ENV["BUNDLE_GEMFILE"] = File.join(app, "gems.rb")
+        ENV.delete("BUNDLE_LOCKFILE")
+        c_ref_code, c_ref_stdout, c_ref_stderr =
+          runtime_run("ruby", ["-I#{reference_lib}", "-rbundler", probe_path], app)
+        c_ref_evidence = "status=#{c_ref_code} stdout=#{c_ref_stdout.inspect} stderr=#{c_ref_stderr.inspect}"
+        c_ref_code.should eq(0), "reference gems.rb probe failed: #{c_ref_evidence}"
+        c_ref = runtime_probe_lines(c_ref_stdout)
+        c_ref["outcome"].should eq("returned"), "reference gems.rb probe: #{c_ref_evidence}"
+        c_ref["lockfile"].should eq("gems.locked"), "reference gems.rb probe: #{c_ref_evidence}"
+        c_ref["gemfiles"].should eq("gems.rb"), "reference gems.rb probe: #{c_ref_evidence}"
+
+        c_ad_code, c_ad_stdout, c_ad_stderr =
+          runtime_run("ruby", ["-r#{adapter_path}", probe_path], app)
+        c_ad_evidence = "status=#{c_ad_code} stdout=#{c_ad_stdout.inspect} stderr=#{c_ad_stderr.inspect}"
+        c_ad_code.should eq(0), "adapter gems.rb probe failed: #{c_ad_evidence}"
+        c_ad = runtime_probe_lines(c_ad_stdout)
+        c_ad["outcome"].should eq("returned"), "adapter gems.rb probe: #{c_ad_evidence}"
+        c_ad["lockfile"].should eq("gems.rb.lock"), "adapter gems.rb probe: #{c_ad_evidence}"
+        c_ad["gemfiles"].should eq("gems.rb"), "adapter gems.rb probe: #{c_ad_evidence}"
+      ensure
+        env_keys.each do |key|
+          if value = previous_env[key]?
+            ENV[key] = value
+          else
+            ENV.delete(key)
+          end
+        end
+      end
+    end
+  end
+
   it "rejects missing, corrupt, and mismatched manifests and failed requires without falling back to Bundler" do
     runtime_install_app("reject") do |bin, app|
       ENV["CELERITE_RUNTIME"] = "manifest"

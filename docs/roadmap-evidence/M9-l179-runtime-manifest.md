@@ -611,3 +611,71 @@ compat-claims: 304 claims, index up to date
 ### 声明边界
 
 本节不得被引用为「M9 完成」「L168 达成」「默认路径性能无回归已证明」；L179 勾选只表示该条的场景证据成立。
+
+## task-691
+
+D-def-9 spec coverage in `spec/m9_runtime_adapter_spec.cr` (example
+"registers D-def-9 definition path differences from Bundler 4.0.24",
+inserted after the task-523 no-Gemfile example). One probe prints
+`outcome`/`lockfile`/`gemfiles` basenames from `Bundler.definition`
+(rescuing `Exception` into `raised:<class>:<message>`). Reference side
+runs Bundler 4.0.24 from `.upstream-specs/v4.0.24/bundler/lib`
+(`runtime_reference_lib`); adapter side is direct-loaded with
+`ruby -r<assets/runtime/setup.rb>` and `CELERITE_RUNTIME_ROOT`/
+`CELERITE_RUNTIME_MANIFEST`/`CELERITE_RUNTIME_LOCK_DIGEST` set, like the
+preceding task-523 example. All touched ENV keys are restored in an
+`ensure` block.
+
+Measured values (child run, Windows x64-mingw-ucrt, Ruby 4.0.6 /
+Bundler 4.0.24 / Crystal 1.22.1):
+
+- A (upward search, chdir `<app>/sub/deeper`, no `BUNDLE_GEMFILE`/
+  `BUNDLE_LOCKFILE`): reference (`-rbundler/setup`) `returned`,
+  lockfile `Gemfile.lock`, gemfiles `Gemfile`; adapter
+  `raised:Bundler::GemfileNotFound:Could not locate Gemfile`.
+- B (`BUNDLE_LOCKFILE=<app>/custom.lock`, no `BUNDLE_GEMFILE`):
+  reference lockfile `custom.lock`, gemfiles `Gemfile`; adapter
+  lockfile `Gemfile.lock`, gemfiles `Gemfile` (adapter ignores
+  `BUNDLE_LOCKFILE`). Reference used plain `-rbundler`, not
+  `-rbundler/setup`, because `custom.lock` does not exist and setup
+  would fail while materializing before the probe could read
+  `definition.lockfile`.
+- C (`Gemfile` renamed to `gems.rb`, `Gemfile.lock` untouched,
+  `BUNDLE_GEMFILE=<app>/gems.rb`): reference lockfile `gems.locked`,
+  gemfiles `gems.rb`; adapter lockfile `gems.rb.lock`, gemfiles
+  `gems.rb`. Reference again used plain `-rbundler` because
+  `gems.locked` does not exist.
+
+Source lines (verified in this checkout): reference
+`.upstream-specs/v4.0.24/bundler/lib/bundler/shared_helpers.rb:25-35`
+(`default_lockfile`: `BUNDLE_LOCKFILE` at lines 26-27, `gems.rb` ->
+`gems.locked` at lines 31-32), delegated by
+`.upstream-specs/v4.0.24/bundler/lib/bundler.rb:442-448`; adapter
+`assets/runtime/setup.rb:618-627` (`default_gemfile` =
+`ENV["BUNDLE_GEMFILE"]` or `Dir.pwd/Gemfile`, `default_lockfile` =
+`"#{default_gemfile}.lock"`). No adapter change in this task.
+
+Counts: child `crystal spec spec/m9_runtime_adapter_spec.cr` (with
+`CELERITE_BRIDGE_SERVER=<repo>/assets/bridge/server.rb`; without it the
+six task-435 platform examples error in `locate_server` because the
+temporary spec executable cannot locate `assets/bridge/server.rb`
+relative to itself -- unrelated to this example):
+`23 examples, 0 failures, 0 errors, 0 pending`.
+Parent: `git archive 57a8220` unpacked (no pipe) with the new spec
+copied in -- archive-only run fails at the task-433 prerequisite gate
+(`spec/m9_runtime_adapter_spec.cr:354`, `1 examples, 1 failures`)
+because the archive contains no machine-local `bin/` build or
+`.upstream-specs` tree; with those prerequisites pointed at the main
+checkout artifacts the copied-in D-def-9 example passes on parent code
+(`1 examples, 0 failures`), because the D-def-9 behaviour already
+exists in the parent adapter and this task only adds spec coverage.
+No behavioural parent-red is claimed.
+
+Gates: `crystal tool format --check src spec` exit 0;
+`ruby script/compat-claims-index --check` -> `320 claims, index up to
+date` exit 0; `git diff --check` empty.
+
+Unverified: via `celerite exec` the CLI always exports
+`BUNDLE_GEMFILE`/`BUNDLE_LOCKFILE`, so D-def-9 is observable only on
+the direct-load path exercised here; POSIX not run. This section does
+not claim L168, `:183`, or M9 completion.
