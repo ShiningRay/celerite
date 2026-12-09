@@ -517,6 +517,56 @@ describe "M9 L181 benchmark harness" do
     error.to_s.should eq("")
   end
 
+  # task-690: S7.failure_cleanup must see residue in either installed place,
+  # not only the gem file installed_hello reads. The pure BenchM9.hello_residue
+  # check and the Runner's hello_residue_clean? helper are exercised in a
+  # throwaway Ruby process over four staged states in Dir.mktmpdir.
+  it "detects hello gem and spec residue in four staging states (task-690)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      require "tmpdir"
+      require "fileutils"
+      abi = "3.4.0"
+      runner = BenchM9::Runner.allocate
+      runner.instance_variable_set(:@manifest, { "ruby_abi" => abi })
+      clean = ->(dir) { runner.send(:hello_residue_clean?, dir) }
+      Dir.mktmpdir do |dir|
+        residue = BenchM9.hello_residue(dir, abi)
+        unless residue == { "gem_file" => false, "spec_file" => false }
+          raise "empty residue mismatch: " + residue.inspect
+        end
+        raise "empty dir not clean" unless clean.call(dir)
+        spec_path = File.join(dir, "vendor", "bundle", "ruby", abi, "specifications", "hello-1.0.0.gemspec")
+        FileUtils.mkdir_p(File.dirname(spec_path))
+        File.write(spec_path, "# stub\\n")
+        residue = BenchM9.hello_residue(dir, abi)
+        unless residue == { "gem_file" => false, "spec_file" => true }
+          raise "spec-only residue mismatch: " + residue.inspect
+        end
+        raise "spec-only residue mistaken clean" if clean.call(dir)
+        FileUtils.rm(spec_path)
+        gem_path = File.join(dir, "vendor", "bundle", "ruby", abi, "gems", "hello-1.0.0", "lib", "hello.rb")
+        FileUtils.mkdir_p(File.dirname(gem_path))
+        File.write(gem_path, "# stub\\n")
+        residue = BenchM9.hello_residue(dir, abi)
+        unless residue == { "gem_file" => true, "spec_file" => false }
+          raise "gem-only residue mismatch: " + residue.inspect
+        end
+        raise "gem-only residue mistaken clean" if clean.call(dir)
+        File.write(spec_path, "# stub\\n")
+        residue = BenchM9.hello_residue(dir, abi)
+        unless residue == { "gem_file" => true, "spec_file" => true }
+          raise "both residue mismatch: " + residue.inspect
+        end
+        raise "both residue mistaken clean" if clean.call(dir)
+      end
+      puts "ok"
+      RUBY
+    status.success?.should be_true
+    output.to_s.strip.should eq("ok")
+    error.to_s.should eq("")
+  end
+
   # task-652: --bundler-ref 2.7 must turn exactly the eight documented
   # assertions into known_gap with a fixed reason, and must not touch the
   # default profile's matrix.

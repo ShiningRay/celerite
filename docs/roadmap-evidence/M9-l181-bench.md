@@ -1284,3 +1284,16 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - 复验（本提交树）：两 bench spec 合跑 `38 examples, 0 failures`；2.7.2 bench `--runs 1` → `130 passed / 6 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`，exit 0（JSON `bench_m9_20261209T130457Z.json`）；默认 profile `--runs 1` → `136 passed / 0 / 0 / 0; overall: PASS`，exit 0（JSON `bench_m9_20261209T130612Z.json`）。
 - 边界与未验证：Windows 本机 `--runs 1`，非性能声明；跨 ABI、Linux/macOS 的 2.7.2 行为未验证；S6d 在无 CHECKSUMS 的 2.7 lock 下命中 fast path 的机制（种子安装 mint 路径）未在本轮深究，声明仅跟随本次两轮实测。明确不宣称 L168/L183 通过。
 - 处置：gongbu-t689 在复跑时终止且工作树干净；本节与代码改动由 lead 分片亲跑复验并提交（commit 说明中披露）。
+
+## task-690
+
+- 背景：`S7.failure_cleanup` 文案称失败后「leave no installed hello gem/spec」，但判定只由 `installed_hello(dir).nil?`（只查 `vendor/bundle/ruby/<abi>/gems/hello-1.0.0/lib/hello.rb` 内容）决定，从不查 `specifications/hello-1.0.0.gemspec` 是否残留。属 `docs/roadmap.md:181` D5 与 `:183`④「失败清理」的已知缺口，本轮补齐检查；明确不宣称 L168/L183 通过。
+- 改动点：
+  - `script/bench_m9.rb:1045` 新增纯类方法 `BenchM9.hello_residue(dir, ruby_abi)`，用 `File.file?` 查 gem_file 与 spec_file 存在性，返回 `{"gem_file" => bool, "spec_file" => bool}`，不读内容、无副作用。
+  - `script/bench_m9.rb:1985` 新增 Runner helper `hello_residue_clean?(dir)`（1985-1988），两项皆 false 才为 true；`installed_hello` 保持原样（retry_content 仍用内容）。
+  - `run_s7` 两处 cleanup 判定改 residue-clean：checksum 篡改分支 `script/bench_m9.rb:2929` 记 `tampered["hello_residue"]`、`:2934` cleanup 判定；corrupt 分支 `:2947` 记 `corrupt["hello_residue"]`、`:2949` cleanup 判定、`:2956` 并入 samples（`"corrupt_hello_residue"`）。断言 id `S7.failure_cleanup` 与文案不变。
+  - `spec/m9_bench_harness_spec.cr:524` 新增一例（紧邻 task-647 纯函数例，其注释在 :520-523）：用 `run_benchmark_ruby` 在 `Dir.mktmpdir` 暂存四状态断言——空目录两项 false 且 clean、仅 specifications 文件 spec_file=true 且不 clean、仅 gems lib 文件 gem_file=true 且不 clean、两者皆在不 clean。
+- 父红/子绿：父 `5f7f5db` 脚本 + 新 spec 跑 `crystal spec spec/m9_bench_harness_spec.cr` = `25 examples, 1 failures, 0 errors, 0 pending`，失败原文主行 `-e:1:in '<main>': undefined method 'hello_residue' for module BenchM9 (NoMethodError)`（spec:565 `status.success?` expected true got false）；子（本工作树）同命令 = `25 examples, 0 failures, 0 errors, 0 pending`。`ruby -c script/bench_m9.rb` = `Syntax OK`；`crystal tool format --check src spec` exit 0。
+- bench 实跑（`ruby script/bench_m9.rb --runs 1`，仅一次，exit 0）：总行 `assertions: 136 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；S7 行 8/8 PASS，`S7.failure_cleanup` detail `[true, true]`。JSON `.tmp-scratch/bench-m9/bench_m9_20261209T132056Z.json` 中 S7 两样本 residue 实测同为 `{"gem_file": false, "spec_file": false}`（tampered `hello_residue` 与 corrupt `corrupt_hello_residue`）。
+- 门禁：`ruby script/compat-claims-index --check` = `320 claims, index up to date`（exit 0）；`git diff --check` 空（exit 0）。
+- 未验证项：真实失败路径下 residue 仅由本轮 bench 样本覆盖；POSIX 未跑；四状态覆盖由单测承担。明确不宣称 L168/L183 通过，`docs/roadmap.md` 状态未改。

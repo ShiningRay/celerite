@@ -1038,6 +1038,17 @@ module BenchM9
     normalize_compat_stdout(text)
   end
 
+  # task-690: existence-only residue check for S7.failure_cleanup. A failed
+  # install must leave neither the installed gem file nor its installed-spec
+  # gemspec behind; checking only the gem file (installed_hello) cannot see a
+  # leftover specifications/hello-1.0.0.gemspec. No file content is read.
+  def self.hello_residue(dir, ruby_abi)
+    {
+      "gem_file" => File.file?(File.join(dir, "vendor", "bundle", "ruby", ruby_abi, "gems", "hello-1.0.0", "lib", "hello.rb")),
+      "spec_file" => File.file?(File.join(dir, "vendor", "bundle", "ruby", ruby_abi, "specifications", "hello-1.0.0.gemspec")),
+    }
+  end
+
   # task-647: `--bundler-ref` selects the emulated reference Bundler release. The
   # effective selectors are CELERITE_PROFILE_BUNDLER_VERSION (Celerite::Profile)
   # and CELERITE_REFERENCE_BUNDLER_VERSION (forwarded to the bridge from that
@@ -1967,6 +1978,13 @@ module BenchM9
     def installed_hello(dir)
       path = File.join(dir, "vendor", "bundle", "ruby", @manifest.fetch("ruby_abi"), "gems", "hello-1.0.0", "lib", "hello.rb")
       File.file?(path) ? File.read(path) : nil
+    end
+
+    # task-690: true only when neither the installed gem file nor the
+    # installed-spec gemspec remains (see BenchM9.hello_residue).
+    def hello_residue_clean?(dir)
+      residue = BenchM9.hello_residue(dir, @manifest.fetch("ruby_abi"))
+      !residue["gem_file"] && !residue["spec_file"]
     end
 
     def extension_artifacts(dir)
@@ -2908,11 +2926,12 @@ module BenchM9
         FileUtils.cp(@tampered_hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
         tampered = measure("S7-checksum", index, install_command, chdir: dir, env: install_env(dir))
         tampered["installed"] = installed_hello(dir)
+        tampered["hello_residue"] = BenchM9.hello_residue(dir, @manifest.fetch("ruby_abi"))
         checksum_exits << tampered["exit_code"]
         if tampered["exit_code"] == 0
           checksum_accepted += 1
         else
-          cleanup << installed_hello(dir).nil?
+          cleanup << hello_residue_clean?(dir)
           FileUtils.cp(@hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
           retry_sample = measure("S7-checksum-retry", index, install_command, chdir: dir, env: install_env(dir))
           retries << retry_sample["exit_code"]
@@ -2925,14 +2944,16 @@ module BenchM9
         File.binwrite(corrupt_gem, data.byteslice(0, @corrupt_cut))
         corrupt = measure("S7-corrupt", index, install_command, chdir: corrupt_dir, env: install_env(corrupt_dir))
         corrupt["installed"] = installed_hello(corrupt_dir)
+        corrupt["hello_residue"] = BenchM9.hello_residue(corrupt_dir, @manifest.fetch("ruby_abi"))
         corrupt_exits << corrupt["exit_code"]
-        cleanup << (corrupt["exit_code"] != 0 ? installed_hello(corrupt_dir).nil? : false)
+        cleanup << (corrupt["exit_code"] != 0 ? hello_residue_clean?(corrupt_dir) : false)
         FileUtils.cp(@hello_gem, corrupt_gem)
         corrupt_retry = measure("S7-corrupt-retry", index, install_command, chdir: corrupt_dir, env: install_env(corrupt_dir))
         retries << corrupt_retry["exit_code"]
         contents << installed_hello(corrupt_dir)
         samples << tampered.merge(
           "corrupt_exit_code" => corrupt["exit_code"],
+          "corrupt_hello_residue" => corrupt["hello_residue"],
           "corrupt_stdout" => corrupt["stdout"],
           "corrupt_stderr" => corrupt["stderr"],
           "retry_exit_codes" => [retries[-2], retries[-1]].compact
