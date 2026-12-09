@@ -1100,3 +1100,58 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - 未跑全量 spec；仅跑 `spec/m9_bench_report_shape_spec.cr` + 上述门禁 + 单次 `--runs 1` bench。
 
 行尾：本提交顺带把该证据文件行尾统一为 LF，原因是历史混用导致 `git diff --check` 在范围模式报错（`e9d4adc` 的 blob 为 1089 行 LF + `:1090` 一行 CRLF，尾随 CR 使 `git diff --check 6aaf7ec..e9d4adc` 报 `trailing whitespace`，exit 2）；统一后 `git diff --check e9d4adc..HEAD` 与 `git diff --check HEAD` 均为空。
+
+
+## task-664（父 b7e3786）修 bench 采集的诚实性缺陷与证据表达
+
+目的（设计备忘 memlite `95600b7e5602`，档 A1；对应 `docs/roadmap.md:168④` / `:183④`）：让 `script/bench_m9.rb` 在采集**完全失败**时不再伪造 0.0 CPU、不再把采集失败说成产品回归，并让 macOS 证据在表里可见、让必需指标可被门禁。只做 A1：不加 `/usr/bin/time -l`（A2/A2'），不改 I/O 块计数。
+
+### 前因（逐项缺陷，均为父代码事实）
+
+1. **CPU 假零**：`MacCollector#run`（父 `script/bench_m9.rb:702`）`cpu_s = 0.0`（父 `:707`），指标哈希无条件写 `"cpu_total_s" => cpu_s`（父 `:745`）；一次 ps 也没见到 root/子树时仍返回 Numeric 0.0，`resource_assertions` 的 `cpu_measured`（父 `:1672`）看到 `all? Numeric` 便 pass → 采集失败伪装成产品正常。
+2. **失败与回归不分**：报告里没有任何「采集失败」字段，`--evaluate` 只能落到 assertion 语义；注入 ps 失败会被读成产品回归，且没有任何路径显式 fail。
+3. **coverage 错标**：`build_report` 的 `host.collector_coverage` 硬编码「Windows…; Linux…; null elsewhere」（父 `:2721`），macOS 报告自称 null，与 `MacCollector` 自报的 coverage 矛盾。
+4. **表无 total CPU**：`render_table`（父 `:2765-2832`）只显示 `cpu_u_s`/`cpu_s_s`；macOS 这两列必然 `unmeasured`，`cpu_total_s` 有值却无处显示。
+5. **无 required-measured 门禁**：`run_cli` 只有 `--evaluate`，无法把「某指标在所有场景中一个 Numeric 样本都没有」变成非零退出。
+6. **harness spec 漂移**：`spec/m9_bench_harness_spec.cr` 的 `known_gap_id?` 仍按「darwin-only 的 io_read_measured gap」建模，而 task-637（`73a869a`）后 Linux 也是 known_gap → 断言矩阵预期与实际不符。
+
+### 行为（代码锚点，均为本提交工作树行号）
+
+- `script/bench_m9.rb:705` 新增 `BenchM9::MacCollector.window_saw_root?(snapshots)`；`:712-732` 新增 `window_metrics(snapshots)`：纯函数聚合注入的 ps 快照窗口，**从未见到 root** 时 `cpu_total_s => nil`、`rss_peak_kb => nil`、`process_count => nil`，并回传 `root_seen`。`MacCollector#run`（`:734`）改为收集 `snapshots`（`:765`）后一次聚合；`root_seen == false` 时额外声明 `cpu_total_s`/`rss_peak_kb` 为 `capability_unavailable`（reason `macOS ps sampler never observed the root process tree`）。
+- `script/bench_m9.rb:787-790`：样本新增 `"collector_status" => "ok"|"failed"`、`"collector_failed" => !root_seen`、`"root_seen"`、`"coverage"`。`sample_process_tree`（`:809`）同时回传匹配行数 `rows`，与「见到 root」区分。
+- `script/bench_m9.rb:1154` 新增 `BenchM9.collector_failure_detail(sample)`（取样本 unmeasured 里的真实 reason）；`contract_violations`（`:1187-1211`）对 `collector_failed` 样本产出独立违规文本 `"collector failed: <scenario>: <reason>"`，不借用 `assertion failed`。
+- `script/bench_m9.rb:2844-2845`：`build_report` 的 `host.collector_coverage` 改取 collector 自报值（无自报时按 collector 名映射，`null elsewhere` 删除），并新增 `host.collector_status`；报告顶层 `collector_failures` 记录失败场景与原因（`:2823`）。
+- `script/bench_m9.rb:2909-2915`：`render_table` 在 `cpu_user_s`/`cpu_system_s` 均缺失时回落显示 `cpu_total_s`（`T%.3f` / `(total)`）；`:2960` 在 collector 行追加 `[collector failed]`；`:2955` 前逐条打印采集失败行。Windows/Linux 两列均有值时输出不变。
+- `script/bench_m9.rb:3067-3080` 新增 `BenchM9.missing_required_metrics(report, required_metrics)`；`:3087` 选项默认 `require_measured: []`（不加参数行为不变）；`:3101` 新增 `--require-measured <csv>`；`:3111-3116` 在 `--evaluate` 后若有指标在全部场景中无一个 Numeric 样本，`warn` 缺失指标名并返回 1；`:3145` 该选项不传给 `Runner`。
+- `spec/m9_bench_harness_spec.cr`：`known_gap_id?`/`expected_expectation` 改按 `darwin? || linux?`（`io_read_known_gap?`）推导，与 task-637 后 Linux 同为 known_gap 的矩阵对齐；新增 `:580`（collector_failed 报告 → evaluate FAIL 且文本含 `collector failed`）、`:599`（`--require-measured cpu_total_s` 全 nil → exit 1，stderr 含指标名）、`:607`（至少一个 Numeric 样本 → PASS）。
+- `spec/m9_bench_collector_spec.cr`：新增 `:387`（空快照窗口 → `window_metrics` 的 cpu/rss/process_count 全 nil、`root_seen=false`，绝无 0.0）、`:401`（见到 root → cpu 0.50 / rss 2048 / process_count 2 / ruby 1）、`:421`（`build_report` 的 coverage 取自 collector，含 `ps process tree`，不含 `null elsewhere`）、`:440`（`missing_required_metrics` 判定真报告 pass、全置 nil 的 fail）、`:461`（`render_table` 回落列 `T0.125` / `(total)`）。
+
+### 门禁（原文，本机 Windows）
+
+- `ruby script/bench_m9.rb --runs 1`：`assertions: 114 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；collector 行：`collector: win32-process-sampling (sampled process tree lower bound at 50 ms; short-lived processes may be missed; IO counters cover the sampled tree)`；报告 `.tmp-scratch/bench-m9/bench_m9_20261209T054955Z.json`（gitignored，HEAD `b7e3786` 工作树）。
+- 断言总数仍为 114、unmeasured 0：新增 spec 只测纯函数/CLI，不新增场景断言，故数字不变。
+- `ruby script/bench_m9.rb --selftest-collector`：exit 0（7 个指标全 nil、`unmeasured` 7 条）。
+- `ruby -c script/bench_m9.rb`：`Syntax OK`。
+- `crystal spec spec/m9_bench_collector_spec.cr spec/m9_bench_harness_spec.cr spec/m9_bench_report_shape_spec.cr`：`50 examples, 0 failures, 0 errors, 0 pending`。
+- `crystal tool format --check src spec`：exit 0；`shards build`：exit 0（仅既有 2 条 `File.executable?` deprecation warning）；`ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`（exit 0）；`git diff --check HEAD`：空（exit 0）。
+
+### 红/绿
+
+父 `b7e3786` 的 `script/bench_m9.rb` + 本提交新 spec（`git stash push -- script/bench_m9.rb` 后跑，收起后 `git stash pop` 复原）：**`50 examples, 7 failures, 0 errors, 0 pending`**（exit 1），失败原文摘要：
+
+1. `spec/m9_bench_collector_spec.cr:387` — `undefined method 'window_metrics' for class BenchM9::MacCollector (NoMethodError)`。
+2. `spec/m9_bench_collector_spec.cr:401` — 同上（父代码无窗口聚合入口）。
+3. `spec/m9_bench_collector_spec.cr:421` — coverage 仍为 `"Windows: ...; null elsewhere. ..."`，不含 `ps process tree`。
+4. `spec/m9_bench_collector_spec.cr:440` — `undefined method 'missing_required_metrics' for module BenchM9`。
+5. `spec/m9_bench_collector_spec.cr:461` — 父表无 total 列，`has_total` 为 false。
+6. `spec/m9_bench_harness_spec.cr:580` — 含 `collector_failed: true` 的报告在父 `--evaluate` 下仍 exit 0。
+7. `spec/m9_bench_harness_spec.cr:599` — 父 CLI 不识别 `--require-measured`，缺失指标仍 exit 0。
+
+子（本提交工作树）同一命令：`50 examples, 0 failures`。
+
+### 未验证
+
+- macOS 实机：本机无 macOS。`MacCollector#run` 的失败分支（ps 从未见到 root）、`window_metrics` 的 nil 语义、coverage 透传均由纯函数 spec（`:387`/`:401`/`:421`）覆盖；**未在 macOS runner 上实跑 `--runs 1`**，故 macOS 报告的 `collector_status`/`collector_failed` 无实机证据。
+- CI：未改 `.github/workflows/m9-bench.yml`，未触发也未观察 macOS/Linux leg；`--require-measured` 也**未**接入 workflow（本任务只加 CLI 门禁，默认不启用）。
+- A2/A2'（`/usr/bin/time -l`、I/O 块计数、macOS runner）未做，为本备忘的后续档。
+- 未跑全量 `crystal spec`；只跑上述 3 个 spec + 列出的门禁 + 单次 `--runs 1`。

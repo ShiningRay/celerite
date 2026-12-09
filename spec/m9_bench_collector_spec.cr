@@ -382,3 +382,99 @@ describe "M9 collector adapters" do
     selected.as_s.should eq("macos-ps-sampling")
   end
 end
+# task-664: a macOS sampling window that never observed the root process
+# must not fabricate cpu_total_s==0.0; it must report a collector failure.
+it "treats an empty macOS snapshot window as collector failure (no fake zero cpu)" do
+  result = ruby_json(<<-'RUBY')
+      metrics = BenchM9::MacCollector.window_metrics([])
+      cpu = metrics["cpu_total_s"]
+      { cpu_nil: cpu.nil?, cpu: cpu, rss_nil: metrics["rss_peak_kb"].nil?,
+        root_seen: metrics["root_seen"], process_count_nil: metrics["process_count"].nil? }.to_json
+    RUBY
+  result["cpu_nil"].as_bool.should be_true
+  result["rss_nil"].as_bool.should be_true
+  result["root_seen"].as_bool.should be_false
+  result["process_count_nil"].as_bool.should be_true
+end
+
+# task-664: when the root process is observed, cpu/rss are real measurements.
+it "reports macOS cpu/rss when the root process is observed" do
+  result = ruby_json(<<-'RUBY')
+      snapshots = [
+        { pids: [42, 43], rss_kb: 1024, cpu_s: 0.25, ruby_pids: [42], rows: 2 },
+        { pids: [42], rss_kb: 2048, cpu_s: 0.50, ruby_pids: [42], rows: 1 },
+      ]
+      metrics = BenchM9::MacCollector.window_metrics(snapshots)
+      { cpu: metrics["cpu_total_s"], rss: metrics["rss_peak_kb"],
+        process_count: metrics["process_count"], ruby_process_count: metrics["ruby_process_count"],
+        root_seen: metrics["root_seen"] }.to_json
+    RUBY
+  result["cpu"].as_f.should be_close(0.50, 0.001)
+  result["rss"].as_i.should eq(2048)
+  result["process_count"].as_i.should eq(2)
+  result["ruby_process_count"].as_i.should eq(1)
+  result["root_seen"].as_bool.should be_true
+end
+
+# task-664: collector_coverage comes from the collector, not a hard-coded
+# "null elsewhere" string (macOS must self-report).
+it "uses collector-reported coverage text instead of null-elsewhere" do
+  result = ruby_json(<<-'RUBY')
+      runner = BenchM9::Runner.allocate
+      runner.instance_variable_set(:@collector, BenchM9::MacCollector.new(sample_ms: 10))
+      runner.instance_variable_set(:@runs, 1)
+      runner.instance_variable_set(:@sample_ms, 10)
+      runner.instance_variable_set(:@artifact_dir, Dir.pwd)
+      runner.instance_variable_set(:@bundler_ref, "4.0.24")
+      report = runner.send(:build_report, [])
+      report["host"].slice("collector", "collector_coverage", "collector_status").to_json
+    RUBY
+  result["collector"].as_s.should eq("macos-ps-sampling")
+  result["collector_coverage"].as_s.should contain("ps process tree")
+  result["collector_coverage"].as_s.should_not contain("null elsewhere")
+  result["collector_status"].as_s.should eq("ok")
+end
+
+# task-664: --require-measured fails when a required metric has no Numeric
+# sample in any scenario, but passes for a real measured report.
+it "gates --require-measured on the presence of at least one Numeric sample" do
+  result = ruby_json(<<-'RUBY')
+      report = {
+        "format" => "celerite.bench-m9/1",
+        "scenarios" => [
+          { "id" => "S1", "samples" => [ { "cpu_total_s" => 0.1, "rss_peak_kb" => 1234 } ] },
+          { "id" => "S2", "samples" => [ { "cpu_total_s" => 0.2, "rss_peak_kb" => 2345 } ] }
+        ]
+      }
+      missing_cpu = BenchM9.missing_required_metrics(report, ["cpu_total_s"])
+      missing_io = BenchM9.missing_required_metrics({
+        "scenarios" => [ { "id" => "S1", "samples" => [ { "cpu_total_s" => nil, "read_bytes" => nil } ] } ]
+      }, ["cpu_total_s", "read_bytes"])
+      { missing_cpu: missing_cpu, missing_io: missing_io }.to_json
+    RUBY
+  result["missing_cpu"].as_a.size.should eq(0)
+  result["missing_io"].as_a.map(&.as_s).should eq(%w[cpu_total_s read_bytes])
+end
+
+# task-664: macOS CPU is reported as combined cpu_total_s; the table must not
+# hide it behind two "unmeasured" split columns.
+it "renders cpu_total_s when split cpu columns are unavailable" do
+  result = ruby_json(<<-'RUBY')
+      report = {
+        "host" => { "collector" => "macos-ps-sampling", "collector_coverage" => "sampled ps process tree lower bound at 50 ms" },
+        "scenarios" => [
+          { "id" => "S1", "name" => "Ruby-only baseline", "n" => 1, "status" => "PASS", "samples" => [ { "wall_s" => 1.0, "cpu_total_s" => 0.125, "cpu_user_s" => nil, "cpu_system_s" => nil, "rss_peak_kb" => 2048, "read_bytes" => nil, "write_bytes" => nil } ],
+            "values" => { "wall_s" => [1.0], "cpu_user_s" => [nil], "cpu_system_s" => [nil], "cpu_total_s" => [0.125], "rss_peak_kb" => [2048], "read_bytes" => [nil], "write_bytes" => [nil] },
+            "unmeasured" => [],
+            "assertions" => [ { "id" => "S1.exit_zero", "pass" => true, "expectation" => "pass" } ] }
+        ],
+        "assertions" => { "passed" => 1, "known_gap" => 0, "failed" => 0, "unexpected_pass" => 0 },
+        "unmeasured" => [],
+        "passed" => true
+      }
+      table = BenchM9::Runner.new(runs: 1, sample_ms: 50, artifact_dir: ".tmp-scratch/m9-spec", bundler_ref: "4.0.24").send(:render_table, report)
+      { has_total: table.include?("T0.125"), has_total_label: table.include?("(total)"), table: table }.to_json
+    RUBY
+  result["has_total"].as_bool.should be_true
+  result["has_total_label"].as_bool.should be_true
+end

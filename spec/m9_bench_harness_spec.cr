@@ -80,8 +80,10 @@ private def scenario_assertions : Hash(String, Array(String))
   }
 end
 
-# task-635: macOS cannot measure IO byte counters, so the harness declares
-# every *.io_read_measured assertion as a known_gap on darwin only.
+# task-635/637/664: IO byte-counter assertions are known_gap when the host
+# collector declares read_bytes unavailable (Linux /proc /proc_io or macOS ps).
+# Harness fixtures derive the expectation from declared capability samples, not
+# from a hard-coded darwin-only assumption.
 private def darwin? : Bool
   {% if flag?(:darwin) %}
     true
@@ -90,8 +92,20 @@ private def darwin? : Bool
   {% end %}
 end
 
+private def linux? : Bool
+  {% if flag?(:linux) %}
+    true
+  {% else %}
+    false
+  {% end %}
+end
+
+private def io_read_known_gap? : Bool
+  darwin? || linux?
+end
+
 private def known_gap_id?(assertion_id : String) : Bool
-  darwin? && assertion_id.ends_with?(".io_read_measured")
+  io_read_known_gap? && assertion_id.ends_with?(".io_read_measured")
 end
 
 private def expected_expectation(assertion_id : String) : String
@@ -301,7 +315,7 @@ describe "M9 L181 benchmark harness" do
     error.includes?("S7.checksum_rejected").should be_true
   end
 
-  it "declares the expected pass/known_gap matrix (task-635: IO is a darwin-only known gap)" do
+  it "declares the expected pass/known_gap matrix (task-637/664: IO is a known gap when collector declares bytes unavailable)" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
@@ -323,7 +337,7 @@ describe "M9 L181 benchmark harness" do
     # darwin each scenario's IO assertion is a declared known gap instead.
     total = scenario_assertions.values.sum(&.size)
     io_gaps = scenario_assertions.values.sum { |ids| ids.count { |id| id.ends_with?(".io_read_measured") } }
-    known_gap_count = darwin? ? io_gaps : 0
+    known_gap_count = io_read_known_gap? ? io_gaps : 0
     output.includes?("passed=#{total - known_gap_count}").should be_true
     output.includes?("known_gap=#{known_gap_count}").should be_true
     output.includes?("failed=0").should be_true
@@ -374,7 +388,7 @@ describe "M9 L181 benchmark harness" do
     error.includes?("report summary mismatch").should be_true
     total = scenario_assertions.values.sum(&.size)
     io_gaps = scenario_assertions.values.sum { |ids| ids.count { |id| id.ends_with?(".io_read_measured") } }
-    recomputed_passed = total - (darwin? ? io_gaps : 0)
+    recomputed_passed = total - (io_read_known_gap? ? io_gaps : 0)
     error.includes?("passed=999 recomputed=#{recomputed_passed}").should be_true
   end
 
@@ -530,7 +544,7 @@ describe "M9 L181 benchmark harness" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
-    unless darwin?
+    unless io_read_known_gap?
       JSON.parse(output).as_a.each do |scenario|
         scenario["assertions"].as_a.each do |assertion|
           assertion["expectation"].as_s.should eq("pass")
@@ -559,5 +573,50 @@ describe "M9 L181 benchmark harness" do
     status, _output, error = run_benchmark(["--evaluate", path])
     status.success?.should be_false
     error.includes?("known gap unexpectedly passed").should be_true
+  end
+
+  # task-664: a collector that never observed the root process must report a
+  # collector failure (not an assertion failure / not a silent pass).
+  it "marks collector_failed samples as evaluate FAIL with collector reason" do
+    path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "collector-failed.json")
+    FileUtils.mkdir_p(File.dirname(path))
+    sample = %({"wall_s":1.0,"cpu_total_s":null,"cpu_user_s":null,"cpu_system_s":null,"rss_peak_kb":null,"read_bytes":null,"write_bytes":null,"process_count":null,"ruby_process_count":null,"collector":"macos-ps-sampling","collector_status":"failed","collector_failed":true,"unmeasured":[{"metric":"cpu_total_s","reason":"macOS ps sampler never observed the root process tree"}],"capabilities":[{"metric":"cpu_total_s","status":"capability_unavailable","reason":"macOS ps sampler never observed the root process tree"}]})
+    scenarios = scenario_assertions.map do |sid, ids|
+      entries = ids.map do |id|
+        %({"id":"#{id}","expectation":"pass","pass":true,"detail":"injected"})
+      end
+      %({"id":"#{sid}","samples":[#{sample}],"assertions":[#{entries.join(",")}]})
+    end
+    File.write(path, %({"format":"celerite.bench-m9/1","host":{"collector":"macos-ps-sampling","collector_coverage":"sampled ps process tree lower bound at 50 ms; short-lived processes may be missed; ps reports combined CPU time; IO byte counters unavailable on macOS","collector_status":"failed"},"scenarios":[#{scenarios.join(",")}],"assertions":{"passed":#{scenario_assertions.values.sum(&.size)},"known_gap":0,"failed":0,"unexpected_pass":0},"known_gaps":[],"collector_failures":[{"scenario":"S1","collector":"macos-ps-sampling","detail":"collector failed: cpu_total_s: macOS ps sampler never observed the root process tree"}],"unmeasured":[],"passed":true}))
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    error.should contain("collector failed")
+    error.should contain("cpu_total_s")
+    error.should_not contain("assertion failed")
+  end
+
+  # task-664: --require-measured makes the missing-metric contract explicit.
+  it "fails --require-measured when a required metric is never measured" do
+    path = contract_report("require-measured-missing")
+    status, _output, error = run_benchmark(["--require-measured", "cpu_total_s", "--evaluate", path])
+    status.success?.should be_false
+    error.should contain("missing required measured metrics")
+    error.should contain("cpu_total_s")
+  end
+
+  it "passes --require-measured when a required metric is measured in at least one sample" do
+    path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "require-measured-ok.json")
+    FileUtils.mkdir_p(File.dirname(path))
+    # Build a minimal but fully-valid 16-scenario report with one numeric cpu_total_s.
+    sample = %({"wall_s":1.0,"cpu_total_s":0.1,"cpu_user_s":0.05,"cpu_system_s":0.05,"rss_peak_kb":1024,"read_bytes":10,"write_bytes":10,"process_count":1,"ruby_process_count":0})
+    scenarios = scenario_assertions.map do |sid, ids|
+      entries = ids.map { |id| %({"id":"#{id}","expectation":"pass","pass":true,"detail":"ok"}) }
+      %({"id":"#{sid}","samples":[#{sample}],"assertions":[#{entries.join(",")}]})
+    end
+    File.write(path, %({"format":"celerite.bench-m9/1","host":{"collector":"test","collector_coverage":"test","collector_status":"ok"},"scenarios":[#{scenarios.join(",")}],"assertions":{"passed":#{scenario_assertions.values.sum(&.size)},"known_gap":0,"failed":0,"unexpected_pass":0},"known_gaps":[],"collector_failures":[],"unmeasured":[],"passed":true}))
+    status, output, error = run_benchmark(["--require-measured", "cpu_total_s", "--evaluate", path])
+    status.success?.should be_true
+    output.should contain("evaluate: PASS")
+    error.should eq("")
   end
 end

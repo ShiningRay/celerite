@@ -699,24 +699,50 @@ module BenchM9
       observed.empty? ? nil : ruby_pids.size
     end
 
-    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
-      started = now
-      pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
-      samples = 0
+    # task-664: a window is only measurable when at least one injected snapshot
+    # actually contained a ps row for the root or its subtree. A collector that
+    # never saw a row has no CPU/RSS measurement; it must report nil, never 0.0.
+    def self.window_saw_root?(snapshots)
+      Array(snapshots).any? { |snapshot| snapshot[:rows].to_i.positive? }
+    end
+
+    # Pure aggregation over injected snapshots (`rows` counts the matched ps
+    # rows). Zero rows across the whole window means the collector failed, so
+    # cpu_total_s/rss_peak_kb stay nil instead of a fabricated 0.
+    def self.window_metrics(snapshots)
+      snapshots = Array(snapshots)
+      saw_root = window_saw_root?(snapshots)
       max_rss_kb = 0
       cpu_s = 0.0
       observed = Hash.new(0)
       ruby_pids = {}
+      snapshots.each do |snapshot|
+        max_rss_kb = [max_rss_kb, snapshot[:rss_kb].to_i].max
+        cpu_s = [cpu_s, snapshot[:cpu_s].to_f].max
+        Array(snapshot[:pids]).each { |seen_pid| observed[seen_pid] += 1 }
+        track_ruby_pids(ruby_pids, snapshot)
+      end
+      {
+        "cpu_total_s" => saw_root ? cpu_s : nil,
+        "rss_peak_kb" => saw_root && max_rss_kb.positive? ? max_rss_kb : nil,
+        "process_count" => observed.empty? ? nil : observed.size,
+        "ruby_process_count" => ruby_process_count(observed, ruby_pids),
+        "root_seen" => saw_root,
+      }
+    end
+
+    def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      started = now
+      pid = Process.spawn(env, *command, chdir: chdir, out: stdout_path, err: stderr_path)
+      samples = 0
+      snapshots = []
       timed_out = false
       status = nil
       deadline = started + timeout_s
       loop do
         snap = sample_process_tree(pid)
         samples += 1
-        max_rss_kb = [max_rss_kb, snap[:rss_kb]].max
-        cpu_s = [cpu_s, snap[:cpu_s]].max
-        snap[:pids].each { |seen_pid| observed[seen_pid] += 1 }
-        MacCollector.track_ruby_pids(ruby_pids, snap)
+        snapshots << snap
         done = Process.waitpid(pid, Process::WNOHANG)
         if done
           status = $?
@@ -736,20 +762,21 @@ module BenchM9
         sleep(@sample_ms / 1000.0)
       end
       wall = now - started
-      final = sample_process_tree(pid)
-      max_rss_kb = [max_rss_kb, final[:rss_kb]].max
-      cpu_s = [cpu_s, final[:cpu_s]].max
-      final[:pids].each { |seen_pid| observed[seen_pid] += 1 }
-      MacCollector.track_ruby_pids(ruby_pids, final)
-      metrics = {
-        "cpu_total_s" => cpu_s,
-        "rss_peak_kb" => max_rss_kb.positive? ? max_rss_kb : nil,
-        "process_count" => observed.empty? ? nil : observed.size,
-        # task-640: distinct Ruby pids across all snapshots, not just the final
-        # one. nil only when no process was sampled at all.
-        "ruby_process_count" => MacCollector.ruby_process_count(observed, ruby_pids),
-      }
+      snapshots << sample_process_tree(pid)
+      metrics = MacCollector.window_metrics(snapshots)
+      root_seen = metrics.delete("root_seen")
       capabilities = BenchM9.mac_unavailable_io_capabilities
+      # task-664: when the sampler never saw the root tree there is no CPU/RSS
+      # measurement at all. Declare those metrics unavailable so the resource
+      # assertions read as a collection gap rather than a product regression;
+      # the collector status below is what makes the run fail.
+      unless root_seen
+        reason = "macOS ps sampler never observed the root process tree"
+        capabilities += [
+          { "metric" => "cpu_total_s", "status" => "capability_unavailable", "reason" => reason },
+          { "metric" => "rss_peak_kb", "status" => "capability_unavailable", "reason" => reason },
+        ]
+      end
       # task-657: skip unmeasured for metrics that are declared capabilities
       # (read_bytes/write_bytes/cpu_user_s/cpu_system_s declared-unavailable on
       # macOS), mirroring linux_collector_result. Only truly-missing,
@@ -757,6 +784,9 @@ module BenchM9
       unmeasured = BenchM9.derive_unmeasured_metrics(metrics, capabilities, reason: "macOS collector missing metric")
       {
         "collector" => @name,
+        "collector_status" => root_seen ? "ok" : "failed",
+        "collector_failed" => !root_seen,
+        "root_seen" => root_seen,
         "coverage" => "sampled ps process tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; ps reports combined CPU time; IO byte counters unavailable on macOS",
         "wall_s" => wall,
         "cpu_user_s" => nil,
@@ -780,6 +810,7 @@ module BenchM9
       table = BenchM9.ps_snapshot
       pids = BenchM9.descendant_pids(root_pid, table)
       pids = [root_pid] if pids.empty? && BenchM9.pid_alive?(root_pid)
+      rows = 0
       rss_kb = 0
       cpu_s = 0.0
       ruby_pids = []
@@ -787,14 +818,15 @@ module BenchM9
         row = table[pid]
         next unless row
 
+        rows += 1
         rss_kb += row[:rss_kb].to_i
         cpu_s += row[:cpu_s].to_f
         comm = row[:comm].to_s.downcase
         ruby_pids << pid if comm == "ruby" || comm.end_with?("/ruby")
       end
-      { pids: pids, rss_kb: rss_kb, cpu_s: cpu_s, ruby_pids: ruby_pids }
+      { pids: pids, rss_kb: rss_kb, cpu_s: cpu_s, ruby_pids: ruby_pids, rows: rows }
     rescue StandardError
-      { pids: [], rss_kb: 0, cpu_s: 0.0, ruby_pids: [] }
+      { pids: [], rss_kb: 0, cpu_s: 0.0, ruby_pids: [], rows: 0 }
     end
   end
 
@@ -1119,6 +1151,21 @@ module BenchM9
     { "expectation" => "known_gap", "reason" => reason }
   end
 
+  def self.collector_failure_detail(sample)
+    sample = sample.is_a?(Hash) ? sample : {}
+    reason = Array(sample["unmeasured"]).filter_map do |entry|
+      next unless entry.is_a?(Hash)
+
+      metric = entry["metric"].to_s
+      next unless %w[cpu_total_s cpu_user_s cpu_system_s rss_peak_kb process_count ruby_process_count].include?(metric)
+
+      text = entry["reason"].to_s.strip
+      text.empty? ? metric : "#{metric}: #{text}"
+    end.first
+    reason ||= "collector did not observe the root process tree"
+    reason
+  end
+
   # task-513: one contract for the runner and --evaluate. A known_gap assertion
   # is expected to be red; if it turns green the product fixed the gap and the
   # harness must fail until the expectation is promoted to "pass".
@@ -1137,6 +1184,31 @@ module BenchM9
     unless unexpected.empty?
       details = unexpected.map { |assertion| "#{assertion["id"]}: #{assertion["detail"]}" }.join("; ")
       violations << "known gap unexpectedly passed: #{details}"
+    end
+
+    collector_failures = []
+    scenarios.each do |scenario|
+      Array(scenario["samples"]).each do |sample|
+        next unless sample.is_a?(Hash) && sample["collector_failed"] == true
+
+        collector_failures << {
+          "scenario" => scenario["id"],
+          "collector" => sample["collector"],
+          "detail" => collector_failure_detail(sample),
+        }
+      end
+    end
+    if collector_failures.empty? && report["host"].is_a?(Hash) &&
+       report["host"]["collector_status"].to_s.start_with?("failed")
+      collector_failures << {
+        "scenario" => "host",
+        "collector" => report["host"]["collector"],
+        "detail" => "host.collector_status=#{report["host"]["collector_status"]}",
+      }
+    end
+    unless collector_failures.empty?
+      details = collector_failures.map { |entry| "#{entry["scenario"]}: #{entry["detail"]}" }.join("; ")
+      violations << "collector failed: #{details}"
     end
 
     unmeasured = []
@@ -2690,6 +2762,46 @@ module BenchM9
       numerator / denominator
     end
 
+    # task-664: prefer the coverage string the collector reported with its own
+    # samples (macOS reports ps sampling limits, Linux reports /proc); fall back
+    # to a per-collector description when a report carries no samples.
+    def collector_coverage_text(results = nil)
+      reported = Array(results).flat_map { |result| Array(result["samples"]) }.filter_map do |sample|
+        next unless sample.is_a?(Hash)
+
+        text = sample["coverage"].to_s.strip
+        text.empty? ? nil : text
+      end.uniq.first
+      return reported unless reported.nil?
+
+      raw = @collector.respond_to?(:coverage) ? @collector.coverage : nil
+      return raw.to_s unless raw.nil? || raw.to_s.strip.empty?
+
+      case @collector.name
+      when "win32-process-sampling"
+        "sampled process-tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; IO counters cover the sampled tree"
+      when "linux-proc-sampling"
+        "sampled /proc process tree lower bound at #{@sample_ms} ms; per-process IO counters and RSS/CPU sampled from /proc"
+      when "macos-ps-sampling"
+        "sampled ps process tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; ps reports combined CPU time; IO byte counters unavailable on macOS"
+      when "none"
+        "unmeasured"
+      else
+        "unmeasured (unknown collector #{@collector.name.inspect})"
+      end
+    end
+
+    def collector_status_text(results = nil)
+      samples = Array(results).flat_map { |result| Array(result["samples"]) }
+      return "ok" if samples.empty?
+
+      failed = samples.select { |sample| sample.is_a?(Hash) && sample["collector_failed"] == true }
+      return "ok" if failed.empty?
+
+      names = failed.map { |sample| sample["collector"].to_s }.reject(&:empty?).uniq
+      names.empty? ? "failed" : "failed (#{names.join(", ")})"
+    end
+
     def build_report(results)
       @s1_wall_samples = results.find { |result| result["id"] == "S1" }&.fetch("samples", [])&.map { |sample| sample["wall_s"] } || []
       assertions = results.flat_map { |result| result["assertions"] }
@@ -2706,6 +2818,17 @@ module BenchM9
           }
         end
       end
+      collector_failures = results.flat_map do |result|
+        Array(result["samples"]).filter_map do |sample|
+          next unless sample.is_a?(Hash) && sample["collector_failed"] == true
+
+          {
+            "scenario" => result["id"],
+            "collector" => sample["collector"],
+            "detail" => BenchM9.collector_failure_detail(sample),
+          }
+        end
+      end
       report = {
         "format" => FORMAT,
         "generated_at" => Time.now.utc.iso8601,
@@ -2718,12 +2841,14 @@ module BenchM9
           "bundler_ref" => @bundler_ref,
           "root" => ROOT,
           "collector" => @collector.name,
-          "collector_coverage" => "Windows: sampled process-tree lower bound at #{@sample_ms} ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.",
+          "collector_coverage" => collector_coverage_text(results),
+          "collector_status" => collector_status_text(results),
           "git_head" => git_head,
         },
         "scenarios" => results,
         "assertions" => counts.merge("items" => assertions),
         "known_gaps" => known_gaps,
+        "collector_failures" => collector_failures,
         "measured" => results.select { |result| result["measured"] }.map { |result| result["id"] },
         "unmeasured" => unmeasured,
         "passed" => false,
@@ -2777,11 +2902,18 @@ module BenchM9
         median = scenario.dig("stats", "wall_s", "median")
         cpu_user = stats(values["cpu_user_s"])
         cpu_system = stats(values["cpu_system_s"])
+        cpu_total = stats(values["cpu_total_s"])
         rss = stats(values["rss_peak_kb"])
         read_bytes = stats(values["read_bytes"])
         write_bytes = stats(values["write_bytes"])
         cpu_user_text = cpu_user ? format("%.3f", cpu_user["median"]) : "unmeasured"
         cpu_system_text = cpu_system ? format("%.3f", cpu_system["median"]) : "unmeasured"
+        # task-664: macOS reports combined CPU only; fall back to cpu_total_s so
+        # the table keeps CPU evidence visible without changing Win/Linux split.
+        if !cpu_user && !cpu_system && cpu_total
+          cpu_user_text = format("T%.3f", cpu_total["median"])
+          cpu_system_text = "(total)"
+        end
         rss_text = rss ? rss["median"].to_i.to_s : "unmeasured"
         read_text = read_bytes ? read_bytes["median"].to_i.to_s : "unmeasured"
         write_text = write_bytes ? write_bytes["median"].to_i.to_s : "unmeasured"
@@ -2821,7 +2953,11 @@ module BenchM9
         end
       end
       lines << ""
-      lines << "collector: #{report["host"]["collector"]} (#{report["host"]["collector_coverage"]})"
+      Array(report["collector_failures"]).each do |failure|
+        lines << "#{failure["scenario"]}: #{failure["detail"]} (#{failure["collector"]})"
+      end
+      lines << "collector: #{report["host"]["collector"]} (#{report["host"]["collector_coverage"]})" \
+               "#{report["host"]["collector_status"].to_s.start_with?("failed") ? " [collector failed]" : ""}"
       counts = report["assertions"]
       lines << format(
         "assertions: %d passed / %d known_gap / %d failed / %d unexpected_pass; unmeasured: %d; overall: %s",
@@ -2928,12 +3064,27 @@ module BenchM9
     violations
   end
 
+  def self.missing_required_metrics(report, required_metrics)
+    metrics = Array(required_metrics).map(&:to_s).map(&:strip).reject(&:empty?)
+    return [] if metrics.empty?
+
+    metrics.select do |metric|
+      scenarios = Array(report["scenarios"])
+      scenarios.none? do |scenario|
+        Array(scenario["samples"]).any? do |sample|
+          sample.is_a?(Hash) && sample[metric].is_a?(Numeric)
+        end
+      end
+    end
+  end
+
   def self.run_cli(argv)
     options = {
       runs: DEFAULT_RUNS,
       sample_ms: DEFAULT_SAMPLE_MS,
       artifact_dir: DEFAULT_ARTIFACT_DIR,
       bundler_ref: DEFAULT_BUNDLER_REF,
+      require_measured: [],
     }
     positional = []
     until argv.empty?
@@ -2947,6 +3098,9 @@ module BenchM9
         options[:artifact_dir] = File.expand_path(argv.shift)
       when "--bundler-ref"
         options[:bundler_ref] = parse_bundler_ref(argv.shift)
+      when "--require-measured"
+        raw = argv.shift.to_s
+        options[:require_measured].concat(raw.split(","))
       when "--list-scenarios"
         puts JSON.pretty_generate(scenario_matrix(bundler_ref: options[:bundler_ref]))
         return 0
@@ -2954,6 +3108,11 @@ module BenchM9
         path = argv.shift
         report = JSON.parse(File.read(path))
         evaluate_report!(report)
+        missing_required = missing_required_metrics(report, options[:require_measured])
+        unless missing_required.empty?
+          warn "evaluate: FAIL missing required measured metrics: #{missing_required.join(", ")}"
+          return 1
+        end
         assertions = report["scenarios"].flat_map { |scenario| scenario["assertions"].to_a }
         counts = assertion_counts(assertions)
         puts "evaluate: PASS (#{path}; passed=#{counts["passed"]} known_gap=#{counts["known_gap"]} failed=#{counts["failed"]} unexpected_pass=#{counts["unexpected_pass"]} unmeasured=#{Array(report["unmeasured"]).size})"
@@ -2971,6 +3130,8 @@ module BenchM9
                                   #{BUNDLER_REF_272} also sets CELERITE_PROFILE_BUNDLER_VERSION and the 2.7.2 lib)
             --list-scenarios      print the scenario matrix as JSON
             --evaluate PATH       re-check assertions from a saved report
+            --require-measured M  evaluate fails when metric M has no Numeric sample in any scenario
+                                  (comma-separated list accepted; default: no gate)
             --selftest-collector  prove that missing metrics are null, not zero
         TEXT
         return 0
@@ -2981,7 +3142,8 @@ module BenchM9
     raise ArgumentError, "unexpected arguments: #{positional.join(" ")}" unless positional.empty?
     raise ArgumentError, "--runs must be positive" unless options[:runs].positive?
 
-    Runner.new(**options).run
+    runner_options = options.reject { |key, _value| key == :require_measured }
+    Runner.new(**runner_options).run
   rescue AssertionError => error
     warn "evaluate: FAIL #{error.message}"
     1
