@@ -116,3 +116,8 @@ EXIT:1
 - run `48267652239`（head `7eeb190`）：gate 转绿，但 contract 步骤因 macOS-only 的 `cpu_total_s` 要求失败；已改 `--require-measured` 列表。
 - run `48269909825`（head `06ac8f1`）：success（ubuntu gate PASS + 跨平台 SKIP 可见）。
 - task-673（Windows 同平台 gate）run 待 push 后回填。
+# task-673 Windows leg：补 DevKit PATH（S6 原生扩展编译失败）
+- 现象：run `48273097427`（head `b90a1f1`）windows-latest / Ruby 4.0 failure，ubuntu success，macos skipped。日志：S6/S6d 的 `native-two` 编译 `make ... Error 127` / `command not found`，fixture seed install 抛 `Gem::Ext::BuildError`，导致 S6/S6d 七条断言 unmeasured/failed，gate `contract.satisfied=false` + resources FAIL（10 violations）。
+- 根因：windows-latest 上 setup-ruby 安装了 DevKit（`RI_DEVKIT=C:\hostedtoolcache\windows\Ruby\4.0.10\x64\msys64`），但 bash PATH 未包含 `.../ucrt64/bin` 与 `.../usr/bin`，make/gcc 不可见。
+- 修复：在 Build 之前增加 `Expose Windows DevKit toolchain` 步骤（仅 windows-latest），将 `$RI_DEVKIT/ucrt64/bin:$RI_DEVKIT/usr/bin` 写入 `GITHUB_PATH` 并校验 `make/gcc` 存在。
+- 验证：待本次 push 后 run 回填。

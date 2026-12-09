@@ -91,6 +91,28 @@ jobs:
           fi
           /usr/bin/time --version 2>&1 | head -n 1
 
+      # S6/S6d compile a native extension fixture via Bundler/RubyGems. On
+      # windows-latest the DevKit MSYS2 toolchain is installed by setup-ruby
+      # (RI_DEVKIT) but its bin dirs are not on the bash PATH, so `make`/gcc
+      # resolve to "command not found" (exit 127) and the fixture fails before
+      # the bench runs. Expose the UCRT64 toolchain explicitly.
+      - name: Expose Windows DevKit toolchain
+        if: matrix.os == 'windows-latest'
+        run: |
+          set -euo pipefail
+          if [[ -n "${RI_DEVKIT:-}" && -d "${RI_DEVKIT}/ucrt64/bin" ]]; then
+            echo "${RI_DEVKIT}/ucrt64/bin" >> "$GITHUB_PATH"
+            echo "${RI_DEVKIT}/usr/bin" >> "$GITHUB_PATH"
+          else
+            echo "RI_DEVKIT toolchain not found at ${RI_DEVKIT:-<unset>}/ucrt64/bin" >&2
+            exit 1
+          fi
+          export PATH="${RI_DEVKIT}/ucrt64/bin:${RI_DEVKIT}/usr/bin:${PATH}"
+          command -v make
+          command -v gcc
+          make --version | head -n 1
+          gcc --version | head -n 1
+
       - name: Build celerite binary
         run: |
           set -euo pipefail
