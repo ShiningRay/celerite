@@ -169,3 +169,4 @@ EXIT:1
 - 裁断理由：放宽容差直到必然包过即把门禁变成永真门（无判别力），故不调容差；改为回退 push 硬门而非放宽。本次只回退默认 Gate step 至 413d4d9 已批准原文（Windows 基线 + `--gate-cross-platform`，ubuntu 腿 contract/wall/resources `SKIP (cross-platform)`、仅 `no_change`+`coverage` 强制；else 分支仍同基线全量）。
 - 保留的手动路径：Linux 基线文件 `docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 与 explicit `gate_against` dispatch step 保留作手动同平台证据（`workflow_dispatch` 传 `gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 时五规则全量 enforce）；`write_baseline` 逻辑不动。自托管/同机 runner 上再议是否把同平台全 gate 切回 push 硬门，届时须先实测该 runner 的样本稳定性。
 - 边界与未验证：不宣称 L168/L183 通过。未验证：回退后 push 首跑复绿（提交后回填 run id 与结论）、自托管 runner 稳定性（无自托管 runner 实测）。
+- 回填（task-687 收尾）：回退提交 `0ff88e3` 的 push run `48306292647` completed/success（ubuntu job `148311441039` success、macOS leg skipped），push 复绿确认；同平台全 gate 仍仅经 dispatch 证据路径，不宣称 L168/L183 通过。
