@@ -397,3 +397,46 @@ EXIT:1
 - Windows 二分（显式实现与披露）：相对 parity（measured vs compat，同机同 OS）恒强制——map 含 mode 后两侧必须逐位相等，bench 实测绿。绝对值断言仅 POSIX 强制：新增 spec 的 Windows 段只断言 chmod 0755 在 Windows 读回非 0755、chmod 0444 使写位清零；POSIX 段才断言 0o755/0o644/0o444 精确读回（与 `spec/m9_payload_permissions_spec.cr:77-79` 的 Windows `pending!` 说明及 `:107-114` 的 POSIX `mode & ~umask` 断言同口径）。本机探针实测（Ruby 4.0.6 x64-mingw-ucrt）：新建文件 mode=0o100644；`File.chmod(0o755)` 后仍 0o100644；`File.chmod(0o444)` 后 0o100444。故 Windows 上 `exe/hello` 安装后读回 0o644 而非 0755——fixture 仅作同机 parity 见证，不作绝对权限声明。
 - 门禁数字（2026-12-10 本地实测）：`ruby -c script/bench_m9.rb` → `Syntax OK`；`shards build` → exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`，与本次无关）；`crystal tool format --check src spec` → exit 0 无输出；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`（本次未改 claims 枚举）；`git diff --check` → 空。
 - 未验证：POSIX（Linux/macOS）上 bench 的 mode parity 与 0755 绝对值未在本机 Windows 验证（仅 spec 的 POSIX 分支按构造存在，本机未执行该分支）；`exe/hello` 在 POSIX 上的 tar/install 模式保持依赖既有 payload 权限路径，本次未在 POSIX 实测。本节不宣称任何 roadmap 条目通过。
+
+## task-709
+
+### 2.7.2 dispatch 重跑（run 48373937031，head `1c70a8f`）
+
+- 触发：`gh workflow run m9-bench.yml --ref main`；run **48373937031**，event `workflow_dispatch`，headSha **`1c70a8f9269cccc1c25c5325b29bcf23c68e0135`**（=HEAD），started `2026-12-09T18:27:01Z`，updated `18:42:04Z`，run 结论 **failure**（因 macOS job 被 cancelled，非 2.7.2 腿）。
+- jobs（job id / conclusion）：
+  - `ubuntu-latest / Ruby 4.0`（**148553439904**）：**success**
+  - `ubuntu-latest / Ruby 4.0 / Bundler 2.7.2 (dispatch only)`（**148553439951**）：**success**
+  - `macos-15 / Ruby 4.0 (dispatch only)`（**148553439308**）：**cancelled**（18:27:02Z 起，18:42:03Z 止；runner 15 分钟未分配）
+- 2.7.2 bench 步：`assertions: 111 passed / 25 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；report `m9-bench-out-272/bench_m9_20261209T182755Z.json`；collector `linux-proc-sampling`（cgroup v2 unavailable，`Errno::EACCES ... /sys/fs/cgroup/system.slice/hosted-compute-agent.service/...`，平台噪声同 task-700）。
+- Evaluate 步原文：`evaluate: PASS (m9-bench-out-272/bench_m9_20261209T182755Z.json; passed=111 known_gap=25 failed=0 unexpected_pass=0 unmeasured=0)`。
+- 6 条 `TWO_SEVEN_KNOWN_GAPS` 全现：`S5d.zero_rpc [{"procs"=>1,"rpc"=>9}]`、`S5d.zero_ruby_processes [1]`、`S5f.fast_path_hit`（`fast-path: install miss (app-cache:checksum:hello-1.0.0)` + record）、`S5f.zero_rpc [{"procs"=>1,"rpc"=>9}]`、`S5f.zero_ruby_processes [1]`、`S7.checksum_rejected [0]`。
+- 其余 19 条 known_gap：16× `io_read_measured`（S1/S2/S3/S4/S5/S5d/S5f/S5l/S5lf/S5p/S5s/S5a/S6/S6d/S7/S8，Linux 字节级读计数不可用）+ `S5l.zero_ruby_processes`、`S5lf.zero_ruby_processes`、`S6d.zero_ruby_processes`（`ruby_process_count` unavailable）。25 = 6 + 19。
+- S5a/S6d 一致性断言：**绿**。S5a `exit_codes_equal`/`stdout_equal`/`stderr_equal`/`spec_deps_equal`/`spec_deps_nonempty`/`tree_equal`/`lock_unchanged`/`hit_observed`（procs=0 rpc=0）/`hit_zero_bridge`/`compat_exit_zero`/`cpu_measured`/`rss_measured` 全 pass，唯一 known_gap `S5a.io_read_measured [nil]`；S6d `zero_procs_rpc`/`install_root_unchanged`/`hit_observed`/`tree_equal`/`lock_unchanged`/`exit_codes_equal`/`stdout_equal`/`stderr_equal`/`spec_deps_equal`/`compat_exit_zero`/`cpu_measured`/`rss_measured` 全 pass，known_gap `S6d.zero_ruby_processes`（`ruby_process_count` unavailable）+ `S6d.io_read_measured [nil]`。
+- `S8.nochange_write_lower_bound` = **`[0]`**（pass）；`S8.io_measured` = `measured`；`S8.nochange_no_rewrite` = `[[]]`；`S8.cold_install_wrote_root` = `[9]`。
+- artifact `m9-bench-272-ubuntu-latest-ruby-4.0`：361 files，**677032 bytes**，zip SHA256 `95ff7b514706f2bc3389e350e72e22fe638407510a062f3efe59527cba1f1c97`，artifact ID 16317459039。
+
+### 与基线 run 48352333553 对照
+
+| 项 | 48352333553（head `1e83869`） | 48373937031（head `1c70a8f`） |
+| --- | --- | --- |
+| 2.7.2 腿汇总 | 112 passed / 23 known_gap / 1 failed / 0 unexpected_pass；overall FAIL | 111 passed / 25 known_gap / 0 failed / 0 unexpected_pass；overall PASS |
+| S8.nochange_write_lower_bound | `[20480]` FAIL（task-703 裁接受） | `[0]` PASS |
+| 2.7.2 特征 known_gap（6 条） | 全现 | 全现 |
+| 其余 known_gap | 17 | 19（+`S6.io_read_measured`、+`S6d.zero_ruby_processes`） |
+| run 总结论 | failure（2.7.2 腿失败；macos 腿 success） | failure（macOS cancelled；2.7.2 与 ubuntu 腿 success） |
+
+- 红绿都记：S8 由红转绿；known_gap +2；2.7.2 腿 overall PASS 但 run 结论仍 failure。两 run 差异不可归因于单一改动（head 不同、runner 环境不同、均单样本）。
+
+### `docs/roadmap.md:184`/`:199` 订正
+
+- `:184` ④：旧文「CPU/RSS/IO 已入 JSON/表与断言但仍缺 Linux/macOS/CI 证据」已陈旧。订正为 CI 现状：Linux push 腿同平台全 gate（run 48369207961 实测 `gate: PASS (0 violations, 2 skipped rules)`，contract/no_change/coverage PASS，wall/resources report-only SKIP）、macOS 15 dispatch-only 历史绿 run 48348175515、2.7.2 dispatch-only 本轮 run 48373937031 结果与基线对照。
+- `:199` ②：按 task-706 草案，旧测 `procs=1 rpc=9`（`5984e28`）已陈旧；task-622 后默认 hit 形态为 `procs=0 rpc=0`，该 9 为 compat 形态推定。K4–K7 不启动理由改为 `:168` ③④ 部分与 M1–M5 未测。四点结构不变。
+- 未改勾选状态、未改 `:168`/`:183` 四句原文、未改 `:192-195`。
+- 门禁：`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` → 空；tracked 改动仅 `docs/roadmap.md` 与本文件。
+
+### 未验证
+
+- macOS 腿本轮 cancelled（runner 未分配），本轮未实测；`:184` 引用的 macOS 绿是历史 run 48348175515，非本轮。
+- S8 `[20480]` → `[0]` 的根因未查（单样本；fast-path miss、Linux /proc 写记账口径、runner 方差均可能）。
+- 新增 known_gap `S6.io_read_measured`、`S6d.zero_ruby_processes` 的机制未查。
+- 2.7.2 腿仍为 dispatch-only 取证腿（无 gate），不构成性能门禁，也不代表 L168/L183 通过。
