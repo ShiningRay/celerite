@@ -174,18 +174,22 @@ jobs:
           echo "report=${report}"
           ruby script/bench_m9.rb --evaluate "${report}"
 
-      # task-686: the ubuntu leg now gates against the same-platform Linux
-      # baseline (docs/roadmap-evidence/bench/m9-gate-baseline-linux.json)
-      # with all five rules enforced (contract/no_change/wall/resources/
-      # coverage, no cross-platform skips). Evidence: dispatch run
-      # 48304622731 (head 413d4d9, gate_against=
-      # docs/roadmap-evidence/bench/m9-gate-baseline-linux.json) ubuntu job
-      # success; the explicit step passed all five rules (wall max S6
-      # 1.002x, resources 27 items all pass, 0 skipped). The Windows
-      # baseline (docs/roadmap-evidence/bench/m9-gate-baseline.json) is
-      # retained only as a local/manual reference and no longer enters the
-      # push hard gate. The explicit gate_against dispatch input below
-      # still overrides this default policy for a single run when supplied.
+      # task-687: push reverts to the Windows baseline with
+      # --gate-cross-platform (the task-671/673 policy restored verbatim
+      # from 413d4d9). On the ubuntu leg contract/wall/resources are
+      # platform-dependent, so they SKIP (cross-platform) and only the
+      # platform-invariant rules (no_change + coverage) are enforced;
+      # the else branch (non-ubuntu) enforces every rule against the
+      # Windows baseline. The task-686 switch to the same-platform
+      # Linux full gate on push was reverted after push run 48305373047
+      # FAILED on hosted-runner machine variance (wall 7 scenarios over
+      # the 1.15x tolerance, S6.write_bytes 1.548x over 1.25x; contract/
+      # no_change/coverage PASS): baseline head 5842041 and report head
+      # 5d7a513 differ by zero product code, so this is runner variance,
+      # not a product regression. The Linux baseline and the explicit
+      # gate_against dispatch step below are retained as the manual
+      # same-platform evidence path (full gate via workflow_dispatch
+      # with gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json).
       # task-684: skipped only in write_baseline mode (see Evaluate step).
       - name: Gate M9 bench report against baseline
         if: ${{ always() && inputs.write_baseline != true }}
@@ -198,8 +202,8 @@ jobs:
           fi
           echo "gate report=${report}"
           if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline-linux.json \
-              --report "${report}"
+            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
+              --report "${report}" --gate-cross-platform
           else
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
               --report "${report}"

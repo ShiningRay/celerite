@@ -160,3 +160,12 @@ EXIT:1
 - Windows 基线保留声明：`docs/roadmap-evidence/bench/m9-gate-baseline.json` 继续保留，仅作本地/手动参照，不再进入 push 硬门。
 - push 首跑结果：见提交后回填（本节先记「push 首跑结果见提交后回填」，run id 以提交后实测回填为准，不编造）。
 - 未验证项：切换后首个 push run 结果、噪声稳定性、基线更新周期。不宣称 L168/L183 通过。
+
+## task-687：push 回退 Windows 基线 cross-platform（托管 runner 方差致全 gate 首跑 FAIL）
+
+- 失败 run `48305373047`（push，head `5d7a513`，结论 FAILURE）：`evaluate: PASS`（`116/20/0`，即 passed/known_gap/failed）、`contract` PASS、`no_change` PASS、`coverage` PASS；`wall` FAIL 7 场景均超 `1.15x`：S1 `0.3024 vs 0.2518=1.201x`、S2 `0.1014 vs 0.0513=1.978x`、S3 `1.251x`、S4 `1.201x`、S5s `1.334x`、S6 `0.5078 vs 0.4047=1.255x`、S7 `1.251x`；`resources` FAIL 仅 `S6.write_bytes 1654784 vs 1069056=1.548x`（超 `1.25x`），其余 27 项在容差内。
+- 样本级证据：Linux 采集器 `sample_ms=50`，50ms tick 量化下各场景 3 样本极紧且场景间系统性差 `+1~2 tick`——如 S2 基线三样本恒 `0.0513`、本轮恒 `0.1014`（恰多 1 tick，近 2 倍基数放大）；S6 基线 `0.4047` vs 本轮 `0.5078`。基线本身亦不稳定：基线 S4 样本 `[0.2021, 0.2525, 0.4541]` 本身分散（最大值约为最小值 2.25 倍）。S6 `write_bytes` 差恰 `585728B`（`1654784-1069056`）且轮内恒定，属 runner IO 计数环境差，非产品写入量变化。
+- 零产品代码改动区间：基线 head `5842041` 与报告 head `5d7a513` 之间 `git diff --name-only 5842041 5d7a513` 仅 `.github/workflows/m9-bench.yml`、`docs/roadmap-evidence/M9-l183-ci-bench.md`、`docs/roadmap-evidence/bench/m9-gate-baseline-linux.json`，`src/**`/`spec/**` 零改动。故失败不是产品回归，是 GitHub 托管 runner 机器差异（CPU 频率/负载、tick 量化）超出 `1.15x`/`1.25x` 容差。对比 dispatch run `48304622731`（同配置曾 PASS、wall max `S6 1.002x`）亦证明同一配置在托管 runner 上结果不可复现。
+- 裁断理由：放宽容差直到必然包过即把门禁变成永真门（无判别力），故不调容差；改为回退 push 硬门而非放宽。本次只回退默认 Gate step 至 413d4d9 已批准原文（Windows 基线 + `--gate-cross-platform`，ubuntu 腿 contract/wall/resources `SKIP (cross-platform)`、仅 `no_change`+`coverage` 强制；else 分支仍同基线全量）。
+- 保留的手动路径：Linux 基线文件 `docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 与 explicit `gate_against` dispatch step 保留作手动同平台证据（`workflow_dispatch` 传 `gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 时五规则全量 enforce）；`write_baseline` 逻辑不动。自托管/同机 runner 上再议是否把同平台全 gate 切回 push 硬门，届时须先实测该 runner 的样本稳定性。
+- 边界与未验证：不宣称 L168/L183 通过。未验证：回退后 push 首跑复绿（提交后回填 run id 与结论）、自托管 runner 稳定性（无自托管 runner 实测）。
