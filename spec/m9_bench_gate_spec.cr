@@ -266,6 +266,42 @@ describe "M9 bench gate (task-666)" do
     wall["violations"].as_a.should(be_empty)
   end
 
+  it "skips platform-dependent rules under --gate-cross-platform" do
+    baseline = gate_baseline(gate_full_scenarios)
+    # Simulate a cross-platform report: wall far over budget, more known gaps,
+    # and missing resources. Only no_change + coverage remain enforced.
+    current = gate_report(gate_full_scenarios(s1_wall: 9.0))
+    script = <<-RUBY
+      require "json"
+      report = JSON.parse(<<~'REPORT'
+      #{current}
+      REPORT
+      )
+      baseline = JSON.parse(<<~'BASELINE'
+      #{baseline}
+      BASELINE
+      )
+      report["assertions"]["known_gap"] = (baseline.dig("assertions", "known_gap") || 0) + 2
+      report["host"] = {"platform" => "x86_64-linux"}
+      baseline["host"] = {"platform" => "x64-mingw-ucrt"}
+      rules = BenchM9.gate_rule_results(report, baseline, cross_platform: true)
+      puts JSON.generate(rules)
+    RUBY
+    status, output, error = gate_run_ruby(script)
+    status.success?.should(be_true, error)
+    rules = JSON.parse(output)
+    contract = gate_rule(rules, "contract")
+    contract["skipped"].as_bool.should(be_true)
+    contract["detail"].as_s.should contain("cross-platform")
+    contract["detail"].as_s.should contain("x86_64-linux")
+    contract["detail"].as_s.should contain("x64-mingw-ucrt")
+    gate_rule(rules, "wall")["skipped"].as_bool.should(be_true)
+    gate_rule(rules, "resources")["skipped"].as_bool.should(be_true)
+    gate_rule(rules, "no_change")["pass"].as_bool.should(be_true)
+    gate_rule(rules, "no_change")["skipped"]?.should(be_nil)
+    gate_rule(rules, "coverage")["pass"].as_bool.should(be_true)
+  end
+
   it "skips the wall rule end to end under --gate-skip-wall" do
     baseline = gate_baseline(gate_full_scenarios)
     current = gate_report(gate_full_scenarios(s1_wall: 3.0))

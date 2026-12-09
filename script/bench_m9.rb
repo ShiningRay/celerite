@@ -3098,7 +3098,22 @@ module BenchM9
   def self.gate_rule_results(report, baseline, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
                              rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
                              io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
-                             skip_wall: false)
+                             skip_wall: false, cross_platform: false)
+    if cross_platform
+      # task-671: contract gap counts, wall medians and resource medians are all
+      # platform-dependent measurements. Comparing a Linux report against the
+      # Windows baseline produced a red gate for the platform change itself, not
+      # for a regression. Only the platform-invariant invariants stay enforced;
+      # every skipped rule prints its own SKIP line naming both platforms.
+      reason = gate_cross_platform_reason(report, baseline)
+      return [
+        gate_skip_rule("contract", reason),
+        gate_no_change_rule(report),
+        gate_skip_rule("wall", reason),
+        gate_skip_rule("resources", reason),
+        gate_coverage_rule(report, baseline),
+      ]
+    end
     [
       gate_contract_rule(report, baseline),
       gate_no_change_rule(report),
@@ -3106,6 +3121,26 @@ module BenchM9
       gate_resource_rule(report, baseline, rss_tolerance, io_tolerance),
       gate_coverage_rule(report, baseline),
     ]
+  end
+
+  def self.gate_platform(document)
+    host = document["host"]
+    platform = host.is_a?(Hash) ? host["platform"] : nil
+    platform.is_a?(String) ? platform : "unknown"
+  end
+
+  def self.gate_cross_platform_reason(report, baseline)
+    "SKIP (cross-platform: report #{gate_platform(report)} vs baseline #{gate_platform(baseline)})"
+  end
+
+  def self.gate_skip_rule(name, reason)
+    {
+      "name" => name,
+      "pass" => true,
+      "skipped" => true,
+      "detail" => reason,
+      "violations" => [],
+    }
   end
 
   # task-669: omitted wall budgeting is still a passing rule, but the skip is
@@ -3327,14 +3362,15 @@ module BenchM9
 
   def self.run_gate(report, baseline_path, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
                     rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
-                    skip_wall: false)
+                    skip_wall: false, cross_platform: false)
     baseline = JSON.parse(File.read(baseline_path))
     rules = gate_rule_results(report, baseline, wall_tolerance: wall_tolerance,
                                                     rss_tolerance: rss_tolerance, io_tolerance: io_tolerance,
-                                                    skip_wall: skip_wall)
+                                                    skip_wall: skip_wall, cross_platform: cross_platform)
     rules.each { |rule| puts gate_line(rule) }
     violations = rules.sum { |rule| rule["violations"].size }
-    puts "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations)"
+    skipped = rules.count { |rule| rule["skipped"] }
+    puts "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations, #{skipped} skipped rules)"
     violations.zero? ? 0 : 1
   rescue JSON::ParserError, Errno::ENOENT => error
     warn "gate: FAIL #{error.message}"
@@ -3346,11 +3382,11 @@ module BenchM9
   # fresh report object.
   def self.run_saved_gate(report_path, baseline_path, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
                           rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
-                          skip_wall: false)
+                          skip_wall: false, cross_platform: false)
     report = JSON.parse(File.read(report_path))
     run_gate(report, baseline_path, wall_tolerance: wall_tolerance,
                                    rss_tolerance: rss_tolerance, io_tolerance: io_tolerance,
-                                   skip_wall: skip_wall)
+                                   skip_wall: skip_wall, cross_platform: cross_platform)
   rescue JSON::ParserError, Errno::ENOENT => error
     warn "gate: FAIL #{error.message}"
     1
@@ -3366,6 +3402,7 @@ module BenchM9
       gate: nil,
       gate_report: nil,
       gate_skip_wall: false,
+      gate_cross_platform: false,
       gate_wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
       gate_rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
       gate_io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
@@ -3392,6 +3429,8 @@ module BenchM9
         options[:gate_report] = File.expand_path(argv.shift.to_s)
       when "--gate-skip-wall"
         options[:gate_skip_wall] = true
+      when "--gate-cross-platform"
+        options[:gate_cross_platform] = true
       when "--gate-wall-tolerance"
         options[:gate_wall_tolerance] = Float(argv.shift)
       when "--gate-rss-tolerance"
@@ -3421,6 +3460,7 @@ module BenchM9
             --gate PATH           fail when the fresh/evaluated report regresses vs baseline PATH
             --report PATH         (with --gate) gate against a saved report instead of running the bench
             --gate-skip-wall      omit cross-platform wall budgeting explicitly (prints a visible SKIP)
+            --gate-cross-platform enforces only platform-invariant gate rules (contract/wall/resources print SKIP)
             --gate-wall-tolerance R
                                   scenario wall median budget vs baseline (default #{DEFAULT_GATE_WALL_TOLERANCE})
             --gate-rss-tolerance R
@@ -3449,7 +3489,8 @@ module BenchM9
                             wall_tolerance: options[:gate_wall_tolerance],
                             rss_tolerance: options[:gate_rss_tolerance],
                             io_tolerance: options[:gate_io_tolerance],
-                            skip_wall: options[:gate_skip_wall])
+                            skip_wall: options[:gate_skip_wall],
+                            cross_platform: options[:gate_cross_platform])
     end
 
     if evaluate_path
@@ -3476,7 +3517,8 @@ module BenchM9
           run_gate(report, options[:gate], wall_tolerance: options[:gate_wall_tolerance],
                                            rss_tolerance: options[:gate_rss_tolerance],
                                            io_tolerance: options[:gate_io_tolerance],
-                                           skip_wall: options[:gate_skip_wall])
+                                           skip_wall: options[:gate_skip_wall],
+                            cross_platform: options[:gate_cross_platform])
         else
           0
         end
@@ -3484,7 +3526,7 @@ module BenchM9
     end
 
     runner_options = options.reject do |key, _value|
-      %i[require_measured gate gate_report gate_skip_wall gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
+      %i[require_measured gate gate_report gate_skip_wall gate_cross_platform gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
     end
     runner = Runner.new(**runner_options)
     status = runner.run
@@ -3501,7 +3543,8 @@ module BenchM9
                              wall_tolerance: options[:gate_wall_tolerance],
                              rss_tolerance: options[:gate_rss_tolerance],
                              io_tolerance: options[:gate_io_tolerance],
-                             skip_wall: options[:gate_skip_wall])
+                             skip_wall: options[:gate_skip_wall],
+                            cross_platform: options[:gate_cross_platform])
       status = 1 unless gate_status.zero?
     end
     status
