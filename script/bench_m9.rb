@@ -553,6 +553,21 @@ module BenchM9
     end
   end
 
+  # task-657: derive unmeasured metrics from a measured-metrics map and the
+  # declared capability list. A metric that is declared as a capability gap is
+  # never reported as unmeasured (it is expected-unavailable, not missing);
+  # only metrics that are neither declared nor numeric become unmeasured.
+  # Mirrors the Linux collector's declared-skip so macOS/Windows collectors
+  # cannot produce false "unmeasured" failures for declared gaps (task-640).
+  def self.derive_unmeasured_metrics(metrics, capabilities, reason: "collector missing metric")
+    declared = capabilities.filter_map { |entry| entry["metric"] if entry.is_a?(Hash) }
+    metrics.each_with_object([]) do |(metric, value), list|
+      next if declared.include?(metric)
+
+      list << { "metric" => metric, "reason" => reason } unless value.is_a?(Numeric)
+    end
+  end
+
   def self.linux_collector_result(raw, name: "linux-proc-sampling")
     io = raw[:tree_io] || raw[:root_io] || {}
     read = io[:read_bytes]
@@ -583,13 +598,7 @@ module BenchM9
     capabilities = linux_unavailable_io_capabilities(read: read, write: write) +
                    linux_sampling_capabilities(raw, mapped)
     capabilities = capabilities.uniq { |entry| entry["metric"] }
-    unmeasured = []
-    declared = capabilities.map { |entry| entry["metric"] }
-    mapped.each do |metric, value|
-      next if declared.include?(metric)
-
-      unmeasured << { "metric" => metric, "reason" => "Linux collector missing metric" } unless value.is_a?(Numeric)
-    end
+    unmeasured = derive_unmeasured_metrics(mapped, capabilities, reason: "Linux collector missing metric")
 
     {
       "collector" => name,
@@ -741,10 +750,11 @@ module BenchM9
         "ruby_process_count" => MacCollector.ruby_process_count(observed, ruby_pids),
       }
       capabilities = BenchM9.mac_unavailable_io_capabilities
-      unmeasured = []
-      metrics.each do |metric, value|
-        unmeasured << { "metric" => metric, "reason" => "macOS collector missing metric" } unless value.is_a?(Numeric)
-      end
+      # task-657: skip unmeasured for metrics that are declared capabilities
+      # (read_bytes/write_bytes/cpu_user_s/cpu_system_s declared-unavailable on
+      # macOS), mirroring linux_collector_result. Only truly-missing,
+      # undeclared metrics become unmeasured; declared gaps stay known_gap.
+      unmeasured = BenchM9.derive_unmeasured_metrics(metrics, capabilities, reason: "macOS collector missing metric")
       {
         "collector" => @name,
         "coverage" => "sampled ps process tree lower bound at #{@sample_ms} ms; short-lived processes may be missed; ps reports combined CPU time; IO byte counters unavailable on macOS",
@@ -1696,8 +1706,25 @@ module BenchM9
       user.to_f + system.to_f
     end
 
+    # task-657: bridge RPC/procs per sample for the report table/JSON.
+    # Source by scenario (per task): S5/S5d/S5f/S5l/S5lf/S6d use sample["bridge"];
+    # S5a uses sample["fast_path"] (which carries merged bridge stats); S5l also
+    # records the first lock as sample["first_lock_bridge"]. Values are nil when
+    # the scenario has no bridge measurement (no "0" fabrication).
+    def bridge_metric_values(samples)
+      samples.map do |sample|
+        source = if sample["bridge"].is_a?(Hash) && (!sample["bridge"]["rpc"].nil? || !sample["bridge"]["procs"].nil?)
+                   sample["bridge"]
+                 elsif sample["fast_path"].is_a?(Hash) && (!sample["fast_path"]["rpc"].nil? || !sample["fast_path"]["procs"].nil?)
+                   sample["fast_path"]
+                 end
+        source ? { "rpc" => source["rpc"], "procs" => source["procs"] } : { "rpc" => nil, "procs" => nil }
+      end
+    end
+
     def resource_values(samples)
-      {
+      bridge = bridge_metric_values(samples)
+      values = {
         "wall_s" => samples.map { |sample| sample["wall_s"] },
         "cpu_user_s" => samples.map { |sample| sample["cpu_user_s"] },
         "cpu_system_s" => samples.map { |sample| sample["cpu_system_s"] },
@@ -1705,7 +1732,16 @@ module BenchM9
         "rss_peak_kb" => samples.map { |sample| sample["rss_peak_kb"] },
         "read_bytes" => samples.map { |sample| sample["read_bytes"] },
         "write_bytes" => samples.map { |sample| sample["write_bytes"] },
+        "bridge_rpc" => bridge.map { |entry| entry["rpc"] },
+        "bridge_procs" => bridge.map { |entry| entry["procs"] },
       }
+      # S5l records the first lock's bridge separately; expose it so the
+      # first-vs-second lock shape is visible without guessing.
+      if samples.any? { |sample| sample["first_lock_bridge"].is_a?(Hash) }
+        values["first_lock_bridge_rpc"] = samples.map { |sample| sample.dig("first_lock_bridge", "rpc") }
+        values["first_lock_bridge_procs"] = samples.map { |sample| sample.dig("first_lock_bridge", "procs") }
+      end
+      values
     end
 
     def add_unmeasured(metric, reason, scenario: nil)
@@ -2711,14 +2747,31 @@ module BenchM9
       path
     end
 
+    # task-657: format a bridge metric (rpc/procs) for the table. Shows median
+    # when measured; "-" when no bridge data exists for the scenario (never 0).
+    # When a first_lock_bridge series is present (S5l), show "first/second"
+    # medians so both lock phases are visible.
+    def bridge_metric_text(values, first_lock_values = nil)
+      second = stats(values)
+      first = stats(first_lock_values)
+      return "-" unless second || first
+
+      fmt = ->(stat) { stat ? stat["median"].to_i.to_s : "-" }
+      return fmt.call(second) unless first
+
+      "#{fmt.call(first)}/#{fmt.call(second)}"
+    end
+
     def render_table(report)
       lines = []
       lines << "M9 / L181 Bench (#{report["host"]["runs"]} runs, sample #{report["host"]["sample_ms"]} ms)"
+      # rpc/procs: bridge RPC count and spawned Ruby-process count (median; "-" = no bridge in scenario).
+      # S5l shows first-lock/second-lock medians as "first/second".
       lines << format(
-        "%-4s %-24s %4s %9s %9s %9s %8s %10s %10s %8s %s",
-        "id", "scenario", "n", "med_s", "cpu_u_s", "cpu_s_s", "rss_kb", "read_B", "write_B", "verdict", "assertions"
+        "%-4s %-24s %4s %9s %9s %9s %8s %10s %10s %5s %5s %8s %s",
+        "id", "scenario", "n", "med_s", "cpu_u_s", "cpu_s_s", "rss_kb", "read_B", "write_B", "rpc", "procs", "verdict", "assertions"
       )
-      lines << ("-" * 158)
+      lines << ("-" * 172)
       report["scenarios"].each do |scenario|
         values = scenario["values"] || {}
         median = scenario.dig("stats", "wall_s", "median")
@@ -2732,12 +2785,14 @@ module BenchM9
         rss_text = rss ? rss["median"].to_i.to_s : "unmeasured"
         read_text = read_bytes ? read_bytes["median"].to_i.to_s : "unmeasured"
         write_text = write_bytes ? write_bytes["median"].to_i.to_s : "unmeasured"
+        rpc_text = bridge_metric_text(values["bridge_rpc"], values["first_lock_bridge_rpc"])
+        procs_text = bridge_metric_text(values["bridge_procs"], values["first_lock_bridge_procs"])
         passed = scenario["assertions"].count { |entry| entry["expectation"] == "pass" && entry["pass"] == true }
         expected = scenario["assertions"].count { |entry| entry["expectation"] == "pass" }
         known_gap = scenario["assertions"].count { |entry| entry["expectation"] == "known_gap" && entry["pass"] != true }
         counter = known_gap.positive? ? "#{passed}/#{expected} +#{known_gap} known_gap" : "#{passed}/#{expected}"
         lines << format(
-          "%-4s %-24s %4d %9s %9s %9s %8s %10s %10s %8s %s",
+          "%-4s %-24s %4d %9s %9s %9s %8s %10s %10s %5s %5s %8s %s",
           scenario["id"], scenario["name"][0, 24], scenario["n"],
           median ? format("%.4f", median) : "null",
           cpu_user_text[0, 9],
@@ -2745,6 +2800,8 @@ module BenchM9
           rss_text[0, 8],
           read_text[0, 10],
           write_text[0, 10],
+          rpc_text[0, 5],
+          procs_text[0, 5],
           scenario["status"] || (scenario["pass"] ? "PASS" : "FAIL"),
           counter
         )

@@ -1036,3 +1036,55 @@ S6d 样本（run 1）：
 - 仅 `--runs 1`，未做 `--runs 5` 长跑。
 - 2.7.2 profile 未在 Linux 复跑；profile 判定仅覆盖 `2.7`/`2.7.*`，其他 2.x 未登记。
 - stderr 轴归一化后为空（见上）；lock 轴只覆盖 `Gemfile.lock`，不含 `vendor/cache` 内 gem 字节；tree 轴为 `size:sha256` 摘要，不做文件内容逐字比较。
+
+## task-657（HEAD 7f9bcdf? 待提交）bench 契约切片 1：rpc/procs 入表 + macOS unmeasured 归因
+
+目的（设计备忘 memlite `c509a61af066`，对应 `docs/roadmap.md:168④` / L183④）：让 `script/bench_m9.rb` 的报告表与 JSON 逐场景暴露 bridge 的 `rpc`/`procs`，并修 macOS collector 把已声明 capability 指标误记为 `unmeasured` 的缺陷。**不改动任何既有实测数字；不伪造 macOS 实测。**
+
+### 代码/契约变更（事实）
+- `script/bench_m9.rb`：新增 `BenchM9.derive_unmeasured_metrics(metrics, capabilities, reason:)`（纯函数）；`linux_collector_result` 与 `MacCollector#run` 均改用该函数，仅当 metric **不在**已声明 capability 集合内且值缺失时才记 `unmeasured`；已声明 `capability_unavailable`（macOS 的 `read_bytes`/`write_bytes`）不再落入 `unmeasured`，仍走 `capability_unavailable + known_gap` 语义。
+- `resource_values`：每场景追加 `bridge_rpc` / `bridge_procs`（来源：S5/S5d/S5f/S5l/S5lf/S6d 取 `sample["bridge"]`；S5a 取 `sample["fast_path"]`，其本身 merge 了 bridge 统计；S5l 另暴露 `first_lock_bridge_rpc/procs`）。无 bridge 采样的场景元素为 `nil`（JSON 保留字段，值为 `null`/nil 数组元素），**不写 0**。
+- `render_table`：新增 `rpc`、`procs` 两列（median；`-` = 该场景无 bridge 度量；S5l 显示 `first/second`）。其余既有列/断言/汇总语义不变。
+- 新增 `spec/m9_bench_report_shape_spec.cr`（4 例，确定性，纯 Ruby harness helper）：rpc/procs 列渲染与无 bridge 为 `-`、已声明 capability 不入 unmeasured、未声明缺失仍入 unmeasured、表头/列序与 JSON 字段名一致。
+
+### 本轮实测（Windows，本机；`--runs 1`，仅一次）
+
+命令：
+```
+$env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+ruby script/bench_m9.rb --runs 1
+```
+
+报告：`.tmp-scratch/bench-m9/bench_m9_20261209T031002Z.json`（gitignored，机器可读副本）。
+HEAD（本轮改动提交前基线）：`6aaf7ec0d15807a7380434d6e9ae948a352e397f`（工作树在此基础上加本轮 3 个文件变更后再提交）。
+
+含 `rpc/procs` 的表片段（由 `render_table` 生成，原样粘贴）：
+
+| id | scenario | n | med_s | cpu_u_s | cpu_s_s | rss_kb | read_B | write_B | rpc | procs | verdict | assertions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| S1 | bundle exec reference | 1 | 0.9000 | 0.406 | 0.484 | 25780 | 493781 | 27 | - | - | PASS | 6/6 |
+| S2 | direct runtime adapter | 1 | 0.2148 | 0.062 | 0.125 | 18064 | 114039 | 24 | - | - | PASS | 7/7 |
+| S3 | celerite default exec | 1 | 0.6816 | 0.375 | 0.250 | 30672 | 314133 | 6771 | - | - | PASS | 7/7 |
+| S4 | cold install | 1 | 1.6304 | 0.719 | 0.859 | 46860 | 3748468 | 321521 | - | - | PASS | 6/6 |
+| S5 | no-change install | 1 | 0.2301 | 0.062 | 0.188 | 17512 | 1018703 | 4917 | 0 | 0 | PASS | 6/6 |
+| S5d | default-path no-change i | 1 | 0.2279 | 0.016 | 0.141 | 17560 | 1018775 | 4921 | 0 | 0 | PASS | 5/5 |
+| S5f | no-change install (expli | 1 | 0.2357 | 0.109 | 0.078 | 17568 | 1018775 | 5029 | 0 | 0 | PASS | 8/8 |
+| S5l | default-path no-change l | 1 | 0.1566 | 0.031 | 0.047 | 16536 | 356378 | 5380 | 1/0 | 1/0 | PASS | 7/7 |
+| S5lf | no-change lock (explicit | 1 | 0.1129 | 0.047 | 0.016 | 16500 | 356394 | 5427 | 0 | 0 | PASS | 8/8 |
+| S5p | plugin boundary miss | 1 | 1.5446 | 0.734 | 0.688 | 47044 | 3625202 | 315528 | - | - | PASS | 6/6 |
+| S5s | source boundary miss | 1 | 1.1537 | 0.531 | 0.578 | 43340 | 3668106 | 298116 | - | - | PASS | 6/6 |
+| S5a | hit vs compat equivalenc | 1 | 0.2695 | 0.094 | 0.094 | 17516 | 1010583 | 5029 | 0 | 0 | PASS | 13/13 |
+| S6 | native extension install | 1 | 3.9924 | 1.375 | 2.125 | 253608 | 21117673 | 337319 | - | - | PASS | 7/7 |
+| S6d | default-path no-change n | 1 | 0.2136 | 0.031 | 0.141 | 17528 | 1095198 | 5033 | 0 | 0 | PASS | 7/7 |
+| S7 | failure recovery | 1 | 1.7666 | 0.484 | 0.641 | 45932 | 3524889 | 294279 | - | - | PASS | 8/8 |
+| S8 | disk writes | 1 | 0.2230 | 0.078 | 0.156 | 17576 | 1018703 | 4917 | - | - | PASS | 7/7 |
+
+汇总（原文）：`assertions: 114 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。
+collector：`win32-process-sampling (Windows: sampled process-tree lower bound at 50 ms; Linux: bench_m8 /proc+cgroup collector; null elsewhere. Missing metrics are null and marked unmeasured.)`。
+
+说明：`rpc/procs` 来自 bench harness 采集到的 bridge 统计（`bridge: procs=... rpc=...` / fast-path / first_lock_bridge）；无 bridge 的场景显示 `-`（不是 0）。S5l 显示 `first/second`（首锁/次锁）median。表格由 `render_table` 生成后粘贴，**未手改任何实测数字**。
+
+### 未验证
+- macOS 实机：本机无 macOS；仅以纯函数 `derive_unmeasured_metrics` + 确定性 spec 证明“已声明 capability（read_bytes/write_bytes）不进 unmeasured、未声明缺失仍进 unmeasured”的逻辑，未在 macOS runner 上实跑。
+- CI 上的 macOS leg / workflow：本轮未改 `.github/workflows/m9-bench.yml`，未触发也未观察 CI macOS 执行结果。
+- 未跑全量 spec；仅跑 `spec/m9_bench_report_shape_spec.cr` + 上述门禁 + 单次 `--runs 1` bench。
