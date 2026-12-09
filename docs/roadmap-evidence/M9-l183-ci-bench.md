@@ -215,3 +215,14 @@ EXIT:1
 - **macOS 腿改后首次 dispatch 的 evaluate/gate 结果未验证**：Evaluate 步骤的 `contract.satisfied` 与 Gate 步骤（仍 `--gate-cross-platform` 对 Windows 基线）在 macOS 上的实际结论待 run 回填。
 - **Linux/Windows 采集器路径未受影响但未实跑**：ubuntu job 的 `--require-measured` 未改，`crystal spec` 只覆盖 harness spec 文件，未跑 bench 全量。
 - **不宣称 L168/L183 通过**：本节只消除 macOS 腿的结构性必红，不构成 macOS 证据；L168 ④ 与 L183 ④ 仍缺 macOS/CI 同平台绿工件。
+
+## task-696 macOS dispatch 首跑
+
+- 触发：`gh workflow run m9-bench.yml --ref main`（`write_baseline`/`gate_against` 未设，取默认），run `48342876375`，head `eab7539ce4c1094cafc0c83e22b0ce0c1182af93`（=origin/main，task-694 提交）。
+- 结论：**cancelled**（run 整体 conclusion=cancelled）。macOS job `macos-14 / Ruby 4.0 (dispatch only)`（job id `148441942912`）于 `2026-12-09T15:57:37Z` 开始并即刻结束。
+- 原因：job API 显示 `steps: 0`、`runner_name: ""`、`runner_group_name: ""`、labels 仅 `["macos-14"]`——runner 未被分配、排队取消，不是采集器或 `--require-measured` 失败。与该仓库历史 dispatch runs（`48304622731`/`48302174537`/`48169414688` cancelled；`48161980966`/`48155853731`/`48147080357` failure）同型：macOS 真机始终未拿到可用 runner。
+- 同 run 对照：ubuntu leg（job `148441955580`）success，`Run M9 bench contract`/`Evaluate`/`Gate`/`Upload` 全部绿；此为既有 Linux 路径，不构成 macOS 证据。
+- 关键输出：无。macOS 腿 steps 为空，`Run M9 bench contract` 与 `Evaluate` 无日志可抓，无 passed/known_gap/failed/unmeasured 计数，亦无从验证 `--require-measured` 是否仍报缺。
+- artifact：无 `m9-bench-macos-14-ruby-4.0` 产出（无步骤运行，无 `m9-bench-out/` 上传）。
+- 未验证：task-694 后 `--require-measured wall_s,cpu_total_s,rss_peak_kb` 在 macos-14 上的实际结果（`cpu_total_s`/`rss_peak_kb` 仍依赖 `window_saw_root?`）；evaluate 与 gate 在 macOS 的结论。**L168/L183 不因本节宣称通过。**
+- 后续路径：待 macOS runner 可分配时重新 dispatch，或改用自托管 macOS runner；在拿到真机绿工件前，macOS 性能证据仍为空。
