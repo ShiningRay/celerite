@@ -538,3 +538,22 @@ EXIT:1
 - bench 数字（`ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t715\full-bench`，只跑一次，exit 0）：17 场景全 PASS，`assertions: 151 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。S5x `PASS 15/15`：`med_s 1.3042`、`cpu_u_s 0.422`、`cpu_s_s 0.750`、`rss_kb 41628`、`read_B 3322878`、`write_B 295004`。
 - 门禁（2026-12-10 本地实测）：`shards build` exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`）；`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` 空。
 - 未验证：仅 Windows x64-mingw-ucrt / Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1 单机单样本；Linux/macOS、跨 ABI、2.7.2 profile 未跑。本节只证明 S5x 的 miss 归因与 native 取证断言有真实杀伤力，不宣称 L168/L183/M9 通过。
+## task-717：S5abi 跨 ABI 失效 bench 场景
+
+- 场景：`script/bench_m9.rb` 的 SCENARIOS 新增 `S5abi`（17→18），dispatch `run_s5_cross_abi`；`spec/m9_bench_harness_spec.cr` 断言矩阵同步为 18 条。
+- fast-path record schema（committed blob d635696）：`src/celerite/fast_path_store.cr:74-89` 定义 `Abi`（`:77` `getter ruby_api_version`，`:87` 三个 ABI 字段均非空才算 complete），`:100` `RuntimeRecord`，`:120` `KEYS` 含 `abi`，`:474` decision 的 ABI 对照 `{name: "ruby_api_version", local: facts.ruby_api_version, recorded: rec.abi.ruby_api_version}`。ABI 取值由 `src/celerite/resolution.cr:170-173` 的 `ruby_abi_for` 派生为 major.minor.0。
+- 篡改方式：seed 一次默认环境 install 后，只把 record JSON 的 `abi.ruby_api_version` 改为 `0.0.0`；脚本断言篡改前后顶层键集与 abi 键集完全一致、值确实变化，不改 manifest、Gemfile.lock 或 eval entry。
+- 实测（非崩溃）：篡改腿 exit 0，stderr 为 `fast-path: install miss (entry)`，bridge procs=1 rpc=10。原因：record 的 abi 参与 evaluation fingerprint 的 runtime 比对，`find_entry` 先于 `FastPathStore.decision` 拒绝该 record，故 store 级 `facts-mismatch:ruby_api_version` 分支在此路径不可达；断言 pin 的是实际原因 `entry`，未伪造 miss 原因。
+- 恢复腿：miss 腿会重新 mint record 与 certificate，仅恢复 record 文件会 miss（observed reason `hooks`）；场景在 seed 后快照整个 `.celerite-cache`，篡改与 compat 之后再整体恢复，重跑为 hit 且 bridge procs=0 rpc=0。
+- 六轴（篡改腿 vs compat：`CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0`）：exit code 相等（均 0）；归一化 stdout 相等；归一化 stderr 相等；installed-spec 依赖集相等且非空；`vendor/bundle` 的 size:sha256 树相等；Gemfile.lock SHA-256 在 seed/miss/compat/restored 四腿相同。
+- 父红：在 d635696 干净导出树（用新 spec 覆盖旧 spec）运行 `crystal spec spec\m9_bench_harness_spec.cr -e "declares all eighteen"`，exit 1：
+  ```
+  Failure/Error: matrix.size.should eq(18)
+    Expected: 18
+         got: 17
+  # spec\m9_bench_harness_spec.cr:238
+  ```
+  子树上同一 spec：`30 examples, 0 failures, 0 errors, 0 pending`。
+- bench（子树，`ruby script/bench_m9.rb --runs 1`，只跑一次）：18 场景，S5abi PASS 15/15；`assertions: 166 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；report `.tmp-scratch/bench-m9/bench_m9_20261209T214452Z.json`。
+- 门禁：`shards build` 0；`crystal tool format --check src spec` 0；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` 空。
+- 未验证：只跑一次 `--runs 1`，未做多次采样稳定性；store 级 `facts-mismatch:ruby_api_version` 分支仍由既有 unit spec（`spec/m7_ruby_constraints_spec.cr:24-26`）覆盖，本 bench 不能到达它；本节不声称 L168/L183/M9 通过。

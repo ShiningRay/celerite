@@ -242,6 +242,13 @@ module BenchM9
       n: DEFAULT_RUNS,
     },
     {
+      id: "S5abi",
+      name: "cross-ABI fast-path record invalidation",
+      definition: "seed a default-path install record, then edit only its abi.ruby_api_version so it no longer matches the running Ruby: the next default-path install must exit 0 with a fast-path miss (never a hit or a crash), must match the compatibility path (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) on exit code, normalized stdout/stderr, installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256, and after the pre-tamper cache snapshot is restored it must hit again with no bridge RPC",
+      assertions: %w[S5abi.exit_zero S5abi.tamper_miss S5abi.restored_hit S5abi.restored_zero_bridge S5abi.exit_codes_equal S5abi.stdout_equal S5abi.stderr_equal S5abi.spec_deps_equal S5abi.spec_deps_nonempty S5abi.tree_equal S5abi.lock_unchanged S5abi.compat_exit_zero S5abi.cpu_measured S5abi.rss_measured S5abi.io_read_measured],
+      n: DEFAULT_RUNS,
+    },
+    {
       id: "S6",
       name: "native extension install + load",
       definition: "build a C extension with the real Ruby/gcc toolchain, celerite install, then load through celerite exec",
@@ -2082,12 +2089,144 @@ module BenchM9
       when "S5s" then run_s5_source_boundary(scenario)
       when "S5x" then run_s5_combined_boundary(scenario)
       when "S5a" then run_s5_compat(scenario)
+      when "S5abi" then run_s5_cross_abi(scenario)
       when "S6" then run_s6(scenario)
       when "S6d" then run_s6d(scenario)
       when "S7" then run_s7(scenario)
       when "S8" then run_s8(scenario)
       else raise "unknown scenario #{scenario[:id]}"
       end
+    end
+
+    # task-717: cross-ABI invalidation. The fast-path record stores the Ruby ABI
+    # it was written under (abi.ruby_api_version and friends), and that ABI also
+    # feeds the evaluation-fingerprint runtime check. Seed a record, edit only
+    # that one field, and the next default-path install must fall back
+    # gracefully (exit 0, a miss, never a hit and never a crash) with the same
+    # result as the compatibility path. The miss leg legitimately re-mints the
+    # record and its certificate, so the hit leg restores the whole pre-tamper
+    # cache snapshot taken right after the seed, not just the record file
+    # (restoring only the record leaves a stale certificate and misses).
+    def run_s5_cross_abi(scenario)
+      samples = []
+      @runs.times do |index|
+        dir = copy_tree(@app_base, format("s5abi-%02d", index + 1))
+        cache = File.join(dir, ".celerite-cache")
+        snapshot = format("%s-cache", dir)
+        seed = capture(install_command, chdir: dir, env: default_install_env(dir), label: "S5abi seed #{index + 1}")
+        seed_lock = lock_digest(lock_path(dir))
+        FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
+        records = Dir.glob(File.join(cache, "fast-path", "**", "*.json")).sort
+        raise "S5abi seed #{index + 1} wrote #{records.size} fast-path records, expected exactly 1" unless records.size == 1
+        record_path = records.first
+        original = JSON.parse(File.binread(record_path))
+        abi_before = original.fetch("abi").fetch("ruby_api_version")
+        FileUtils.cp_r(cache, snapshot)
+        tampered = JSON.parse(File.binread(record_path))
+        tampered["abi"]["ruby_api_version"] = "0.0.0"
+        File.binwrite(record_path, JSON.generate(tampered) + "\n")
+        tampered_record = JSON.parse(File.read(record_path))
+        tamper_applied = tampered_record["abi"]["ruby_api_version"] == "0.0.0" &&
+          tampered_record["abi"].keys.sort == original["abi"].keys.sort &&
+          tampered_record.keys.sort == original.keys.sort &&
+          abi_before != "0.0.0"
+        miss = measure("S5abi", index, install_command, chdir: dir, env: default_install_env(dir))
+        miss_lock = lock_digest(lock_path(dir))
+        miss_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        miss_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        compat = measure(
+          "S5abi", @runs + index, install_command,
+          chdir: dir,
+          env: default_install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+        )
+        compat_lock = lock_digest(lock_path(dir))
+        compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        FileUtils.rm_rf(cache)
+        FileUtils.cp_r(snapshot, cache)
+        FileUtils.rm_rf(snapshot)
+        restored = measure("S5abi", 2 * @runs + index, install_command, chdir: dir, env: default_install_env(dir))
+        restored_lock = lock_digest(lock_path(dir))
+        sample = miss
+        sample["seed_exit_code"] = seed[:status]
+        sample["tamper_applied"] = tamper_applied
+        sample["abi_before"] = abi_before
+        sample["abi_after"] = tampered_record["abi"]["ruby_api_version"]
+        sample["fast_path"] = fast_path_report(miss["stderr"])
+        sample["restored_fast_path"] = fast_path_report(restored["stderr"]).merge(bridge_stats(restored["stderr"]))
+        sample["miss_exit_code"] = miss["exit_code"]
+        sample["compat_exit_code"] = compat["exit_code"]
+        sample["restored_exit_code"] = restored["exit_code"]
+        sample["miss_stdout_normalized"] = BenchM9.normalize_compat_stdout(miss["stdout"].to_s)
+        sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["miss_stderr_normalized"] = BenchM9.normalize_compat_stderr(miss["stderr"].to_s)
+        sample["compat_stderr_normalized"] = BenchM9.normalize_compat_stderr(compat["stderr"].to_s)
+        sample["spec_deps"] = miss_specs
+        sample["compat_spec_deps"] = compat_specs
+        sample["miss_tree"] = miss_tree
+        sample["compat_tree"] = compat_tree
+        sample["seed_lock_sha256"] = seed_lock
+        sample["miss_lock_sha256"] = miss_lock
+        sample["compat_lock_sha256"] = compat_lock
+        sample["restored_lock_sha256"] = restored_lock
+        samples << sample
+      end
+      exit_zero = samples.all? do |sample|
+        sample["seed_exit_code"] == 0 && sample["miss_exit_code"] == 0 && sample["restored_exit_code"] == 0
+      end
+      # The ABI lives in the record *and* in the evaluation fingerprint the
+      # record is matched against, so the tampered record is rejected while
+      # looking up its evaluation entry ("entry") before the store-level ABI
+      # verdict ("facts-mismatch:ruby_api_version") can be reached. Pin the
+      # reason the run actually reports: a miss, never a hit.
+      tamper_miss = samples.all? do |sample|
+        sample["tamper_applied"] && !sample["fast_path"]["hit"] &&
+          sample["fast_path"]["blocking_reasons"] == ["entry"]
+      end
+      restored_hits = samples.all? { |sample| sample["restored_fast_path"]["hit"] }
+      restored_bridge_zero = samples.all? do |sample|
+        sample["restored_fast_path"]["procs"] == 0 && sample["restored_fast_path"]["rpc"] == 0
+      end
+      exit_codes_equal = samples.all? { |sample| sample["miss_exit_code"] == sample["compat_exit_code"] }
+      stdout_equal = samples.all? { |sample| sample["miss_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      stderr_equal = samples.all? { |sample| sample["miss_stderr_normalized"] == sample["compat_stderr_normalized"] }
+      specs_equal = samples.all? { |sample| sample["spec_deps"] == sample["compat_spec_deps"] }
+      specs_nonempty = samples.all? { |sample| !sample["spec_deps"].empty? && !sample["compat_spec_deps"].empty? }
+      trees_equal = samples.all? { |sample| sample["miss_tree"] == sample["compat_tree"] }
+      locks_equal = samples.all? do |sample|
+        sample.values_at("seed_lock_sha256", "miss_lock_sha256", "compat_lock_sha256", "restored_lock_sha256").uniq.size == 1
+      end
+      compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
+      assertions = [
+        assertion("S5abi.exit_zero", "seed, ABI-tampered and restored installs all exit 0", exit_zero,
+                  samples.map { |sample| [sample["seed_exit_code"], sample["miss_exit_code"], sample["restored_exit_code"]] }.inspect),
+        assertion("S5abi.tamper_miss", "the ABI-edited record is a fast-path miss (blocking reason entry), never a hit",
+                  tamper_miss, samples.map { |sample| [sample["abi_before"], sample["abi_after"], sample["fast_path"]] }.inspect),
+        assertion("S5abi.restored_hit", "after the pre-tamper cache snapshot is restored the install hits the fast path",
+                  restored_hits, samples.map { |sample| sample["restored_fast_path"] }.inspect),
+        assertion("S5abi.restored_zero_bridge", "the restored hit performs no bridge RPC and spawns no bridge process",
+                  restored_bridge_zero,
+                  samples.map { |sample| { "procs" => sample["restored_fast_path"]["procs"], "rpc" => sample["restored_fast_path"]["rpc"] } }.inspect),
+        assertion("S5abi.exit_codes_equal", "the ABI-miss and compat installs exit with the same code",
+                  exit_codes_equal, samples.map { |sample| [sample["miss_exit_code"], sample["compat_exit_code"]] }.inspect),
+        assertion("S5abi.stdout_equal", "ABI-miss and compat stdout match after bridge/fast-path/cache lines are removed",
+                  stdout_equal, samples.map { |sample| { "miss" => sample["miss_stdout_normalized"], "compat" => sample["compat_stdout_normalized"] } }.inspect),
+        assertion("S5abi.stderr_equal", "ABI-miss and compat stderr match after bridge/fast-path/cache lines are removed",
+                  stderr_equal, samples.map { |sample| { "miss" => sample["miss_stderr_normalized"], "compat" => sample["compat_stderr_normalized"] } }.inspect),
+        assertion("S5abi.spec_deps_equal", "installed-spec dependency names and requirements match",
+                  specs_equal, samples.map { |sample| { "miss" => sample["spec_deps"], "compat" => sample["compat_spec_deps"] } }.inspect),
+        assertion("S5abi.spec_deps_nonempty", "the installed-spec dependency set is non-empty on both sides",
+                  specs_nonempty, samples.map { |sample| { "miss" => sample["spec_deps"], "compat" => sample["compat_spec_deps"] } }.inspect),
+        assertion("S5abi.tree_equal", "install-tree content (size:sha256 per relative path) matches",
+                  trees_equal, samples.map { |sample| { "miss" => sample["miss_tree"], "compat" => sample["compat_tree"] } }.inspect),
+        assertion("S5abi.lock_unchanged", "Gemfile.lock SHA-256 is identical across seed, ABI miss, compat and restored hit",
+                  locks_equal,
+                  samples.map { |sample| sample.values_at("seed_lock_sha256", "miss_lock_sha256", "compat_lock_sha256", "restored_lock_sha256") }.inspect),
+        assertion("S5abi.compat_exit_zero", "the compatibility-path install exits 0", compat_zero,
+                  samples.map { |sample| sample["compat_exit_code"] }.inspect),
+      ]
+      assertions.concat(resource_assertions("S5abi", samples))
+      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
     end
 
     def scenario_result(scenario, samples:, assertions:, values: {}, unmeasured: [], notes: [])

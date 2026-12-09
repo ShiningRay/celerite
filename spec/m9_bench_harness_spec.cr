@@ -63,25 +63,27 @@ end
 # task-715 hardens S5x: the blocking miss reason is pinned to plugin-index with
 # the record-mint diagnostic parsed as a separate kind, and native-two seeding is
 # asserted from the install tree instead of a constant.
+# task-717 adds S5abi, the cross-ABI record invalidation miss.
 private def scenario_assertions : Hash(String, Array(String))
   {
-    "S1"   => %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded S1.cpu_measured S1.rss_measured S1.io_read_measured],
-    "S2"   => %w[S2.exit_zero S2.stdout_byte_parity S2.adapter_no_bundler S2.wall_ratio_reported S2.cpu_measured S2.rss_measured S2.io_read_measured],
-    "S3"   => %w[S3.exit_zero S3.stdout_byte_parity S3.default_exec_uses_adapter S3.wall_ratio_reported S3.cpu_measured S3.rss_measured S3.io_read_measured],
-    "S4"   => %w[S4.exit_zero S4.manifest_present S4.wall_measured S4.cpu_measured S4.rss_measured S4.io_read_measured],
-    "S5"   => %w[S5.exit_zero S5.no_install_output S5.install_root_unchanged S5.cpu_measured S5.rss_measured S5.io_read_measured],
-    "S5d"  => %w[S5d.zero_rpc S5d.zero_ruby_processes S5d.cpu_measured S5d.rss_measured S5d.io_read_measured],
-    "S5f"  => %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged S5f.cpu_measured S5f.rss_measured S5f.io_read_measured],
-    "S5l"  => %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
-    "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
-    "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
-    "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
-    "S5x"  => %w[S5x.exit_zero S5x.miss_plugin_source S5x.native_extension_seeded S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
-    "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
-    "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
-    "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.hit_observed S6d.exit_codes_equal S6d.stdout_equal S6d.stderr_equal S6d.spec_deps_equal S6d.tree_equal S6d.lock_unchanged S6d.compat_exit_zero S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
-    "S7"   => %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
-    "S8"   => %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured S8.cpu_measured S8.rss_measured S8.io_read_measured],
+    "S1"    => %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded S1.cpu_measured S1.rss_measured S1.io_read_measured],
+    "S2"    => %w[S2.exit_zero S2.stdout_byte_parity S2.adapter_no_bundler S2.wall_ratio_reported S2.cpu_measured S2.rss_measured S2.io_read_measured],
+    "S3"    => %w[S3.exit_zero S3.stdout_byte_parity S3.default_exec_uses_adapter S3.wall_ratio_reported S3.cpu_measured S3.rss_measured S3.io_read_measured],
+    "S4"    => %w[S4.exit_zero S4.manifest_present S4.wall_measured S4.cpu_measured S4.rss_measured S4.io_read_measured],
+    "S5"    => %w[S5.exit_zero S5.no_install_output S5.install_root_unchanged S5.cpu_measured S5.rss_measured S5.io_read_measured],
+    "S5d"   => %w[S5d.zero_rpc S5d.zero_ruby_processes S5d.cpu_measured S5d.rss_measured S5d.io_read_measured],
+    "S5f"   => %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged S5f.cpu_measured S5f.rss_measured S5f.io_read_measured],
+    "S5l"   => %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
+    "S5lf"  => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
+    "S5p"   => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+    "S5s"   => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+    "S5x"   => %w[S5x.exit_zero S5x.miss_plugin_source S5x.native_extension_seeded S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
+    "S5a"   => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
+    "S5abi" => %w[S5abi.exit_zero S5abi.tamper_miss S5abi.restored_hit S5abi.restored_zero_bridge S5abi.exit_codes_equal S5abi.stdout_equal S5abi.stderr_equal S5abi.spec_deps_equal S5abi.spec_deps_nonempty S5abi.tree_equal S5abi.lock_unchanged S5abi.compat_exit_zero S5abi.cpu_measured S5abi.rss_measured S5abi.io_read_measured],
+    "S6"    => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
+    "S6d"   => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.hit_observed S6d.exit_codes_equal S6d.stdout_equal S6d.stderr_equal S6d.spec_deps_equal S6d.tree_equal S6d.lock_unchanged S6d.compat_exit_zero S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
+    "S7"    => %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
+    "S8"    => %w[S8.cold_install_wrote_root S8.nochange_no_rewrite S8.nochange_write_lower_bound S8.io_measured S8.cpu_measured S8.rss_measured S8.io_read_measured],
   }
 end
 
@@ -117,7 +119,7 @@ private def expected_expectation(assertion_id : String) : String
   known_gap_id?(assertion_id) ? "known_gap" : "pass"
 end
 
-# Builds a full seventeen-scenario report. By default every pass assertion is green
+# Builds a full eighteen-scenario report. By default every pass assertion is green
 # and both S5d known_gap assertions are red. Knobs inject one breach at a time.
 # The top-level summary block is recomputed from the same assertions, so a knob
 # that only edits the summary (summary_passed / top_passed / drop_known_gaps)
@@ -187,7 +189,7 @@ private def profile_272_known_gaps : Hash(String, String)
   }
 end
 
-# Builds a full seventeen-scenario report for the 2.7 profile: the six gap
+# Builds a full eighteen-scenario report for the 2.7 profile: the six gap
 # assertions are red known_gap with their fixed reasons, everything else is a
 # green pass. Knobs inject one breach: omit_reason drops the reason from the
 # assertion and its summary entry; green_gap makes one gap unexpectedly green.
@@ -227,14 +229,14 @@ private def profile_272_report(name : String,
 end
 
 describe "M9 L181 benchmark harness" do
-  it "declares all seventeen scenarios (S5 family / S6d) with N=5 and assertions" do
+  it "declares all eighteen scenarios (S5 family / S6d) with N=5 and assertions" do
     status, output, error = run_benchmark(["--list-scenarios"])
     status.success?.should be_true
     error.should eq("")
 
     matrix = JSON.parse(output).as_a
-    matrix.size.should eq(17)
-    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5x S5a S6 S6d S7 S8])
+    matrix.size.should eq(18)
+    matrix.map { |entry| entry["id"].as_s }.should eq(%w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5x S5a S5abi S6 S6d S7 S8])
     matrix.each do |scenario|
       scenario["name"].as_s.empty?.should be_false
       scenario["definition"].as_s.empty?.should be_false
@@ -516,7 +518,7 @@ describe "M9 L181 benchmark harness" do
     status.success?.should be_true
     error.should eq("")
     JSON.parse(output).as_a.map { |entry| entry["id"].as_s }.should eq(
-      %w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5x S5a S6 S6d S7 S8]
+      %w[S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5x S5a S5abi S6 S6d S7 S8]
     )
 
     status, help, error = run_benchmark(["--help"])
@@ -745,7 +747,7 @@ describe "M9 L181 benchmark harness" do
   it "passes --require-measured when a required metric is measured in at least one sample" do
     path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "require-measured-ok.json")
     FileUtils.mkdir_p(File.dirname(path))
-    # Build a minimal but fully-valid 17-scenario report with one numeric cpu_total_s.
+    # Build a minimal but fully-valid 18-scenario report with one numeric cpu_total_s.
     sample = %({"wall_s":1.0,"cpu_total_s":0.1,"cpu_user_s":0.05,"cpu_system_s":0.05,"rss_peak_kb":1024,"read_bytes":10,"write_bytes":10,"process_count":1,"ruby_process_count":0})
     scenarios = scenario_assertions.map do |sid, ids|
       entries = ids.map { |id| %({"id":"#{id}","expectation":"pass","pass":true,"detail":"ok"}) }
