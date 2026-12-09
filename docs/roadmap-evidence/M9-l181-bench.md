@@ -1235,3 +1235,43 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - S5s 的 `spec_deps` 双侧为空 `[]`（path 源安装无 installed-spec 依赖），该轴为空真比对；S5p 的 `spec_deps` 非空，为实质比对。
 - 平台仅 Windows `x64-mingw-ucrt` + Ruby 4.0.6 + collector `win32-process-sampling`；`--runs 1`，数字不构成性能声明，也未跨次比较绝对值（site 见 task-676 caveat B）。
 - 不宣称 L168/L183 通过，`docs/roadmap.md:168`/`:183` 状态未改。
+
+## task-688（2.7.2 profile 复跑，HEAD 46bde44）
+
+**命令与退出**：本机 Windows（`x64-mingw-ucrt`，Ruby 4.0.6，collector `win32-process-sampling`）执行 `$env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH; ruby script/bench_m9.rb --runs 1 --bundler-ref 2.7.2`，完整跑完（实测 59.65s），退出码 `1`，整体计数原文：`128 passed / 6 known_gap / 0 failed / 2 unexpected_pass; unmeasured: 0; overall: FAIL`（合计 136）。报告 JSON 为 `.tmp-scratch/bench-m9/bench_m9_20261209T125829Z.json`，其 `host` 字段为 `platform=x64-mingw-ucrt`、`ruby=4.0.6`、`runs=1`、`bundler_ref=2.7.2`、`git_head=46bde44562ab2d30f70a0c16877b324cc25e6852`、`collector=win32-process-sampling`；日志存 `C:\Temp\t688-bench.log`。2.7.2 lib 路径 `C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib` 跑前核实存在，未因缺 lib 失败。本轮只取证，产品代码与装具零改动。
+
+### (a) 声明 known_gap 是否齐：否（6/8 如声明，2 条实际通过）
+
+`script/bench_m9.rb:1081-1084` 的 2.7 profile 声明 8 条 known_gap。本次实际出现 6 条，detail 原文如下：
+
+- `S5d.zero_rpc`: `[{"procs" => 1, "rpc" => 9}]`
+- `S5d.zero_ruby_processes`: `[1]`
+- `S5f.fast_path_hit`: `[["fast-path: install miss (app-cache:checksum:hello-1.0.0)", "fast-path: install record (digest=1aca4b16984d nonce=8a2aa512)"]]`
+- `S5f.zero_rpc`: `[{"procs" => 1, "rpc" => 9}]`
+- `S5f.zero_ruby_processes`: `[1]`
+- `S7.checksum_rejected`: `[0]`
+
+未如声明成为 known_gap 的 2 条为 `S6d.zero_procs_rpc`、`S6d.zero_ruby_processes`：两者实际满足通过条件（procs=0、rpc=0、ruby_process_count=0、hit=true），在报告中记为 unexpected_pass（见 (b)）。因此声明的 8 条没有全部按 known_gap 出现；此为本次单次实测与 profile 声明的不一致，仅记录实测，不推断根因，跨次稳定性未验证。
+
+### (b) 超出声明的 FAIL 与 unexpected_pass
+
+- FAIL 断言：无。`failed=0`，超出声明的 FAIL 清单为空，退出码 1 与 overall FAIL 不是由 FAIL 断言驱动。
+- unexpected_pass：2 条，均属已声明的 S6d zero-* 项但实际通过，逐条原文如下：
+  - `S6d.zero_procs_rpc`: `[{"seed_exit_code" => 0, "exit_code" => 0, "compat_exit_code" => 0, "bridge" => {"procs" => 0, "rpc" => 0}, "ruby_process_count" => 0, "fast_path" => {"hit" => true, "reason" => nil, "lines" => ["fast-path: install hit (digest=73c6c8891162)", "fast-path: install record (digest=73c6c8891162 nonce=10b5fa10)"]}, "install_root_unchanged" => true, "changed_paths" => []}]`（场景 S6d）
+  - `S6d.zero_ruby_processes`: `[{"seed_exit_code" => 0, "exit_code" => 0, "compat_exit_code" => 0, "bridge" => {"procs" => 0, "rpc" => 0}, "ruby_process_count" => 0, "fast_path" => {"hit" => true, "reason" => nil, "lines" => ["fast-path: install hit (digest=73c6c8891162)", "fast-path: install record (digest=73c6c8891162 nonce=10b5fa10)"]}, "install_root_unchanged" => true, "changed_paths" => []}]`（场景 S6d）
+
+### (c) parity 轴在 2.7.2 下的实际结果（JSON 样本字段）
+
+四个场景的 parity 断言（exit/stdout/stderr/spec_deps/tree/lock）在本次 2.7.2 profile 下全部通过；计数为 passed 的部分。S6d 场景 verdict 为 FAIL 仅因上述 2 条 unexpected_pass，其 parity 断言本身通过且 `failed=0`。
+
+- S5a（13/13 PASS，hit 场景）：`exit_codes_equal` 为 `[[0, 0]]`；`stdout_equal` 两侧同为 `"Bundle complete! 1 Gemfile dependency, 3 gems now installed.\nBundled gems are installed into `./vendor/bundle`\n"`；`stderr_equal` 两侧同为 `""`；`spec_deps_equal` 两侧同为 `["runtime:hello_dep [\">= 0\".freeze]"]`（且 `spec_deps_nonempty` 通过）；`tree_equal` 两侧 map 完全相同（8 项 size:sha256 一致，如 manifest `1268:3e23a56b6a43a5537c3e3dc9797463d6fb7b67bff8b1fda91dd4ec7ce643cd18`、`gems/hello-1.0.0/lib/hello.rb` 为 `66:21fe651d82e0a8e60a6e050d23c251670b3f2c2daa809845b7c2bf42e106ad04`）；`lock_unchanged` 三个 SHA-256 同为 `2485638f41b657543c9283e43ba204ed5eba9f3269fc3f01534957d3e7e95888`；`hit_observed` 为 `hit=true`、digest `dbd36521d028`、procs=0、rpc=0。
+- S5p（13/13 PASS，measured 为 plugin-index miss）：`hit_exit=0`、`compat_exit=0`；`hit_stdout` 与 `compat_stdout` 同为 `"Bundle complete! 1 Gemfile dependency, 3 gems now installed.\nBundled gems are installed into `./vendor/bundle`\n"`；`hit_stderr=""`、`compat_stderr=""`；`tree_diff=[]`；`hit_spec_deps==compat_spec_deps==["runtime:hello_dep [\">= 0\".freeze]"]`；`seed_lock`、`hit_lock`、`compat_lock` 同为 `2485638f41b657543c9283e43ba204ed5eba9f3269fc3f01534957d3e7e95888`。
+- S5s（13/13 PASS，measured 为 record miss）：`hit_exit=0`、`compat_exit=0`；两侧 stdout 同为 `"Bundle complete! 1 Gemfile dependency, 3 gems now installed.\nBundled gems are installed into `./vendor/bundle`\n"`、stderr 同为 `""`；`tree_diff=[]`；`hit_spec_deps==compat_spec_deps==[]`（双侧为空，该轴为空真比对）；`seed_lock`、`hit_lock`、`compat_lock` 同为 `4d2c23746b572a1a650d44879d611f97da6e258f4745980838359b302e64c594`。
+- S6d（parity 通过，场景因 unexpected_pass 记 FAIL）：`seed_exit_code=0`、`exit_code=0`、`compat_exit_code=0`；`hit_stdout` 与 `compat_stdout` 同为 `"Bundle complete! 1 Gemfile dependency, 2 gems now installed.\nBundled gems are installed into `./vendor/bundle`\n"`；`stderr_equal` 两侧同为 `""`；`tree_diff=[]`、`changed_paths=[]`、`install_root_unchanged=true`；`hit_spec_deps==compat_spec_deps==[]`（双侧为空，该轴为空真比对）；`seed_lock`、`hit_lock`、`compat_lock` 同为 `f717c129c405921b8c91fd0f73babd6c34d20e8c681c52264122c913487d613b`；`bridge={"procs" => 0, "rpc" => 0}`、`ruby_process_count=0`、digest `73c6c8891162`。
+
+### (d) 结论边界
+
+- 不宣称 L168/L183 通过；`docs/roadmap.md` 状态未改。
+- 跨 ABI 仍未验证。
+- Windows 本机单次 `--runs 1` 非性能声明；表中耗时/CPU/RSS/IO 仅为本次单次采样记录，不作跨次、跨机性能比较。
+- 本节只记录 2.7.2 profile 在 HEAD `46bde44` 的一次实测证据：6 条声明 known_gap 如期出现、S6d 2 条声明项实际通过（unexpected_pass）、4 个 parity 场景断言通过、无 FAIL 断言；整体退出码 1 的原因是 unexpected_pass，而非失败断言。profile 声明与本次 S6d 实测的不一致未在本轮修正（只取证，不修产品、不改装具），待后续裁断。
