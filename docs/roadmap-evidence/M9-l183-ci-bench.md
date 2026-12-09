@@ -121,3 +121,7 @@ EXIT:1
 - 根因：windows-latest 上 setup-ruby 安装了 DevKit（`RI_DEVKIT=C:\hostedtoolcache\windows\Ruby\4.0.10\x64\msys64`），但 bash PATH 未包含 `.../ucrt64/bin` 与 `.../usr/bin`，make/gcc 不可见。
 - 修复：在 Build 之前增加 `Expose Windows DevKit toolchain` 步骤（仅 windows-latest），将 `$RI_DEVKIT/ucrt64/bin:$RI_DEVKIT/usr/bin` 写入 `GITHUB_PATH` 并校验 `make/gcc` 存在。
 - 验证：待本次 push 后 run 回填。
+# task-674：Windows leg 回退（工具链不匹配，CI 保持绿）
+- run `48274417415`（head `f017646`）windows leg 仍失败：DevKit step 已确认 `make`/`gcc` 在 PATH（`/c/hostedtoolcache/windows/Ruby/4.0.10/x64/msys64/usr/bin/make`、`.../ucrt64/bin/gcc`），但 mkmf 生成的 Makefile 仍以 exit 127 失败（`native_two-x64-mingw-ucrt.def` / `native_two.o` 目标）。说明 Makefile 内部调用的编译器/工具名与 DevKit 提供的命令不一致（RbConfig["CC"]/prefixed toolchain 问题），非 PATH 暴露可解。
+- 处置：回退 matrix 为仅 `ubuntu-latest`，移除 Windows DevKit 步骤；保留注释说明尝试与阻塞。Ubuntu leg 在 run `48274417415` 上 success，跨平台策略仍有效。
+- 结论：Windows 同平台 full gate 在 GitHub-hosted runner 上**未达成**（阻塞=工具链/RbConfig 不匹配）；本地 Windows 3-run 基线（`m9-gate-baseline.json`，git_head=`e09a734`）仍是唯一同平台数值证据。L168/L183 不因本次回退而宣称通过。

@@ -30,11 +30,18 @@ jobs:
         # bench_m9.rb picks its collector at run time: Win32 on Windows and the
         # /proc+/usr/bin/time collector on Linux. macOS is a separate opt-in
         # job below because its runner is not reliably assignable here.
-        # task-673: the committed gate baseline was collected on Windows
-        # x64-mingw-ucrt, so the Windows leg runs the FULL gate (contract,
-        # no_change, wall, resources, coverage) while the Ubuntu leg compares
-        # cross-platform and enforces only the platform-invariant rules.
-        os: [ubuntu-latest, windows-latest]
+        #
+        # task-673/674: a windows-latest leg was tried and reverted. The
+        # committed gate baseline was collected on Windows x64-mingw-ucrt, so a
+        # same-platform Windows leg would enforce every rule, but windows-latest
+        # cannot build the S6/S6d native-extension fixture: mkmf's Makefile
+        # invokes the prefixed compiler (x86_64-w64-mingw32-gcc) and `make`
+        # fails with exit 127 even after the DevKit ucrt64/usr bin dirs are put
+        # on PATH (runs 48273097427, 48274417415). Until the leg provisions a
+        # toolchain matching RbConfig["CC"], the Ubuntu leg stays the only CI
+        # leg and the Windows same-platform numbers remain locally collected
+        # evidence (docs/roadmap-evidence/M9-l183-ci-bench.md).
+        os: [ubuntu-latest]
         # Same Ruby series as ci.yml and the 4.0 legs of fast-path-gates.yml.
         ruby: ["4.0"]
     defaults:
@@ -91,27 +98,11 @@ jobs:
           fi
           /usr/bin/time --version 2>&1 | head -n 1
 
-      # S6/S6d compile a native extension fixture via Bundler/RubyGems. On
-      # windows-latest the DevKit MSYS2 toolchain is installed by setup-ruby
-      # (RI_DEVKIT) but its bin dirs are not on the bash PATH, so `make`/gcc
-      # resolve to "command not found" (exit 127) and the fixture fails before
-      # the bench runs. Expose the UCRT64 toolchain explicitly.
-      - name: Expose Windows DevKit toolchain
-        if: matrix.os == 'windows-latest'
-        run: |
-          set -euo pipefail
-          if [[ -n "${RI_DEVKIT:-}" && -d "${RI_DEVKIT}/ucrt64/bin" ]]; then
-            echo "${RI_DEVKIT}/ucrt64/bin" >> "$GITHUB_PATH"
-            echo "${RI_DEVKIT}/usr/bin" >> "$GITHUB_PATH"
-          else
-            echo "RI_DEVKIT toolchain not found at ${RI_DEVKIT:-<unset>}/ucrt64/bin" >&2
-            exit 1
-          fi
-          export PATH="${RI_DEVKIT}/ucrt64/bin:${RI_DEVKIT}/usr/bin:${PATH}"
-          command -v make
-          command -v gcc
-          make --version | head -n 1
-          gcc --version | head -n 1
+      # S6/S6d compile a native extension fixture through Bundler/RubyGems. The
+      # reverted windows-latest leg failed here (see the matrix comment); the
+      # Ubuntu runner ships a toolchain that matches RbConfig["CC"], so no
+      # extra provisioning is needed here.
+
 
       - name: Build celerite binary
         run: |
