@@ -215,8 +215,8 @@ module BenchM9
     {
       id: "S6d",
       name: "default-path no-change native extension install",
-      definition: "native-extension project (S6 fixture): cold seed install, then a no-change install under the real product default; L168 gate requires 0 Ruby / 0 RPC on the no-change install and unchanged install-tree content",
-      assertions: %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
+      definition: "native-extension project (S6 fixture): cold seed install, then a no-change install under the real product default; L168 gate requires 0 Ruby / 0 RPC on the no-change install and unchanged install-tree content, and the cache-reuse axes (exit code, normalized stdout/stderr, installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256) must match a compatibility-path run (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same seeded directory",
+      assertions: %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.hit_observed S6d.exit_codes_equal S6d.stdout_equal S6d.stderr_equal S6d.spec_deps_equal S6d.tree_equal S6d.lock_unchanged S6d.compat_exit_zero S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -2566,6 +2566,12 @@ module BenchM9
       files.keys.sort.to_h { |path| [path, "#{files[path]["bytes"]}:#{files[path]["sha256"]}"] }
     end
 
+    # task-676: relative paths whose content identity differs between two
+    # size:sha256 maps; the union of keys also catches files added or removed.
+    def tree_content_diff(left, right)
+      (left.keys | right.keys).sort.reject { |path| left[path] == right[path] }
+    end
+
     def run_s6(scenario)
       if @native_error
         samples = []
@@ -2604,6 +2610,14 @@ module BenchM9
     # second no-change install under the real product default (no fast-path env
     # override). A miss is not relaxed: the miss reason stays in the detail and
     # the assertion fails, so the residual gap is recorded as-is.
+    #
+    # task-676: after the default-path run the same seeded directory is installed
+    # once more with CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0. That
+    # compatibility run is the reference for the roadmap's cache-reuse sentence
+    # on a native-extension project: exit code, normalized stdout/stderr,
+    # installed-spec dependencies, install-tree size:sha256 and Gemfile.lock
+    # SHA-256 must be identical, so a hit cannot silently change the result.
+    # vendor/cache is dropped after the seed mirroring task-647/run_s5_compat, so hit and compat face the same cache state.
     def run_s6d(scenario)
       if @native_error
         samples = []
@@ -2617,6 +2631,8 @@ module BenchM9
       @runs.times do |index|
         dir = copy_tree(@native_base, format("s6d-%02d", index + 1))
         seed = capture(install_command, chdir: dir, env: install_env(dir, toolchain: true), label: "S6d seed #{index + 1}")
+        seed_lock = lock_digest(lock_path(dir))
+        FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
         before = tree_snapshot(File.join(dir, "vendor", "bundle"))
         # The debug switch only turns on the `fast-path:` diagnostic lines; it
         # does not enable or disable the path itself, so this sample still
@@ -2624,6 +2640,16 @@ module BenchM9
         measured_env = install_env(dir, toolchain: true).merge("CELERITE_FAST_PATH_DEBUG" => "1")
         sample = measure("S6d", index, install_command, chdir: dir, env: measured_env)
         after = tree_snapshot(File.join(dir, "vendor", "bundle"))
+        hit_lock = lock_digest(lock_path(dir))
+        hit_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat = measure(
+          "S6d", @runs + index, install_command,
+          chdir: dir,
+          env: install_env(dir, toolchain: true).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+        )
+        compat_lock = lock_digest(lock_path(dir))
+        compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
         sample["seed_exit_code"] = seed[:status]
         sample["bridge"] = bridge_stats(sample["stderr"])
         sample["fast_path"] = fast_path_report(sample["stderr"])
@@ -2634,16 +2660,40 @@ module BenchM9
         sample["tree_digest_after"] = after["digest"]
         sample["tree_files_before"] = before["file_count"]
         sample["tree_files_after"] = after["file_count"]
+        sample["compat_exit_code"] = compat["exit_code"]
+        sample["hit_stdout_normalized"] = BenchM9.normalize_compat_stdout(sample["stdout"].to_s)
+        sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["hit_stderr_normalized"] = BenchM9.normalize_compat_stderr(sample["stderr"].to_s)
+        sample["compat_stderr_normalized"] = BenchM9.normalize_compat_stderr(compat["stderr"].to_s)
+        sample["hit_tree"] = tree_size_sha_map(after)
+        sample["compat_tree"] = compat_tree
+        sample["hit_spec_deps"] = hit_specs
+        sample["compat_spec_deps"] = compat_specs
+        sample["seed_lock_sha256"] = seed_lock
+        sample["hit_lock_sha256"] = hit_lock
+        sample["compat_lock_sha256"] = compat_lock
         samples << sample
       end
       exits_match = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 && sample["timed_out"] != true }
       zero_procs_rpc = samples.all? { |sample| sample["bridge"]["procs"] == 0 && sample["bridge"]["rpc"] == 0 }
       zero_ruby = samples.all? { |sample| sample["ruby_process_count"] == 0 }
       unchanged = samples.all? { |sample| sample["install_root_unchanged"] }
+      hits = samples.all? { |sample| sample["fast_path"]["hit"] }
+      exit_codes_equal = samples.all? { |sample| sample["exit_code"] == sample["compat_exit_code"] }
+      stdout_equal = samples.all? { |sample| sample["hit_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      stderr_equal = samples.all? { |sample| sample["hit_stderr_normalized"] == sample["compat_stderr_normalized"] }
+      specs_equal = samples.all? { |sample| sample["hit_spec_deps"] == sample["compat_spec_deps"] }
+      trees_equal = samples.all? { |sample| tree_content_diff(sample["hit_tree"], sample["compat_tree"]).empty? }
+      locks_equal = samples.all? do |sample|
+        sample["seed_lock_sha256"] == sample["hit_lock_sha256"] &&
+          sample["hit_lock_sha256"] == sample["compat_lock_sha256"]
+      end
+      compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
       miss_details = samples.map do |sample|
         {
           "seed_exit_code" => sample["seed_exit_code"],
           "exit_code" => sample["exit_code"],
+          "compat_exit_code" => sample["compat_exit_code"],
           "bridge" => sample["bridge"],
           "ruby_process_count" => sample["ruby_process_count"],
           "fast_path" => sample["fast_path"],
@@ -2651,11 +2701,33 @@ module BenchM9
           "changed_paths" => sample["changed_paths"],
         }
       end.inspect
+      parity_details = samples.map do |sample|
+        {
+          "hit_exit" => sample["exit_code"],
+          "compat_exit" => sample["compat_exit_code"],
+          "hit_stdout" => sample["hit_stdout_normalized"],
+          "compat_stdout" => sample["compat_stdout_normalized"],
+          "tree_diff" => tree_content_diff(sample["hit_tree"], sample["compat_tree"]).first(8),
+          "hit_spec_deps" => sample["hit_spec_deps"],
+          "compat_spec_deps" => sample["compat_spec_deps"],
+          "seed_lock" => sample["seed_lock_sha256"],
+          "hit_lock" => sample["hit_lock_sha256"],
+          "compat_lock" => sample["compat_lock_sha256"],
+        }
+      end.inspect
       assertions = [
         assertion("S6d.exit_zero", "seed cold install and no-change install both exit 0", exits_match, samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
         assertion("S6d.zero_procs_rpc", "default-path no-change native extension install performs 0 bridge procs / 0 RPC (L168)", zero_procs_rpc, miss_details),
         assertion("S6d.zero_ruby_processes", "default-path no-change native extension install spawns 0 Ruby processes (L168)", zero_ruby, miss_details),
         assertion("S6d.install_root_unchanged", "install tree content SHA-256 digest is identical to the post-seed install (no files changed)", unchanged, miss_details),
+        assertion("S6d.hit_observed", "the measured default-environment native install hit the fast path", hits, samples.map { |sample| sample["fast_path"] }.inspect),
+        assertion("S6d.exit_codes_equal", "hit and compat native installs exit with the same code", exit_codes_equal, parity_details),
+        assertion("S6d.stdout_equal", "hit and compat native stdout match after bridge/fast-path/cache lines are removed", stdout_equal, parity_details),
+        assertion("S6d.stderr_equal", "hit and compat native stderr match after bridge/fast-path/cache lines are removed", stderr_equal, samples.map { |sample| { "hit" => sample["hit_stderr_normalized"], "compat" => sample["compat_stderr_normalized"] } }.inspect),
+        assertion("S6d.spec_deps_equal", "installed-spec dependency names and requirements match for the native project", specs_equal, parity_details),
+        assertion("S6d.tree_equal", "install-tree content (size:sha256 per relative path) matches after the compat run", trees_equal, parity_details),
+        assertion("S6d.lock_unchanged", "Gemfile.lock SHA-256 is identical before the hit and after the compat run", locks_equal, parity_details),
+        assertion("S6d.compat_exit_zero", "the compatibility-path native install exits 0", compat_zero, samples.map { |sample| sample["compat_exit_code"] }.inspect),
       ]
       assertions.concat(resource_assertions("S6d", samples))
       notes = samples.each_with_index.filter_map do |sample, index|
