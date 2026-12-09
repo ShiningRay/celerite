@@ -30,7 +30,11 @@ jobs:
         # bench_m9.rb picks its collector at run time: Win32 on Windows and the
         # /proc+/usr/bin/time collector on Linux. macOS is a separate opt-in
         # job below because its runner is not reliably assignable here.
-        os: [ubuntu-latest]
+        # task-673: the committed gate baseline was collected on Windows
+        # x64-mingw-ucrt, so the Windows leg runs the FULL gate (contract,
+        # no_change, wall, resources, coverage) while the Ubuntu leg compares
+        # cross-platform and enforces only the platform-invariant rules.
+        os: [ubuntu-latest, windows-latest]
         # Same Ruby series as ci.yml and the 4.0 legs of fast-path-gates.yml.
         ruby: ["4.0"]
     defaults:
@@ -91,7 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           shards build
-          ./bin/celerite --version
+          if [[ -x ./bin/celerite ]]; then ./bin/celerite --version; else ./bin/celerite.exe --version; fi
 
       # bench_m9.rb runs every scenario and prints the assertion summary,
       # `contract.satisfied`, and the JSON report path. Its exit status is
@@ -124,14 +128,16 @@ jobs:
           echo "report=${report}"
           ruby script/bench_m9.rb --evaluate "${report}"
 
-      # task-671: the committed baseline
+      # task-671/673: the committed baseline
       # (docs/roadmap-evidence/bench/m9-gate-baseline.json) was collected on
-      # Windows x64-mingw-ucrt. contract known_gap counts, wall medians and
-      # rss/read/write medians are all platform-dependent measurements on this
-      # Ubuntu leg, so `--gate-cross-platform` enforces only the
-      # platform-invariant rules (no_change ordering + scenario coverage). The
-      # skipped rules still print visible `SKIP (cross-platform: ...)` lines
-      # naming both platforms. Never fake a cross-platform comparison as real.
+      # Windows x64-mingw-ucrt. On the Ubuntu leg contract known_gap counts,
+      # wall medians and rss/read/write medians are platform-dependent
+      # measurements, so `--gate-cross-platform` enforces only the
+      # platform-invariant rules (no_change ordering + scenario coverage) and
+      # the skipped rules print visible `SKIP (cross-platform: ...)` lines
+      # naming both platforms. On the Windows leg every rule is enforced
+      # against the same-platform baseline. Never fake a cross-platform
+      # comparison as real.
       - name: Gate M9 bench report against baseline
         if: always()
         run: |
@@ -142,8 +148,13 @@ jobs:
             exit 1
           fi
           echo "gate report=${report}"
-          ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
-            --report "${report}" --gate-cross-platform
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
+              --report "${report}" --gate-cross-platform
+          else
+            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
+              --report "${report}"
+          fi
 
       - name: Upload M9 bench artifacts
         if: always()

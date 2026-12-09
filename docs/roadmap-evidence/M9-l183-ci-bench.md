@@ -103,8 +103,16 @@ EXIT:1
 - 修正：两腿（ubuntu 与 macOS）`--require-measured` 由 `wall_s,cpu_total_s,rss_peak_kb` 改为 `wall_s,cpu_user_s,cpu_system_s,rss_peak_kb`，并在 workflow 注释中写明 macOS-only 的 `cpu_total_s` 语义。
 - 附注：该 run 的 artifact 警告 `No files were found with the provided path: .tmp-m9bench/` 仍存在（evaluate/gate 步骤能读到同一路径的报告），属 upload 步骤的路径解析问题，待下一次 run 复核。
 
+## task-673：Windows 同平台全门禁
+
+- `.github/workflows/m9-bench.yml`：matrix 增加 `windows-latest`（与 `ubuntu-latest` 并行）。Windows leg 对 Windows 采集的基线执行**完整** gate（contract/no_change/wall/resources/coverage 全部强制，无 `--gate-cross-platform`）；Ubuntu leg 维持跨平台策略（仅 no_change/coverage 强制，其余 SKIP 并点名两侧平台）。macOS 仍 dispatch-only。
+- 理由：基线 `docs/roadmap-evidence/bench/m9-gate-baseline.json` 为 Windows x64-mingw-ucrt 3-run 产物；同平台 Windows CI 可给出平台相关规则（wall/resources/contract known_gap）的真实证据，补 L168/L183 “缺 CI/同平台证据” 的一部分；跨平台数值比较仍不伪造。
+- `--require-measured` 仍为 `wall_s,cpu_user_s,cpu_system_s,rss_peak_kb`：Win32/Linux 采集器报告 user/system 拆分；macOS ps 采集器报告 `cpu_total_s`（macOS leg 为 dispatch-only，若启用需单独确认指标键）。
+- 未验证：本次 push 后的 Windows/Ubuntu 实跑结果待回填。
+
 ## CI run 结论
 
 - run `48264034209`（head `3af509c`）：失败，原因见「首跑复盘」；已用 `--gate-cross-platform` 修正。
 - run `48267652239`（head `7eeb190`）：gate 转绿，但 contract 步骤因 macOS-only 的 `cpu_total_s` 要求失败；已改 `--require-measured` 列表。
-- 修正后的 run 待 push 后回填（`gh run list --workflow m9-bench.yml --limit 3`）。
+- run `48269909825`（head `06ac8f1`）：success（ubuntu gate PASS + 跨平台 SKIP 可见）。
+- task-673（Windows 同平台 gate）run 待 push 后回填。
