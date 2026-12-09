@@ -251,6 +251,13 @@ EXIT:1
 | 空白 | `git diff --check` | 空输出，exit 0 |
 | 改动面 | `git diff --stat` | `.github/workflows/m9-bench.yml` 20/4（改后仅此文件 + 本证据文档） |
 
-### dispatch 实测结果（提交后回填）
+### dispatch 实测结果（run `48348175515`，head `088c132ef8d5ec6ac8e0a460b174964752bf5cd9`）
 
-- 待 `gh workflow run m9-bench.yml --ref main` 后回填：run id、head sha、macOS job id、conclusion、各 step 结论、`Run M9 bench contract` 的 passed/known_gap/failed/unmeasured 计数、Evaluate 结论、Gate（`--gate-cross-platform` 对 Windows 基线）结论、artifact 名与大小。若 macOS 腿仍失败，抓注解原文与关键日志行如实登记。
+- 触发：`gh workflow run m9-bench.yml --ref main`（`write_baseline`/`gate_against` 未设，取默认），2026-12-09T16:22:24Z。run 整体 conclusion=**success**。
+- macOS job `macos-15 / Ruby 4.0 (dispatch only)`（job id `148461007750`）：started `2026-12-09T16:29:16Z`、completed `16:30:58Z`，conclusion=**success**，全部 13 步（Set up job/Checkout/Install Crystal/Install Ruby/Prepare reference Bundlers/Record toolchain versions/Build celerite binary/Run M9 bench contract/Evaluate/Gate/Upload/Post Checkout/Complete job）均 success。**标签修复生效：runner 正常分配，`macos-15` 不再秒取消。**
+- runner 环境：macOS 15.8.2（24H232），镜像 `macos-15-arm64` 20261130.0572.1，`arm64-darwin24`；ruby 4.0.10（arm64-darwin24）、Crystal 1.22.3 [3462c0774]。
+- `Run M9 bench contract`：`assertions: 118 passed / 18 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。known_gap 含每场景 +1 条（macOS 采集器无 cpu_user/cpu_system/IO 分解，属已声明 capability）及 `S8.nochange_write_lower_bound`、`S8.io_measured` unmeasured 两条。**task-694 的 `--require-measured wall_s,cpu_total_s,rss_peak_kb` 在真机 macOS 上首验通过**（`cpu_total_s`/`rss_peak_kb` 依赖 `window_saw_root?`，此次非 nil）。
+- `Evaluate M9 bench report`：`evaluate: PASS (m9-bench-out/bench_m9_20261209T163051Z.json; passed=118 known_gap=18 failed=0 unexpected_pass=0 unmeasured=0)`。
+- `Gate M9 bench report against baseline`（`--gate-cross-platform` 对 Windows 基线）：`gate contract: SKIP (cross-platform: report arm64-darwin24 vs baseline x64-mingw-ucrt)`、`gate no_change: PASS S5d 0.2276s <= S4 0.3966s (0.574x); S5l 0.0611s <= S1 0.3523s (0.173x)`、`gate wall: SKIP (...)`、`gate resources: SKIP (...)`、`gate coverage: PASS all 16 baseline scenarios present`、**`gate: PASS (0 violations, 3 skipped rules)`**。
+- artifact：**`m9-bench-macos-15-ruby-4.0`**，469531 bytes（含 `m9-bench-out/` 报告）。同 run ubuntu artifact `m9-bench-ubuntu-latest-ruby-4.0` 1602774 bytes（ubuntu leg `148461007064` 亦 success，既有 Linux 路径）。
+- 边界：**macOS 真机绿工件首次取得**（task-694/696/697 链条闭环）；但 gate 为跨平台策略（3 规则 SKIP），macOS 同平台全量 gate 仍未跑；L168/L183 是否因此宣称通过，由首辅裁断，本节不自行宣称。
