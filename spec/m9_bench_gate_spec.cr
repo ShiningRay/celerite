@@ -17,6 +17,10 @@ require "json"
 # report instead of running the bench, `--gate-skip-wall` renders the wall
 # rule as an explicit SKIP (cross-platform), first-class `--report` without
 # `--gate` is rejected, and the fresh-run path enforces `--require-measured`.
+# task-684 additions: `--write-baseline` is mutually exclusive with
+# --evaluate/--gate/--report and is listed in --help. The real write path
+# needs a fresh bench run, so it is deliberately NOT exercised here (specs
+# never run the bench); see docs/roadmap-evidence/M9-l183-ci-bench.md.
 
 private def gate_root
   File.expand_path("..", __DIR__)
@@ -337,5 +341,32 @@ describe "M9 bench gate (task-666)" do
     resources = gate_rule(rules, "resources")
     resources["pass"].as_bool.should(be_false)
     resources["detail"].as_s.should contain("S1.rss_peak_kb missing but not declared unmeasured")
+  end
+
+  it "rejects --write-baseline combined with --gate (no bench run)" do
+    baseline = gate_baseline(gate_full_scenarios)
+    gate_with_saved_reports(bench_report_with_saved_gate_passing, baseline) do |_report_path, baseline_path|
+      target = File.join(Dir.tempdir, "wb-#{Random::Secure.hex(4)}.json")
+      stdout, stderr, _, code = gate_run_cli(["--gate", baseline_path, "--write-baseline", target])
+      code.should(eq(1), stderr)
+      stderr.should contain("--write-baseline cannot be combined")
+      File.exists?(target).should(be_false)
+      {stdout, stderr, code}
+    end
+  end
+
+  it "lists --write-baseline in help and rejects it combined with --report" do
+    stdout, stderr, _, code = gate_run_cli(["--help"])
+    code.should(eq(0), stderr)
+    stdout.should contain("--write-baseline")
+    gate_with_saved_reports(bench_report_with_saved_gate_passing, "{}") do |report_path, _baseline_path|
+      target = File.join(Dir.tempdir, "wb-#{Random::Secure.hex(4)}.json")
+      stdout2, stderr2, _, code2 = gate_run_cli(["--report", report_path, "--write-baseline", target])
+      code2.should(eq(1), stderr2)
+      stderr2.should contain("--write-baseline cannot be combined")
+      File.exists?(target).should(be_false)
+      {stdout2, stderr2, code2}
+    end
+    {stdout, stderr, code}
   end
 end

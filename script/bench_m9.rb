@@ -3624,6 +3624,7 @@ module BenchM9
       bundler_ref: DEFAULT_BUNDLER_REF,
       require_measured: [],
       gate: nil,
+      write_baseline: nil,
       gate_report: nil,
       gate_skip_wall: false,
       gate_cross_platform: false,
@@ -3649,6 +3650,8 @@ module BenchM9
         options[:require_measured].concat(raw.split(","))
       when "--gate"
         options[:gate] = File.expand_path(argv.shift.to_s)
+      when "--write-baseline"
+        options[:write_baseline] = argv.shift.to_s
       when "--report"
         options[:gate_report] = File.expand_path(argv.shift.to_s)
       when "--gate-skip-wall"
@@ -3682,6 +3685,7 @@ module BenchM9
             --require-measured M  evaluate fails when metric M has no Numeric sample in any scenario
                                   (comma-separated list accepted; default: no gate)
             --gate PATH           fail when the fresh/evaluated report regresses vs baseline PATH
+            --write-baseline PATH after a normal run, also save this run's report JSON to PATH as a baseline
             --report PATH         (with --gate) gate against a saved report instead of running the bench
             --gate-skip-wall      omit cross-platform wall budgeting explicitly (prints a visible SKIP)
             --gate-cross-platform enforces only platform-invariant gate rules (contract/wall/resources print SKIP)
@@ -3700,6 +3704,15 @@ module BenchM9
     end
     raise ArgumentError, "unexpected arguments: #{positional.join(" ")}" unless positional.empty?
     raise ArgumentError, "--runs must be positive" unless options[:runs].positive?
+
+    # task-684: --write-baseline is a fresh-run mode. It is mutually exclusive
+    # with the saved-report modes; combining it would either skip the fresh
+    # run that produces the baseline or gate a run that its caller clearly
+    # asked to record instead of enforce.
+    if options[:write_baseline] && (evaluate_path || options[:gate] || options[:gate_report])
+      warn "--write-baseline cannot be combined with --evaluate/--gate/--report"
+      return 1
+    end
 
     # task-669: `--report` exists so CI can gate the artifact an earlier step
     # produced. Without `--gate` it has no comparison target and must not fall
@@ -3750,7 +3763,7 @@ module BenchM9
     end
 
     runner_options = options.reject do |key, _value|
-      %i[require_measured gate gate_report gate_skip_wall gate_cross_platform gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
+      %i[require_measured gate write_baseline gate_report gate_skip_wall gate_cross_platform gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
     end
     runner = Runner.new(**runner_options)
     status = runner.run
@@ -3770,6 +3783,19 @@ module BenchM9
                              skip_wall: options[:gate_skip_wall],
                             cross_platform: options[:gate_cross_platform])
       status = 1 unless gate_status.zero?
+    end
+    if options[:write_baseline]
+      # task-684: a baseline artifact must be the fresh report exactly as the
+      # run produced it (host/assertions/scenarios uncut), in LF with no BOM,
+      # so later same-platform gate runs can consume it directly.
+      baseline_path = File.expand_path(options[:write_baseline])
+      FileUtils.mkdir_p(File.dirname(baseline_path))
+      payload = JSON.pretty_generate(runner.report)
+      # "wb" (not text mode) so pretty_generate's LF stays LF on Windows too.
+      File.open(baseline_path, "wb") { |file| file.write(payload) }
+      git_head = runner.report.dig("host", "git_head") || "unknown"
+      puts "baseline: wrote #{baseline_path} (#{payload.bytesize} bytes, " \
+           "scenarios=#{Array(runner.report["scenarios"]).size}, git_head=#{git_head})"
     end
     status
   rescue AssertionError => error

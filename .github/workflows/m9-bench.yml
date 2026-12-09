@@ -8,6 +8,17 @@ name: M9 bench contract
 
 on:
   workflow_dispatch:
+    # task-684: `write_baseline` runs the bench once and stores the fresh
+    # report as m9-bench-out/m9-gate-baseline.json instead of enforcing
+    # --evaluate/--gate. The uploaded artifact is reviewed by hand and, if
+    # accepted, committed under docs/roadmap-evidence/bench/; only after
+    # that may a follow-up task switch that leg from --gate-cross-platform
+    # to the same-platform full gate. This mode never changes gate policy.
+    inputs:
+      write_baseline:
+        description: "write a same-platform gate baseline instead of enforcing"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -120,17 +131,30 @@ jobs:
       # macOS-only key made run 48267652239 fail on Linux with
       # `evaluate: FAIL missing required measured metrics: cpu_total_s` even
       # though cpu_user_s/cpu_system_s were measured (log: S1 0.210/0.040).
+      #
+      # task-684: in write_baseline mode the fresh report is ALSO saved as
+      # m9-bench-out/m9-gate-baseline.json (inside the already-uploaded
+      # m9-bench-out/ artifact); Evaluate/Gate below are skipped. Push runs
+      # never set the input, so the command there is unchanged.
       - name: Run M9 bench contract
+        env:
+          WRITE_BASELINE: ${{ inputs.write_baseline }}
         run: |
           set -euo pipefail
+          extra_args=""
+          if [[ "${WRITE_BASELINE}" == "true" ]]; then
+            extra_args="--write-baseline m9-bench-out/m9-gate-baseline.json"
+          fi
           ruby script/bench_m9.rb --runs 3 --artifact-dir m9-bench-out \
-            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
+            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb ${extra_args}
 
       # The task asks for the `--evaluate` form as well. `--evaluate PATH` is a
       # separate mode that re-checks a saved report, so it is run here against
       # the report produced by the step above.
+      # task-684: skipped only in write_baseline mode; `always()` is kept so
+      # push runs behave exactly as before (including after a failed bench).
       - name: Evaluate M9 bench report
-        if: always()
+        if: ${{ always() && inputs.write_baseline != true }}
         run: |
           set -euo pipefail
           report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
@@ -151,8 +175,9 @@ jobs:
       # naming both platforms. On the Windows leg every rule is enforced
       # against the same-platform baseline. Never fake a cross-platform
       # comparison as real.
+      # task-684: skipped only in write_baseline mode (see Evaluate step).
       - name: Gate M9 bench report against baseline
-        if: always()
+        if: ${{ always() && inputs.write_baseline != true }}
         run: |
           set -euo pipefail
           report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
@@ -173,7 +198,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: m9-bench-${{ matrix.os }}-ruby-${{ matrix.ruby }}
+          # task-684: in write_baseline mode the artifact carries the fresh
+          # baseline instead of enforcement output, so it gets its own name;
+          # push runs (no input) evaluate to the historical name unchanged.
+          name: ${{ inputs.write_baseline == true && format('m9-bench-baseline-{0}-ruby-{1}', matrix.os, matrix.ruby) || format('m9-bench-{0}-ruby-{1}', matrix.os, matrix.ruby) }}
           path: |
             m9-bench-out/
           if-no-files-found: error
