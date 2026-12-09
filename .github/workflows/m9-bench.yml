@@ -97,11 +97,17 @@ jobs:
       # `contract.satisfied`, and the JSON report path. Its exit status is
       # already the contract verdict (0 only when the report passes), and the
       # contract flag is printed below so a red leg still records the verdict.
+      #
+      # `cpu_total_s` is macOS-only (the ps sampler reports combined CPU); the
+      # Linux and Win32 collectors report the user/system split. Requiring the
+      # macOS-only key made run 48267652239 fail on Linux with
+      # `evaluate: FAIL missing required measured metrics: cpu_total_s` even
+      # though cpu_user_s/cpu_system_s were measured (log: S1 0.210/0.040).
       - name: Run M9 bench contract
         run: |
           set -euo pipefail
           ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-m9bench \
-            --require-measured wall_s,cpu_total_s,rss_peak_kb
+            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
 
       # The task asks for the `--evaluate` form as well. `--evaluate PATH` is a
       # separate mode that re-checks a saved report, so it is run here against
@@ -205,7 +211,7 @@ jobs:
         run: |
           set -euo pipefail
           ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-m9bench \
-            --require-measured wall_s,cpu_total_s,rss_peak_kb
+            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
 
       - name: Evaluate M9 bench report
         if: always()

@@ -95,7 +95,16 @@ $ ruby script/bench_m9.rb --report <tmp-copy-of-baseline>
 EXIT:1
 ```
 
+## run `48267652239`（head `7eeb190`，`--gate-cross-platform` 首验）
+
+- gate 步骤全绿（`ubuntu-latest / Ruby 4.0`）：`gate contract: SKIP (cross-platform: report x86_64-linux vs baseline x64-mingw-ucrt)`、`gate no_change: PASS S5d 0.1011s <= S4 0.2531s (0.399x); S5l 0.0507s <= S1 0.3022s (0.168x)`、`gate wall: SKIP (...)`、`gate resources: SKIP (...)`、`gate coverage: PASS all 16 baseline scenarios present`、`gate: PASS (0 violations, 3 skipped rules)`、`evaluate: PASS (... passed=94 known_gap=20 failed=0 unexpected_pass=0 unmeasured=0)`。
+- 但 job 仍 failure，失败步骤是 `Run M9 bench contract`：`evaluate: FAIL missing required measured metrics: cpu_total_s`（workflow exit 1）。
+- 根因：`cpu_total_s` 只有 macOS ps 采样器会产出（`script/bench_m9.rb:735`），Linux/Win32 采集器只报告 `cpu_user_s`/`cpu_system_s` 拆分（`script/bench_m9.rb:616-617`）。日志证明 CPU 实际已测到（`S1 ... 0.210 0.040`、`S5d ... 0.040 0.010`），是 `--require-measured` 键名选错，不是缺失。
+- 修正：两腿（ubuntu 与 macOS）`--require-measured` 由 `wall_s,cpu_total_s,rss_peak_kb` 改为 `wall_s,cpu_user_s,cpu_system_s,rss_peak_kb`，并在 workflow 注释中写明 macOS-only 的 `cpu_total_s` 语义。
+- 附注：该 run 的 artifact 警告 `No files were found with the provided path: .tmp-m9bench/` 仍存在（evaluate/gate 步骤能读到同一路径的报告），属 upload 步骤的路径解析问题，待下一次 run 复核。
+
 ## CI run 结论
 
-- run `48264034209`（head `3af509c`）：失败，原因如上「首跑复盘」；已用 `--gate-cross-platform` 修正。
+- run `48264034209`（head `3af509c`）：失败，原因见「首跑复盘」；已用 `--gate-cross-platform` 修正。
+- run `48267652239`（head `7eeb190`）：gate 转绿，但 contract 步骤因 macOS-only 的 `cpu_total_s` 要求失败；已改 `--require-measured` 列表。
 - 修正后的 run 待 push 后回填（`gh run list --workflow m9-bench.yml --limit 3`）。
