@@ -1213,3 +1213,25 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - 复跑（task-676 第 2 次实跑，仅 1 次，`ruby script/bench_m9.rb --runs 1 *> C:\Temp\t679-bench.log`，JSON `.tmp-scratch/bench-m9/bench_m9_20261209T110656Z.json`）：exit 0；整体 `122 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；S6d 15/15 PASS。S6d 逐条关键数字以复跑 JSON 为准：`hit=true`、digest `d734216cd66b`、`bridge procs=0 rpc=0`、`ruby_process_count=0`、seed/hit/compat 三 lock sha 皆 `e201fddbe0e9da6bb7ca1b5ba5ddaeb309ebeaefd30c8f8b0005456e5e0efb28`、`tree_diff=[]`、`hit_spec_deps=[]`、`compat_spec_deps=[]`、install tree digest before/after 皆 `41e4fdabde20ea94a3ba56e49eb67f22881ddcd5b26227aaea608804e77f979b`、`changed_paths=[]`；wall `0.23334050038829446` s（表中位 0.2333s）、cpu user `0.078125` s、cpu system `0.171875` s、rss_peak `17444` KiB、read_bytes `1091102`、write_bytes `5033`。
 - 门禁（本机 Windows，crystal 前置 `$env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH`）：`ruby -c script/bench_m9.rb` 为 `Syntax OK`；`crystal spec spec/m9_bench_harness_spec.cr spec/m9_bench_gate_spec.cr` 为 `36 examples, 0 failures, 0 errors, 0 pending`；`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` 为 `320 claims, index up to date`；`git diff --check` 空。
 - Caveats：本节只补 L168 第 ③ 项在 native 扩展无变化安装命中后 hit 与 compat 的 parity 证据（exit code、归一化 stdout/stderr、spec deps、install-tree size:sha256、Gemfile.lock SHA-256 一致），不宣称 L168/L183 通过；平台限本机 Windows（`x64-mingw-ucrt`，Ruby 4.0.6，collector `win32-process-sampling`）；`--runs 1` 非性能声明，性能数字仅为本次单次采样记录。
+
+## task-681
+
+**背景**：`docs/roadmap.md:168` 第三句要求「缓存复用前后输出、依赖、文件内容与退出码一致」。task-676 已补 native（S6d）命中后 parity，但 plugin/source 两个结构边界场景（S5p/S5s）此前只证明「命中结构上不可能 + 正确 miss」，未比对 miss 与兼容路径的结果是否一致，属 L168 ③ 缺口。
+
+**改法**（`script/bench_m9.rb`、`spec/m9_bench_harness_spec.cr`）：
+- S5p（`run_s5_plugin_boundary`）：plugin install 后新增默认环境 seed install，记 `seed_lock`，再 `rm_rf vendor/cache`（镜像 task-647 `run_s5_compat` 与 task-676 `run_s6d` 的既定口径，使 measured 与 compat 面对同一前置状态），随后 measured（默认环境，仍结构化 miss：`fast-path: install miss (plugin-index)`）与 compat（`CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0`，同目录）比对。
+- S5s（`run_s5_source_boundary`）：在既有 seed 之后同样记 `seed_lock`、删 `vendor/cache`，再跑 measured（`fast-path: install miss (record)`）与 compat。
+- 两场景各新增 7 条断言：`exit_codes_equal`、`stdout_equal`、`stderr_equal`、`spec_deps_equal`、`tree_equal`、`lock_unchanged`、`compat_exit_zero`（归一化沿用既有 `BenchM9.normalize_compat_stdout`/`normalize_compat_stderr`，未放宽）。S5p/S5s 断言 7→13 条，`spec/m9_bench_harness_spec.cr` 两处期望表同步。
+- 不改 `normalize_compat_stdout`/`normalize_compat_stderr`、不删既有断言；不改产品代码、claims、workflow。
+
+**实跑**（Windows x64-mingw-ucrt，Ruby 4.0.6 +PRISM，Crystal 1.22.1，`--runs 1`）：exit 0，`136 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`（原 122 + 2×7）。JSON `.tmp-scratch/bench-m9/bench_m9_20261209T113404Z.json`。
+- S5p：13/13 PASS。`hit=false`，miss 原文 `fast-path: install miss (plugin-index)` + `fast-path: install record miss (fingerprint-Unknown)`；plugin/seed/measured/compat exit `0/0/0/0`；三 lock sha 同 `286b5965a1cf08b37cc899a4c9134df789fe09fcde50b02cc9a63c4d99fe2862`；`tree_diff=[]`；`hit_spec_deps==compat_spec_deps==["runtime:hello_dep [">= 0".freeze]"]`；归一化 stdout 两侧均为 `Bundle complete! 1 Gemfile dependency, 2 gems now installed.` + `Bundled gems are installed into `./vendor/bundle``；stderr 两侧相同。
+- S5s：13/13 PASS。`hit=false`，miss 原文 `fast-path: install miss (record)` + `fast-path: install record miss (plan:install-index:hello-1.0.0)`；seed/measured/compat exit `0/0/0`；三 lock sha 同 `ba57750df548ad977c111ee98336375f0dac9e1940bd3785b71a8d608a77ec76`；`tree_diff=[]`；`hit_spec_deps==compat_spec_deps==[]`；归一化 stdout/stderr 两侧相同。
+
+**门禁**：`ruby -c script/bench_m9.rb` = `Syntax OK`；`crystal spec spec/m9_bench_harness_spec.cr spec/m9_bench_gate_spec.cr spec/m9_bench_collector_spec.cr` = `58 examples, 0 failures, 0 errors, 0 pending`；`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` = `320 claims, index up to date`；`git diff --check` 空。
+
+**Caveats**：
+- 只证明 L168 ③ 的 plugin/source 边界口径（miss 与 compat 的 exit/stdout/stderr/spec deps/树内容/lock 一致）；③ 仍缺命中后「组合」场景（plugin+hit、source+hit 同时出现不成立，结构上不可构造）、跨 ABI、Ruby 2.7.2 覆盖。
+- S5s 的 `spec_deps` 双侧为空 `[]`（path 源安装无 installed-spec 依赖），该轴为空真比对；S5p 的 `spec_deps` 非空，为实质比对。
+- 平台仅 Windows `x64-mingw-ucrt` + Ruby 4.0.6 + collector `win32-process-sampling`；`--runs 1`，数字不构成性能声明，也未跨次比较绝对值（site 见 task-676 caveat B）。
+- 不宣称 L168/L183 通过，`docs/roadmap.md:168`/`:183` 状态未改。

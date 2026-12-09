@@ -70,8 +70,8 @@ private def scenario_assertions : Hash(String, Array(String))
     "S5f"  => %w[S5f.exit_zero S5f.fast_path_hit S5f.zero_rpc S5f.zero_ruby_processes S5f.install_root_unchanged S5f.cpu_measured S5f.rss_measured S5f.io_read_measured],
     "S5l"  => %w[S5l.exit_zero S5l.lock_bytes_unchanged S5l.zero_rpc S5l.zero_ruby_processes S5l.cpu_measured S5l.rss_measured S5l.io_read_measured],
     "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
-    "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
-    "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+    "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+    "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
     "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
     "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.hit_observed S6d.exit_codes_equal S6d.stdout_equal S6d.stderr_equal S6d.spec_deps_equal S6d.tree_equal S6d.lock_unchanged S6d.compat_exit_zero S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
@@ -435,8 +435,8 @@ describe "M9 L181 benchmark harness" do
 
     matrix = JSON.parse(output).as_a
     {
-      "S5p" => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
-      "S5s" => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+      "S5p" => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+      "S5s" => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
       "S5a" => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     }.each do |scenario_id, expected|
       entry = matrix.find { |item| item["id"].as_s == scenario_id }.not_nil!

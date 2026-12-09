@@ -187,15 +187,15 @@ module BenchM9
     {
       id: "S5p",
       name: "plugin boundary miss",
-      definition: "plain project plus a real app plugin tree (.bundle/plugin/index written by `celerite plugin install --path`): a plugin/source hit is structurally impossible (lock_fast_path.cr REMOTE_SOURCE_TYPES + plugin-index gate), so a default-path install must exit 0, miss with reason plugin-index (or record) and never hit",
-      assertions: %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
+      definition: "plain project plus a real app plugin tree (.bundle/plugin/index written by `celerite plugin install --path`): a plugin/source hit is structurally impossible (lock_fast_path.cr REMOTE_SOURCE_TYPES + plugin-index gate), so a default-path install must exit 0, miss with reason plugin-index (or record) and never hit; after a default-path seed install and dropping vendor/cache (task-681, mirroring S6d so measured and compat face the same pre-state), the measured default-path miss and the compatibility-path run (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same directory must match on exit code, normalized stdout/stderr, installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256",
+      assertions: %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
       id: "S5s",
       name: "source boundary miss",
-      definition: "project whose Gemfile resolves hello from a local path: a non-Rubygems (source) install cannot mint a fast-path record, so the second default-path install must exit 0, miss with reason record (or sources) and never hit",
-      assertions: %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
+      definition: "project whose Gemfile resolves hello from a local path: a non-Rubygems (source) install cannot mint a fast-path record, so the second default-path install must exit 0, miss with reason record (or sources) and never hit; after the seed install and dropping vendor/cache (task-681, mirroring S6d so measured and compat face the same pre-state), the measured default-path miss and the compatibility-path run (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same seeded directory must match on exit code, normalized stdout/stderr, installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256",
+      assertions: %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -2352,6 +2352,17 @@ module BenchM9
       RUBY
     end
 
+    # task-681: parity axis for the plugin boundary. After the plugin install a
+    # default-path seed install runs, vendor/cache is dropped (mirroring
+    # run_s6d/run_s5_compat so measured and compat face the same pre-state),
+    # then the measured default-path install and a compatibility-path install
+    # (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same directory must
+    # match on exit code, normalized stdout/stderr, installed-spec
+    # dependencies, install-tree size:sha256 and Gemfile.lock SHA-256. A seed
+    # is required for isomorphism: a first install after dropping vendor/cache
+    # exits 7 (no local gems left to install from) and prints Installing lines
+    # the compat run cannot reproduce, while a seeded measured install still
+    # misses with plugin-index exactly as before.
     def run_s5_plugin_boundary(scenario)
       samples = []
       @runs.times do |index|
@@ -2363,29 +2374,97 @@ module BenchM9
           env: default_install_env(dir),
           label: "S5p plugin install #{index + 1}"
         )
+        seed = capture(install_command, chdir: dir, env: default_install_env(dir), label: "S5p seed #{index + 1}")
+        seed_lock = lock_digest(lock_path(dir))
+        FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
         sample = measure("S5p", index, install_command, chdir: dir, env: default_install_env(dir))
+        hit_lock = lock_digest(lock_path(dir))
+        hit_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        hit_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        compat = measure(
+          "S5p", @runs + index, install_command,
+          chdir: dir,
+          env: default_install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+        )
+        compat_lock = lock_digest(lock_path(dir))
+        compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
         sample["plugin_install_exit_code"] = plugin[:status]
         sample["plugin_install_stdout"] = plugin[:stdout]
         sample["plugin_index_present"] = File.file?(File.join(dir, ".bundle", "plugin", "index"))
         sample["fast_path"] = fast_path_report(sample["stderr"])
+        sample["seed_exit_code"] = seed[:status]
+        sample["compat_exit_code"] = compat["exit_code"]
+        sample["hit_stdout_normalized"] = BenchM9.normalize_compat_stdout(sample["stdout"].to_s)
+        sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["hit_stderr_normalized"] = BenchM9.normalize_compat_stderr(sample["stderr"].to_s)
+        sample["compat_stderr_normalized"] = BenchM9.normalize_compat_stderr(compat["stderr"].to_s)
+        sample["hit_spec_deps"] = hit_specs
+        sample["compat_spec_deps"] = compat_specs
+        sample["hit_tree"] = hit_tree
+        sample["compat_tree"] = compat_tree
+        sample["tree_diff"] = tree_content_diff(hit_tree, compat_tree)
+        sample["seed_lock_sha256"] = seed_lock
+        sample["hit_lock_sha256"] = hit_lock
+        sample["compat_lock_sha256"] = compat_lock
         samples << sample
       end
-      exit_ok = samples.all? { |sample| sample["exit_code"] == 0 }
+      exit_ok = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 }
       boundary = samples.all? do |sample|
         lines = sample["fast_path"]["lines"]
         reported = lines.any? { |line| line.include?("plugin-index") || line.include?("record") }
         reported && !sample["fast_path"]["hit"]
       end
       no_hit = samples.all? { |sample| sample["fast_path"]["hit"] == false }
+      exit_codes_equal = samples.all? { |sample| sample["exit_code"] == sample["compat_exit_code"] }
+      stdout_equal = samples.all? { |sample| sample["hit_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      stderr_equal = samples.all? { |sample| sample["hit_stderr_normalized"] == sample["compat_stderr_normalized"] }
+      specs_equal = samples.all? { |sample| sample["hit_spec_deps"] == sample["compat_spec_deps"] }
+      trees_equal = samples.all? { |sample| sample["tree_diff"].empty? }
+      locks_equal = samples.all? do |sample|
+        sample["seed_lock_sha256"] == sample["hit_lock_sha256"] &&
+          sample["hit_lock_sha256"] == sample["compat_lock_sha256"]
+      end
+      compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
+      parity_details = samples.map do |sample|
+        {
+          "hit_exit" => sample["exit_code"],
+          "compat_exit" => sample["compat_exit_code"],
+          "hit_stdout" => sample["hit_stdout_normalized"],
+          "compat_stdout" => sample["compat_stdout_normalized"],
+          "hit_stderr" => sample["hit_stderr_normalized"],
+          "compat_stderr" => sample["compat_stderr_normalized"],
+          "tree_diff" => sample["tree_diff"].first(8),
+          "hit_spec_deps" => sample["hit_spec_deps"],
+          "compat_spec_deps" => sample["compat_spec_deps"],
+          "seed_lock" => sample["seed_lock_sha256"],
+          "hit_lock" => sample["hit_lock_sha256"],
+          "compat_lock" => sample["compat_lock_sha256"],
+        }
+      end.inspect
       assertions = [
         assertion("S5p.exit_zero", "plugin-project default-path install exits 0", exit_ok,
-                  samples.map { |sample| sample["exit_code"] }.inspect),
+                  samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
         assertion("S5p.miss_plugin_index",
                   "the fast path reports a plugin-index (or record) miss and no hit",
                   boundary,
                   samples.map { |sample| sample["fast_path"] }.inspect),
         assertion("S5p.no_ruby_hit", "no sample reached a Ruby fast-path hit", no_hit,
                   samples.map { |sample| sample["fast_path"]["hit"] }.inspect),
+        assertion("S5p.exit_codes_equal", "measured miss and compat installs exit with the same code",
+                  exit_codes_equal, parity_details),
+        assertion("S5p.stdout_equal", "measured miss and compat stdout match after bridge/fast-path/cache lines are removed",
+                  stdout_equal, parity_details),
+        assertion("S5p.stderr_equal", "measured miss and compat stderr match after bridge/fast-path/cache lines are removed",
+                  stderr_equal, parity_details),
+        assertion("S5p.spec_deps_equal", "installed-spec dependency names and requirements match",
+                  specs_equal, parity_details),
+        assertion("S5p.tree_equal", "install-tree content (size:sha256 per relative path) matches after the compat run",
+                  trees_equal, parity_details),
+        assertion("S5p.lock_unchanged", "Gemfile.lock SHA-256 is identical after the seed, the measured miss and the compat run",
+                  locks_equal, parity_details),
+        assertion("S5p.compat_exit_zero", "the compatibility-path install exits 0", compat_zero,
+                  samples.map { |sample| sample["compat_exit_code"] }.inspect),
       ]
       assertions.concat(resource_assertions("S5p", samples))
       scenario_result(scenario, samples: samples, assertions: assertions,
@@ -2397,6 +2476,13 @@ module BenchM9
     # measured reason is `record` (the plan key never becomes mintable); the
     # assertion accepts `sources` too because that is the gate a remote-source
     # lock with a minted record would stop at.
+    # task-681: parity axis for the source boundary, mirroring run_s6d: after
+    # the seed install records its lock, vendor/cache is dropped so the
+    # measured default-path miss and the compatibility-path install
+    # (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same seeded
+    # directory face the same pre-state and must match on exit code,
+    # normalized stdout/stderr, installed-spec dependencies, install-tree
+    # size:sha256 and Gemfile.lock SHA-256.
     def run_s5_source_boundary(scenario)
       samples = []
       @runs.times do |index|
@@ -2408,10 +2494,36 @@ module BenchM9
         RUBY
         FileUtils.rm_f(File.join(dir, "Gemfile.lock"))
         seed = capture(install_command, chdir: dir, env: default_install_env(dir), label: "S5s seed #{index + 1}")
+        seed_lock = lock_digest(lock_path(dir))
+        FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
         sample = measure("S5s", index, install_command, chdir: dir, env: default_install_env(dir))
+        hit_lock = lock_digest(lock_path(dir))
+        hit_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        hit_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
+        compat = measure(
+          "S5s", @runs + index, install_command,
+          chdir: dir,
+          env: default_install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+        )
+        compat_lock = lock_digest(lock_path(dir))
+        compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
+        compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
         sample["seed_exit_code"] = seed[:status]
         sample["lockfile_present"] = File.file?(File.join(dir, "Gemfile.lock"))
         sample["fast_path"] = fast_path_report(sample["stderr"])
+        sample["compat_exit_code"] = compat["exit_code"]
+        sample["hit_stdout_normalized"] = BenchM9.normalize_compat_stdout(sample["stdout"].to_s)
+        sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["hit_stderr_normalized"] = BenchM9.normalize_compat_stderr(sample["stderr"].to_s)
+        sample["compat_stderr_normalized"] = BenchM9.normalize_compat_stderr(compat["stderr"].to_s)
+        sample["hit_spec_deps"] = hit_specs
+        sample["compat_spec_deps"] = compat_specs
+        sample["hit_tree"] = hit_tree
+        sample["compat_tree"] = compat_tree
+        sample["tree_diff"] = tree_content_diff(hit_tree, compat_tree)
+        sample["seed_lock_sha256"] = seed_lock
+        sample["hit_lock_sha256"] = hit_lock
+        sample["compat_lock_sha256"] = compat_lock
         samples << sample
       end
       exit_ok = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 }
@@ -2421,6 +2533,32 @@ module BenchM9
         reported && !sample["fast_path"]["hit"]
       end
       no_hit = samples.all? { |sample| sample["fast_path"]["hit"] == false }
+      exit_codes_equal = samples.all? { |sample| sample["exit_code"] == sample["compat_exit_code"] }
+      stdout_equal = samples.all? { |sample| sample["hit_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      stderr_equal = samples.all? { |sample| sample["hit_stderr_normalized"] == sample["compat_stderr_normalized"] }
+      specs_equal = samples.all? { |sample| sample["hit_spec_deps"] == sample["compat_spec_deps"] }
+      trees_equal = samples.all? { |sample| sample["tree_diff"].empty? }
+      locks_equal = samples.all? do |sample|
+        sample["seed_lock_sha256"] == sample["hit_lock_sha256"] &&
+          sample["hit_lock_sha256"] == sample["compat_lock_sha256"]
+      end
+      compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
+      parity_details = samples.map do |sample|
+        {
+          "hit_exit" => sample["exit_code"],
+          "compat_exit" => sample["compat_exit_code"],
+          "hit_stdout" => sample["hit_stdout_normalized"],
+          "compat_stdout" => sample["compat_stdout_normalized"],
+          "hit_stderr" => sample["hit_stderr_normalized"],
+          "compat_stderr" => sample["compat_stderr_normalized"],
+          "tree_diff" => sample["tree_diff"].first(8),
+          "hit_spec_deps" => sample["hit_spec_deps"],
+          "compat_spec_deps" => sample["compat_spec_deps"],
+          "seed_lock" => sample["seed_lock_sha256"],
+          "hit_lock" => sample["hit_lock_sha256"],
+          "compat_lock" => sample["compat_lock_sha256"],
+        }
+      end.inspect
       assertions = [
         assertion("S5s.exit_zero", "source-project seed and default-path install exit 0", exit_ok,
                   samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
@@ -2430,6 +2568,20 @@ module BenchM9
                   samples.map { |sample| sample["fast_path"] }.inspect),
         assertion("S5s.no_ruby_hit", "no sample reached a Ruby fast-path hit", no_hit,
                   samples.map { |sample| sample["fast_path"]["hit"] }.inspect),
+        assertion("S5s.exit_codes_equal", "measured miss and compat installs exit with the same code",
+                  exit_codes_equal, parity_details),
+        assertion("S5s.stdout_equal", "measured miss and compat stdout match after bridge/fast-path/cache lines are removed",
+                  stdout_equal, parity_details),
+        assertion("S5s.stderr_equal", "measured miss and compat stderr match after bridge/fast-path/cache lines are removed",
+                  stderr_equal, parity_details),
+        assertion("S5s.spec_deps_equal", "installed-spec dependency names and requirements match",
+                  specs_equal, parity_details),
+        assertion("S5s.tree_equal", "install-tree content (size:sha256 per relative path) matches after the compat run",
+                  trees_equal, parity_details),
+        assertion("S5s.lock_unchanged", "Gemfile.lock SHA-256 is identical after the seed, the measured miss and the compat run",
+                  locks_equal, parity_details),
+        assertion("S5s.compat_exit_zero", "the compatibility-path install exits 0", compat_zero,
+                  samples.map { |sample| sample["compat_exit_code"] }.inspect),
       ]
       assertions.concat(resource_assertions("S5s", samples))
       scenario_result(scenario, samples: samples, assertions: assertions,
