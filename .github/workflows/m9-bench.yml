@@ -174,16 +174,18 @@ jobs:
           echo "report=${report}"
           ruby script/bench_m9.rb --evaluate "${report}"
 
-      # task-671/673: the committed baseline
-      # (docs/roadmap-evidence/bench/m9-gate-baseline.json) was collected on
-      # Windows x64-mingw-ucrt. On the Ubuntu leg contract known_gap counts,
-      # wall medians and rss/read/write medians are platform-dependent
-      # measurements, so `--gate-cross-platform` enforces only the
-      # platform-invariant rules (no_change ordering + scenario coverage) and
-      # the skipped rules print visible `SKIP (cross-platform: ...)` lines
-      # naming both platforms. On the Windows leg every rule is enforced
-      # against the same-platform baseline. Never fake a cross-platform
-      # comparison as real.
+      # task-686: the ubuntu leg now gates against the same-platform Linux
+      # baseline (docs/roadmap-evidence/bench/m9-gate-baseline-linux.json)
+      # with all five rules enforced (contract/no_change/wall/resources/
+      # coverage, no cross-platform skips). Evidence: dispatch run
+      # 48304622731 (head 413d4d9, gate_against=
+      # docs/roadmap-evidence/bench/m9-gate-baseline-linux.json) ubuntu job
+      # success; the explicit step passed all five rules (wall max S6
+      # 1.002x, resources 27 items all pass, 0 skipped). The Windows
+      # baseline (docs/roadmap-evidence/bench/m9-gate-baseline.json) is
+      # retained only as a local/manual reference and no longer enters the
+      # push hard gate. The explicit gate_against dispatch input below
+      # still overrides this default policy for a single run when supplied.
       # task-684: skipped only in write_baseline mode (see Evaluate step).
       - name: Gate M9 bench report against baseline
         if: ${{ always() && inputs.write_baseline != true }}
@@ -196,8 +198,8 @@ jobs:
           fi
           echo "gate report=${report}"
           if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
-              --report "${report}" --gate-cross-platform
+            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline-linux.json \
+              --report "${report}"
           else
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
               --report "${report}"
