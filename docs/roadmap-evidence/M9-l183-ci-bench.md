@@ -125,3 +125,10 @@ EXIT:1
 - run `48274417415`（head `f017646`）windows leg 仍失败：DevKit step 已确认 `make`/`gcc` 在 PATH（`/c/hostedtoolcache/windows/Ruby/4.0.10/x64/msys64/usr/bin/make`、`.../ucrt64/bin/gcc`），但 mkmf 生成的 Makefile 仍以 exit 127 失败（`native_two-x64-mingw-ucrt.def` / `native_two.o` 目标）。说明 Makefile 内部调用的编译器/工具名与 DevKit 提供的命令不一致（RbConfig["CC"]/prefixed toolchain 问题），非 PATH 暴露可解。
 - 处置：回退 matrix 为仅 `ubuntu-latest`，移除 Windows DevKit 步骤；保留注释说明尝试与阻塞。Ubuntu leg 在 run `48274417415` 上 success，跨平台策略仍有效。
 - 结论：Windows 同平台 full gate 在 GitHub-hosted runner 上**未达成**（阻塞=工具链/RbConfig 不匹配）；本地 Windows 3-run 基线（`m9-gate-baseline.json`，git_head=`e09a734`）仍是唯一同平台数值证据。L168/L183 不因本次回退而宣称通过。
+
+## task-675：bench artifact 上传缺口
+
+- 现象：workflow run `48277993175` 的 GitHub Actions artifacts 为空（`gh api repos/ShiningRay/celerite/actions/runs/48277993175/artifacts` 返回空结果）；`gh run download 48277993175` 报 `no valid artifacts found to download`。
+- 根因：bench 产物写入隐藏目录 `.tmp-m9bench/`，而 `actions/upload-artifact@v4` 默认不包含隐藏文件/目录（点号开头），导致上传步骤虽执行但不收集该目录内容。
+- 改法：`.github/workflows/m9-bench.yml` 中 bench/evaluate/gate/upload 四处统一改为非隐藏目录 `m9-bench-out/`（`--artifact-dir m9-bench-out`、`ls -1t m9-bench-out/bench_m9_*.json`、`path: m9-bench-out/`），并将 upload 的 `if-no-files-found` 从 `warn` 改为 `error`（缺报告应硬失败，不许静默）；不启用 `include-hidden-files`。`.gitignore` 新增 `m9-bench-out/`。
+- 结论：Linux/macOS bench 报告此前从未被 Actions 工件保存，离线复核无法进行；本次只修上传缺口，不宣称 Linux/macOS 性能证据已取得，variance/同平台门禁另议。

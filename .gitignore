@@ -12,3 +12,4 @@ pkg/
 
 # PowerShell 模块分析缓存会在 cwd 下生成 Microsoft/Windows/PowerShell
 Microsoft/
+m9-bench-out/

@@ -123,7 +123,7 @@ jobs:
       - name: Run M9 bench contract
         run: |
           set -euo pipefail
-          ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-m9bench \
+          ruby script/bench_m9.rb --runs 3 --artifact-dir m9-bench-out \
             --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
 
       # The task asks for the `--evaluate` form as well. `--evaluate PATH` is a
@@ -133,7 +133,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
           if [[ -z "${report}" ]]; then
             echo "no bench_m9 report was produced; the contract could not be evaluated" >&2
             exit 1
@@ -155,7 +155,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
           if [[ -z "${report}" ]]; then
             echo "no bench_m9 report was produced; the performance gate cannot run" >&2
             exit 1
@@ -175,8 +175,8 @@ jobs:
         with:
           name: m9-bench-${{ matrix.os }}-ruby-${{ matrix.ruby }}
           path: |
-            .tmp-m9bench/
-          if-no-files-found: warn
+            m9-bench-out/
+          if-no-files-found: error
 
   # task-640: opt-in macOS leg. It uses the same bench steps as the ubuntu job
   # but runs only on workflow_dispatch. A queue cancellation here means the
@@ -234,14 +234,14 @@ jobs:
       - name: Run M9 bench contract
         run: |
           set -euo pipefail
-          ruby script/bench_m9.rb --runs 3 --artifact-dir .tmp-m9bench \
+          ruby script/bench_m9.rb --runs 3 --artifact-dir m9-bench-out \
             --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
 
       - name: Evaluate M9 bench report
         if: always()
         run: |
           set -euo pipefail
-          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
           if [[ -z "${report}" ]]; then
             echo "no bench_m9 report was produced; the contract could not be evaluated" >&2
             exit 1
@@ -256,7 +256,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          report="$(ls -1t .tmp-m9bench/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
           if [[ -z "${report}" ]]; then
             echo "no bench_m9 report was produced; the performance gate cannot run" >&2
             exit 1
@@ -271,5 +271,5 @@ jobs:
         with:
           name: m9-bench-macos-14-ruby-4.0
           path: |
-            .tmp-m9bench/
-          if-no-files-found: warn
+            m9-bench-out/
+          if-no-files-found: error
