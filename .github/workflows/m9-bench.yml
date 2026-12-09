@@ -31,10 +31,11 @@ on:
         default: false
       gate_against:
         # task-685: gate this run against an explicit committed baseline path
-        # instead of the default policy above (Windows baseline
-        # --gate-cross-platform on ubuntu, full gate elsewhere). Push runs
-        # never set this input, so the extra step below is skipped there and
-        # the default Evaluate/Gate behavior is completely unchanged.
+        # instead of the default policy above (task-702: Linux baseline with
+        # wall/resources demoted to report-only on ubuntu, full gate on the
+        # Windows baseline elsewhere). Push runs never set this input, so the
+        # extra step below is skipped there and the default Evaluate/Gate
+        # behavior is completely unchanged.
         description: "gate this run against a committed baseline path instead of the default policy"
         type: string
         required: false
@@ -202,6 +203,24 @@ jobs:
       # same-platform evidence path (full gate via workflow_dispatch
       # with gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json).
       # task-684: skipped only in write_baseline mode (see Evaluate step).
+      #
+      # task-702: the ubuntu push leg switches back to the same-platform
+      # Linux full gate (m9-gate-baseline-linux.json, the task-685 artifact)
+      # with the gate criterion changed instead of the tolerance loosened
+      # (task-701 ruling, rsrs 84074ced): wall moves from cross-run absolute
+      # comparison to same-run structural ratios (GATE_NO_CHANGE_PAIRS
+      # widened to S5d<=S4, S5l<=S1, S5f<=S4, S5lf<=S1, S5a<=S4, S6d<=S6),
+      # and the absolute wall/resources comparisons are demoted to report-only
+      # via --gate-wall-report-only --gate-resources-report-only (visible
+      # SKIP lines, never silent). The 48305373047 lesson stands: baseline
+      # head 5842041 and report head 5d7a513 differ by zero product code
+      # while wall hit 1.201x-1.978x and S6.write_bytes 1.548x, and run
+      # 48304622731 passed the same config at 1.002x -- absolute values are
+      # a hosted-runner variance function, so they stay report-only on push
+      # while the same-run same-machine ratios enforce. contract/no_change/
+      # coverage stay mandatory. bench-macos and bench-bundler-272 legs are
+      # untouched: macOS keeps --gate-cross-platform against the Windows
+      # baseline, and the 2.7.2 leg has no gate step.
       - name: Gate M9 bench report against baseline
         if: ${{ always() && inputs.write_baseline != true }}
         run: |
@@ -213,8 +232,9 @@ jobs:
           fi
           echo "gate report=${report}"
           if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
-            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
-              --report "${report}" --gate-cross-platform
+            ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline-linux.json \
+              --report "${report}" \
+              --gate-wall-report-only --gate-resources-report-only
           else
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
               --report "${report}"

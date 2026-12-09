@@ -312,3 +312,54 @@ EXIT:1
 - S8 FAIL 根因：三条候选机制（fast-path miss 写盘 vs cold 采样漏计 / Linux 写记账口径 / LIB 注入 vs gem 激活路径）均未验证；`--runs 1` 单样本，未重复。
 - macOS 腿 2.7.2 lib 解析：同不可解析（候选① gitignored、候选② Windows 路径），本任务未在 macOS 加 2.7.2 腿，未实测。
 - `parse_bundler_ref` 无格式校验（如 `--bundler-ref abc` 不报错）——装具既有行为，本节只登记，未改。
+
+## task-702 gate 判据改（结构比值 + push 级降级）
+
+### 裁断与理由
+
+- 裁断（hanlin-t701，memlite `ddf616ad` / rsrs `84074ced`）：push ubuntu 腿升级 Linux 同平台全 gate，条件＝**换判据**（同 run 结构比值），绝对 wall/resources 降为报告；不盲目放宽容差。
+- 理由（绝对值是 runner 方差函数，三独立证据）：
+  1. push run `48305373047`：Linux wall 7 场景 1.201x–1.978x、S6.write_bytes 1.548x；基线 head `5842041` 与报告 head `5d7a513` 零产品代码差；
+  2. 本地 n=1 同平台（Windows）：wall 9 场景 1.162x–1.693x、零 src/ 差、resources 48 项 PASS；
+  3. run `48304622731`：同配置曾 PASS（wall max S6 1.002x）→ 托管 runner 不可复现。
+- 结构 no_change 抗方差（同 run 同机）：Linux 基线实算 0.400x/0.201x/0.400x/0.201x/0.400x/0.250x，全 ≪1.0。
+
+### 新判据（task-702 实现）
+
+- wall：由跨 run 绝对比较改同 run 结构比值。`GATE_NO_CHANGE_PAIRS`（`script/bench_m9.rb`）由 `S5d<=S4`、`S5l<=S1` 扩为六对，加 `S5f<=S4`、`S5lf<=S1`、`S5a<=S4`、`S6d<=S6`；绝对 wall 在 push 级降为报告。
+- resources：push 级降为报告（MacCollector 无 IO 分解；Linux /proc 采样下界；S6.write_bytes 1.548x 系 runner IO 环境差；基线单噪声样本）。
+- contract：保持原样（`contract.satisfied` + failed/known_gap 增量 <=0）。
+- no_change/coverage：保持强制。
+- 新 CLI flag：`--gate-wall-report-only` / `--gate-resources-report-only`；降为报告时打印可见 `SKIP (report-only: <rule>)` 行并说明原因，不得静默。既有 flag 实查：仅 `--gate-skip-wall`（detail 硬编码 "SKIP (cross-platform)"）与 `--gate-cross-platform`，无 resources skip、无 report-only → 新增非重复。
+- push ubuntu 腿（`.github/workflows/m9-bench.yml`）：`--gate docs/roadmap-evidence/bench/m9-gate-baseline-linux.json --report "${report}" --gate-wall-report-only --gate-resources-report-only`；bench-macos（macos-15，dispatch）与 bench-bundler-272（dispatch，task-700）两腿不受影响。
+
+### 假绿反例（登记）
+
+1. no-change 与 cold 同速下降（固定开销加到所有 install）→ 比值 <=1.0 但绝对退化，wall 降报告 → 假绿。
+2. 仅 hit 路径（S5a/S6d）变慢仍 <cold → 未扩对则无人抓；扩对后 1.3x 慢仍 <cold → 假绿。
+3. RSS/write 翻倍（resources 降报告）→ 假绿。
+4. contract 计数守恒替换（修一坏一计数不变）→ 增量 0<=0 → 假绿。
+
+### 验证命令与输出（2026-12-10 实测，Windows 本地，Crystal 1.22.1）
+
+| # | 命令 | 结果 |
+| --- | --- | --- |
+| 0 | 父树对照：新增 4 spec 例、扩对未入 | `44 examples, 4 failures`（全为新例红：仅 2 对、unknown keywords、unexpected arguments） |
+| 1 | 扩对后 `crystal spec spec/m9_bench_harness_spec.cr spec/m9_bench_gate_spec.cr` | `44 examples, 0 failures, 0 errors, 0 pending`（2:15 minutes） |
+| 2 | `shards build` | 16.5s；2 个既有 deprecation warning（`src\celerite\cli\commands_install.cr:2585`、`:2682`，与本任务无关） |
+| 3 | `ruby script/bench_m9.rb --runs 1 --artifact-dir <workspace>\.tmp-t702` | 16 场景全 PASS；`assertions: 136 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；report `.tmp-t702/bench_m9_20261209T172636Z.json` |
+| 4 | self-gate：`--gate m9-gate-baseline-linux.json --report <同文件>` | 5 PASS；`gate: PASS (0 violations, 0 skipped rules)`，exit 0 |
+| 5 | cross-platform：`--gate m9-gate-baseline.json --report <t702报告> --gate-cross-platform` | contract/wall/resources SKIP；no_change+coverage PASS；`gate: PASS (0 violations, 3 skipped rules)`，exit 0 |
+| 6 | 本地同平台全 gate（新判据）：`--gate m9-gate-baseline.json --report <t702报告>` | contract PASS；no_change PASS（六对全 <=1.0）；wall FAIL（S5f 1.396x、S6 1.218x，2 violations）；resources FAIL（S1.write_bytes 1.889x，1 violation）；coverage PASS → `gate: FAIL (3 violations, 0 skipped rules)`，exit 1 |
+| 7 | push-leg 模拟：`--gate m9-gate-baseline-linux.json --report <t702报告> --gate-wall-report-only --gate-resources-report-only` | contract PASS（known_gap 0 <= 20）；no_change PASS；wall/resources SKIP (report-only)；coverage PASS → `gate: PASS (0 violations, 2 skipped rules)`，exit 0 |
+
+- 结构比值实测（行 6/7 no_change 行原文）：`S5d 0.2127s <= S4 1.4651s (0.145x); S5l 0.0864s <= S1 0.8204s (0.105x); S5f 0.3167s <= S4 1.4651s (0.216x); S5lf 0.1425s <= S1 0.8204s (0.174x); S5a 0.2770s <= S4 1.4651s (0.189x); S6d 0.2196s <= S6 6.0573s (0.036x)`——扩入的四对全 ≪1.0。
+- 本地 n=1 wall 仍 FAIL（2 场景 >1.15x，少于 task-700 实测的 9 场景）；resources 1 violation（S1.write_bytes 1.889x）。新判据下这两项 push 级降为报告（行 7 实测 PASS）；本地全 gate 仍计违规，照实登记。
+- 环境怪癖（登记）：任务书指定 `--artifact-dir C:\Temp\t702` 失败——celerite.exe 二进制在 C:\Temp 下报 `Unable to create directory: '...vendor\bundle': 拒绝访问。`（t702/t702b 两次复现；手工 `bin\celerite.exe install --local` 同 env 复现；crystal run 同目录 mkdir_p 成功、PowerShell New-Item 成功）；换 workspace artifact 目录（`.tmp-t702`）成功。根因未验证（疑 C:\Temp ACL/Defender 对新二进制干扰）。
+- spec 父树对照（行 0）四条失败原文锚点：`pins the task-702 structural pair list`（实际仅 `[["S5d", "S4"], ["S5l", "S1"]]`）、`fails when a widened structural pair regresses...`（`no_change["pass"] Expected: false got: true`）、`demotes wall and resources...`（`unknown keywords: :wall_report_only, :resources_report_only`）、`passes end to end with --gate-wall-report-only...`（`unexpected arguments: --gate-wall-report-only --gate-resources-report-only`）。
+
+### 未验证项
+
+- push run 实测结果：触发 `gh workflow run m9-bench.yml --ref main` 后回填（期望 contract/no_change/coverage PASS、wall/resources report-only SKIP）。
+- C:\Temp mkdir 失败根因（上条）。
+- 假绿反例 (2)「扩对后 1.3x 慢仍 <cold」未单独构造 fixture（spec 仅钉比值回归与 report-only 形状）。

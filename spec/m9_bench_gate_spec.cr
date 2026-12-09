@@ -21,6 +21,13 @@ require "json"
 # --evaluate/--gate/--report and is listed in --help. The real write path
 # needs a fresh bench run, so it is deliberately NOT exercised here (specs
 # never run the bench); see docs/roadmap-evidence/M9-l183-ci-bench.md.
+# task-702 additions: GATE_NO_CHANGE_PAIRS widened to every structural
+# no-change path (S5f<=S4, S5lf<=S1, S5a<=S4, S6d<=S6), so the fixture must
+# carry all pair members; the widened pairs fail on a same-run regression even
+# when both sides are within the wall budget; and --gate-wall-report-only /
+# --gate-resources-report-only demote the absolute rules to visible
+# `SKIP (report-only: ...)` lines while contract/no_change/coverage stay
+# enforced.
 
 private def gate_root
   File.expand_path("..", __DIR__)
@@ -141,13 +148,24 @@ private def gate_baseline(scenarios : Array(String), failed : Int32 = 0, known_g
   gate_report(scenarios, failed: failed, known_gap: known_gap)
 end
 
+# task-702: the fixture must carry every member of the widened
+# GATE_NO_CHANGE_PAIRS; a scenario missing one fails no_change with
+# "missing <id>" by design, so all six pairs are present here.
 private def gate_full_scenarios(s5d_wall : Float64 = 0.2, s4_wall : Float64 = 1.4,
-                                s5l_wall : Float64 = 0.1, s1_wall : Float64 = 1.0) : Array(String)
+                                s5l_wall : Float64 = 0.1, s1_wall : Float64 = 1.0,
+                                s5f_wall : Float64 = 0.3, s5lf_wall : Float64 = 0.05,
+                                s5a_wall : Float64 = 0.4, s6_wall : Float64 = 0.5,
+                                s6d_wall : Float64 = 0.25) : Array(String)
   [
     gate_scenario("S1", s1_wall),
     gate_scenario("S4", s4_wall),
     gate_scenario("S5d", s5d_wall),
     gate_scenario("S5l", s5l_wall),
+    gate_scenario("S5f", s5f_wall),
+    gate_scenario("S5lf", s5lf_wall),
+    gate_scenario("S5a", s5a_wall),
+    gate_scenario("S6", s6_wall),
+    gate_scenario("S6d", s6d_wall),
   ]
 end
 
@@ -330,6 +348,78 @@ describe "M9 bench gate (task-666)" do
     wall["skipped"].as_bool.should(be_true)
     wall["detail"].as_s.should contain("SKIP (cross-platform)")
     rules.as_a.each { |rule| rule["pass"].as_bool.should(be_true, rule["detail"].as_s) }
+  end
+
+  it "pins the task-702 structural pair list" do
+    script = <<-RUBY
+      require "json"
+      puts JSON.generate(BenchM9::GATE_NO_CHANGE_PAIRS)
+    RUBY
+    status, output, error = gate_run_ruby(script)
+    status.success?.should(be_true, error)
+    pairs = JSON.parse(output).as_a.map { |pair| pair.as_a.map(&.as_s) }
+    pairs.should eq([["S5d", "S4"], ["S5l", "S1"], ["S5f", "S4"], ["S5lf", "S1"], ["S5a", "S4"], ["S6d", "S6"]])
+  end
+
+  it "fails when a widened structural pair regresses even though both sides are within budget (task-702)" do
+    baseline = gate_baseline(gate_full_scenarios)
+    # S5f 1.2x S4 and S6d 1.4x S6 in the SAME run: the absolute wall rule may
+    # even pass against baseline, but the structural ratios exceed 1.0.
+    current = gate_report(gate_full_scenarios(s5f_wall: 1.2, s4_wall: 1.0, s6d_wall: 0.7, s6_wall: 0.5))
+    rules = gate_rules(current, baseline)
+    no_change = gate_rule(rules, "no_change")
+    no_change["pass"].as_bool.should(be_false)
+    no_change["detail"].as_s.should contain("S5f.wall 1.2000s > S4.wall 1.0000s")
+    no_change["detail"].as_s.should contain("S6d.wall 0.7000s > S6.wall 0.5000s")
+  end
+
+  it "demotes wall and resources to visible report-only SKIP lines (task-702)" do
+    baseline = gate_baseline(gate_full_scenarios)
+    current = gate_report(gate_full_scenarios(s1_wall: 9.0))
+    script = <<-RUBY
+      require "json"
+      report = JSON.parse(<<~'REPORT'
+      #{current}
+      REPORT
+      )
+      baseline = JSON.parse(<<~'BASELINE'
+      #{baseline}
+      BASELINE
+      )
+      rules = BenchM9.gate_rule_results(report, baseline,
+                                        wall_report_only: true, resources_report_only: true)
+      puts JSON.generate(rules)
+    RUBY
+    status, output, error = gate_run_ruby(script)
+    status.success?.should(be_true, error)
+    rules = JSON.parse(output)
+    wall = gate_rule(rules, "wall")
+    wall["pass"].as_bool.should(be_true)
+    wall["skipped"].as_bool.should(be_true)
+    wall["detail"].as_s.should contain("SKIP (report-only: wall")
+    resources = gate_rule(rules, "resources")
+    resources["pass"].as_bool.should(be_true)
+    resources["skipped"].as_bool.should(be_true)
+    resources["detail"].as_s.should contain("SKIP (report-only: resources")
+    # contract/no_change/coverage stay enforced and still pass on this fixture.
+    gate_rule(rules, "contract")["skipped"]?.should(be_nil)
+    gate_rule(rules, "no_change")["pass"].as_bool.should(be_true)
+    gate_rule(rules, "coverage")["pass"].as_bool.should(be_true)
+    rules.as_a.each { |rule| rule["pass"].as_bool.should(be_true, rule["detail"].as_s) }
+  end
+
+  it "passes end to end with --gate-wall-report-only --gate-resources-report-only (task-702)" do
+    baseline = gate_baseline(gate_full_scenarios)
+    # bench_report_with_saved_gate_failing has S1 at 1.5x: the enforced wall
+    # rule would fail, the report-only demotion must print both SKIP lines.
+    gate_with_saved_reports(bench_report_with_saved_gate_failing, baseline) do |report_path, baseline_path|
+      stdout, stderr, _, code = gate_run_cli(["--gate", baseline_path, "--report", report_path,
+                                              "--gate-wall-report-only", "--gate-resources-report-only"])
+      code.should(eq(0), stderr)
+      stdout.should contain("gate wall: SKIP (report-only: wall")
+      stdout.should contain("gate resources: SKIP (report-only: resources")
+      stdout.should contain("gate: PASS (0 violations, 2 skipped rules)")
+    end
   end
 
   it "fails closed when a nil metric is not declared unmeasured" do
