@@ -97,6 +97,17 @@ module BenchM9
       end
     end
   RUBY
+  # task-652: the hello fixture carries one runtime dependency so the
+  # dependency-parity axis compares a non-empty set ([] == [] was weak
+  # evidence). hello_dep itself has no dependencies, so the lock stays tiny.
+  HELLO_DEP_SOURCE = <<~RUBY
+    module HelloDep
+      def self.tag
+        "hello-dep"
+      end
+    end
+  RUBY
+  HELLO_RUNTIME_DEPENDENCY = { "name" => "hello_dep", "version" => ">= 0" }.freeze
 
   SCENARIOS = [
     {
@@ -181,8 +192,8 @@ module BenchM9
     {
       id: "S5a",
       name: "hit vs compat equivalence",
-      definition: "same plain fixture: fast-path seed, then a default-path install that hits, then CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0; exit code, stdout bytes (bridge:/fast-path: and cache lines removed), installed-spec dependency set and install-tree size:sha256 must match",
-      assertions: %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
+      definition: "same plain fixture (hello gem with a non-empty runtime dependency hello_dep): default-environment seed install, then a default-environment install that hits, then CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0; exit code, stdout and stderr bytes (bridge:/fast-path: and cache lines removed), non-empty installed-spec dependency set, install-tree size:sha256 and Gemfile.lock SHA-256 must match, and the hit must perform no bridge RPC",
+      assertions: %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -908,6 +919,10 @@ module BenchM9
     value.nil? ? "pass" : value
   end
 
+  def self.reason_of(assertion)
+    assertion.is_a?(Hash) ? assertion["reason"].to_s.strip : ""
+  end
+
   def self.assertion_counts(assertions)
     {
       "passed" => assertions.count { |entry| expectation_of(entry) == "pass" && entry["pass"] == true },
@@ -962,6 +977,16 @@ module BenchM9
     end.join
   end
 
+  # task-652: stderr needs the same normalization as stdout before hit vs compat
+  # can be compared. The wrappers emit diagnostics that legitimately differ
+  # between the two runs: `bridge:` (procs/rpc counters), `fast-path:` (hit or
+  # miss plus record digests/nonces), and absolute `.celerite-cache` paths. Any
+  # other stderr line - a warning, an error, a stack frame - is kept verbatim so
+  # the comparison still catches real diagnostics drift.
+  def self.normalize_compat_stderr(text)
+    normalize_compat_stdout(text)
+  end
+
   # task-647: `--bundler-ref` selects the emulated reference Bundler release. The
   # effective selectors are CELERITE_PROFILE_BUNDLER_VERSION (Celerite::Profile)
   # and CELERITE_REFERENCE_BUNDLER_VERSION (forwarded to the bridge from that
@@ -993,9 +1018,48 @@ module BenchM9
     value
   end
 
-  def self.declared_expectation(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?, samples: nil)
+  # task-652: a Bundler 2.7 lock has no CHECKSUMS section, so the app-cache
+  # checksum gate in src/celerite/install_fast_path.cr can never verify the
+  # installed gem archives and the fast path fails closed by design. The
+  # zero-* and checksum gates below therefore cannot turn green under that
+  # profile; that is a product capability boundary, not a regression. The
+  # reference 2.7 profile declares exactly these eight assertions as known_gap,
+  # each with a fixed reason so --evaluate can reject a report that drops it.
+  TWO_SEVEN_FAST_PATH_REASON = "2.7 lock has no CHECKSUMS: fast path fails closed by design"
+  TWO_SEVEN_CHECKSUM_REASON = "2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected"
+  TWO_SEVEN_KNOWN_GAPS = %w[
+    S5d.zero_rpc S5d.zero_ruby_processes S5f.fast_path_hit S5f.zero_rpc
+    S5f.zero_ruby_processes S6d.zero_procs_rpc S6d.zero_ruby_processes S7.checksum_rejected
+  ].freeze
+
+  def self.two_seven_profile?(bundler_ref)
+    ref = bundler_ref.to_s
+    ref == "2.7" || ref.start_with?("2.7.")
+  end
+
+  def self.profile_known_gap_reason(assertion_id, bundler_ref)
+    return nil unless two_seven_profile?(bundler_ref)
+    return nil unless TWO_SEVEN_KNOWN_GAPS.include?(assertion_id)
+
+    assertion_id == "S7.checksum_rejected" ? TWO_SEVEN_CHECKSUM_REASON : TWO_SEVEN_FAST_PATH_REASON
+  end
+
+  def self.declared_expectation(scenario_id, assertion_id, **options)
+    declared_expectation_details(scenario_id, assertion_id, **options)["expectation"]
+  end
+
+  # Returns {"expectation" => "pass"|"known_gap", "reason" => String|nil}. The
+  # reason is required for every known_gap: contract_violations rejects a
+  # report whose known_gap carries no reason, so a gap can never be declared
+  # silently. The 2.7 profile is checked first; it overrides the default
+  # matrix without changing the default profile's bytes.
+  def self.declared_expectation_details(scenario_id, assertion_id, darwin: darwin_host?, linux: linux_host?, samples: nil,
+    bundler_ref: DEFAULT_BUNDLER_REF)
+    profile_reason = profile_known_gap_reason(assertion_id, bundler_ref)
+    return { "expectation" => "known_gap", "reason" => profile_reason } if profile_reason
+
     scenario = SCENARIO_BY_ID[scenario_id]
-    return "pass" unless scenario
+    return pass_declaration unless scenario
 
     metric_expectation = resource_metrics_for(assertion_id)
     if samples
@@ -1006,29 +1070,43 @@ module BenchM9
         # total at all and declares both split metrics is a CPU capability gap;
         # declaring the split alone must not turn a green total into known_gap.
         total_missing = samples.all? { |sample| sample["cpu_total_s"].nil? }
-        return "known_gap" if total_missing && metric_expectation.all? { |metric| declared.include?(metric) }
-        return "pass"
+        return gap_declaration("CPU split unavailable: #{declared.join(", ")}") if total_missing && metric_expectation.all? { |metric| declared.include?(metric) }
+        return pass_declaration
       end
       # task-640: POSIX byte-level IO is a platform capability gap regardless of
       # whether the sampler happened to return a 0 sentinel. Keep the existing
       # darwin/linux declaration for both read and write assertions.
       if assertion_id.end_with?(".io_read_measured")
-        return "known_gap" if declared.include?("read_bytes")
-        return "pass"
+        return gap_declaration("byte-level IO counters unavailable: read_bytes") if declared.include?("read_bytes")
+        return pass_declaration
       end
       if assertion_id.end_with?(".io_measured") || assertion_id.end_with?(".nochange_write_lower_bound")
-        return "known_gap" if declared.include?("write_bytes")
-        return "pass"
+        return gap_declaration("byte-level IO counters unavailable: write_bytes") if declared.include?("write_bytes")
+        return pass_declaration
       end
-      return "known_gap" if metric_expectation.any? { |metric| declared.include?(metric) }
+      if metric_expectation.any? { |metric| declared.include?(metric) }
+        return gap_declaration("resource metric unavailable: #{(metric_expectation & declared).join(", ")}")
+      end
       # A resource assertion with samples but no declaration is expected to be
       # measured; the platform switch is only the no-detail default.
-      return "pass" unless metric_expectation.empty?
+      return pass_declaration unless metric_expectation.empty?
     elsif assertion_id.end_with?(".io_read_measured")
-      return io_assertion_expectation(darwin: darwin, linux: linux)
+      return pass_declaration unless io_assertion_expectation(darwin: darwin, linux: linux) == "known_gap"
+
+      return gap_declaration("byte-level IO counters are unavailable on this host")
     end
 
-    Array(scenario[:known_gaps]).include?(assertion_id) ? "known_gap" : "pass"
+    return gap_declaration("declared scenario known gap") if Array(scenario[:known_gaps]).include?(assertion_id)
+
+    pass_declaration
+  end
+
+  def self.pass_declaration
+    { "expectation" => "pass", "reason" => nil }
+  end
+
+  def self.gap_declaration(reason)
+    { "expectation" => "known_gap", "reason" => reason }
   end
 
   # task-513: one contract for the runner and --evaluate. A known_gap assertion
@@ -1057,12 +1135,32 @@ module BenchM9
     unmeasured = unmeasured.uniq
     violations << "unmeasured metrics present: #{unmeasured.size}" unless unmeasured.empty?
 
+    # task-652: a known_gap is only honest if it carries its fixed reason. A
+    # report that drops the reason (or the whole summary entry) is rejected, so
+    # a 2.7-profile gap can never be declared silently.
+    missing_reasons = assertions.select do |assertion|
+      expectation_of(assertion) == "known_gap" && reason_of(assertion).empty?
+    end
+    unless missing_reasons.empty?
+      violations << "known_gap reason missing: #{missing_reasons.map { |assertion| assertion["id"] }.join(", ")}"
+    end
+
+    summary_gaps = report["known_gaps"].is_a?(Array) ? report["known_gaps"] : []
+    missing_summary_reasons = summary_gaps.select do |gap|
+      gap.is_a?(Hash) && gap["reason"].to_s.strip.empty?
+    end
+    unless missing_summary_reasons.empty?
+      violations << "known_gap reason missing in summary: #{missing_summary_reasons.map { |gap| gap["name"] }.join(", ")}"
+    end
+
     violations
   end
 
   def self.evaluate_report!(report)
     raise AssertionError, "not a #{FORMAT} report" unless report.is_a?(Hash)
 
+    host = report["host"].is_a?(Hash) ? report["host"] : {}
+    bundler_ref = host["bundler_ref"].nil? || host["bundler_ref"].to_s.empty? ? DEFAULT_BUNDLER_REF : host["bundler_ref"]
     scenarios = report["scenarios"]
     raise AssertionError, "scenarios must be an array" unless scenarios.is_a?(Array)
     raise AssertionError, "scenario matrix incomplete: #{scenarios.size}/#{SCENARIOS.size}" unless scenarios.size == SCENARIOS.size
@@ -1073,7 +1171,7 @@ module BenchM9
 
     # The report must not relabel a declared assertion, drop one, or invent one
     # to hide a red pass assertion or a green known gap.
-    mismatches = assertion_matrix_violations(scenarios)
+    mismatches = assertion_matrix_violations(scenarios, bundler_ref: bundler_ref)
     raise AssertionError, mismatches.join("; ") unless mismatches.empty?
 
     # task-517: recompute the summary from the assertions and reject a report
@@ -1087,16 +1185,20 @@ module BenchM9
     true
   end
 
-  def self.scenario_matrix
+  # task-652: --list-scenarios is profile-aware so the 2.7 matrix (and the fixed
+  # reason of every known_gap) can be inspected without running a benchmark.
+  def self.scenario_matrix(bundler_ref: DEFAULT_BUNDLER_REF)
     SCENARIOS.map do |scenario|
       {
         "id" => scenario[:id],
         "name" => scenario[:name],
         "definition" => scenario[:definition],
         "assertions" => scenario[:assertions].map do |assertion_id|
+          expectation = declared_expectation_details(scenario[:id], assertion_id, bundler_ref: bundler_ref)
           {
             "id" => assertion_id,
-            "expectation" => declared_expectation(scenario[:id], assertion_id),
+            "expectation" => expectation["expectation"],
+            "reason" => expectation["reason"],
           }
         end,
         "n" => scenario[:n],
@@ -1109,6 +1211,8 @@ module BenchM9
 
     # task-647: exposed for the spec's default-value check.
     attr_reader :bundler_ref
+    # task-652: lockfile digests captured by prepare!, compared by S5a.
+    attr_reader :locks
 
     def initialize(runs:, sample_ms:, artifact_dir:, bundler_ref: DEFAULT_BUNDLER_REF)
       @runs = runs
@@ -1122,6 +1226,7 @@ module BenchM9
       @unmeasured = []
       @notes = []
       @hello_gem = nil
+      @hello_dep_gem = nil
       @tampered_hello_gem = nil
       @corrupt_cut = nil
       @native_gem = nil
@@ -1129,6 +1234,7 @@ module BenchM9
       @native_error = nil
       @manifest = nil
       @runtime_dirs = []
+      @locks = {}
     end
 
     def run
@@ -1152,6 +1258,7 @@ module BenchM9
       @home = File.join(@scratch, "home")
       FileUtils.mkdir_p(@home)
 
+      build_hello_dep_gem
       build_hello_gem
       @app_base = build_hello_app
       seed = copy_tree(@app_base, "seed-hello")
@@ -1160,6 +1267,9 @@ module BenchM9
       raise "seed install did not produce Gemfile.lock" unless File.file?(lock)
 
       FileUtils.cp(lock, File.join(@app_base, "Gemfile.lock"))
+      # task-652: S5a compares the lockfile bytes itself (S4l-style digest), not
+      # only the installed tree: a hit must be a true no-op for Gemfile.lock.
+      @locks = { "base" => lock_digest(File.join(@app_base, "Gemfile.lock")) }
       manifest_path = manifest_path(seed)
       raise "seed install did not produce a runtime manifest" unless File.file?(manifest_path)
 
@@ -1176,9 +1286,8 @@ module BenchM9
       prepare_native!
     end
 
-    def build_hello_gem
-      source = File.join(@artifact_dir, "src", "hello")
-      write_file(File.join(source, "hello.gemspec"), <<~RUBY)
+    def hello_gemspec
+      <<~RUBY
         Gem::Specification.new do |spec|
           spec.name = "hello"
           spec.version = "1.0.0"
@@ -1186,8 +1295,34 @@ module BenchM9
           spec.authors = ["celerite bench"]
           spec.files = ["lib/hello.rb"]
           spec.license = "MIT"
+          spec.add_runtime_dependency "hello_dep", ">= 0"
         end
       RUBY
+    end
+
+    def build_hello_dep_gem
+      source = File.join(@artifact_dir, "src", "hello_dep")
+      FileUtils.rm_rf(source)
+      write_file(File.join(source, "hello_dep.gemspec"), <<~RUBY)
+        Gem::Specification.new do |spec|
+          spec.name = "hello_dep"
+          spec.version = "1.0.0"
+          spec.summary = "benchmark hello dependency"
+          spec.authors = ["celerite bench"]
+          spec.files = ["lib/hello_dep.rb"]
+          spec.license = "MIT"
+        end
+      RUBY
+      write_file(File.join(source, "lib", "hello_dep.rb"), HELLO_DEP_SOURCE)
+      gem_path = build_gem(source, "hello_dep")
+      @hello_dep_gem = File.join(@artifact_dir, "src", "hello_dep-1.0.0.gem")
+      FileUtils.cp(gem_path, @hello_dep_gem)
+    end
+
+    def build_hello_gem
+      source = File.join(@artifact_dir, "src", "hello")
+      FileUtils.rm_rf(source)
+      write_file(File.join(source, "hello.gemspec"), hello_gemspec)
       write_file(File.join(source, "lib", "hello.rb"), HELLO_SOURCE)
       gem_path = build_gem(source, "hello")
       @hello_gem = File.join(@artifact_dir, "src", "hello-1.0.0.gem")
@@ -1197,6 +1332,7 @@ module BenchM9
 
     def build_tampered_hello_gem
       source = File.join(@artifact_dir, "src", "hello")
+      write_file(File.join(source, "hello.gemspec"), hello_gemspec)
       write_file(File.join(source, "lib", "hello.rb"), TAMPERED_SOURCE)
       gem_path = build_gem(source, "hello-tampered")
       @tampered_hello_gem = File.join(@artifact_dir, "src", "hello-tampered-1.0.0.gem")
@@ -1238,6 +1374,7 @@ module BenchM9
         )
       RUBY
       FileUtils.cp(@hello_gem, File.join(dir, "vendor", "cache", "hello-1.0.0.gem"))
+      FileUtils.cp(@hello_dep_gem, File.join(dir, "vendor", "cache", "hello_dep-1.0.0.gem"))
       dir
     end
 
@@ -1316,7 +1453,9 @@ module BenchM9
       )
       raise "gem build failed for #{label}: #{error}#{output}" unless status.success?
 
-      gem = File.join(source, label.start_with?("hello") ? "hello-1.0.0.gem" : "#{label}-1.0.0.gem")
+      # task-652: hello_dep also starts with "hello", so match the label exactly.
+      gem_name = %w[hello hello-tampered].include?(label) ? "hello-1.0.0.gem" : "#{label}-1.0.0.gem"
+      gem = File.join(source, gem_name)
       gem = Dir.glob(File.join(source, "*.gem")).max_by { |path| File.mtime(path) } unless File.file?(gem)
       raise "gem build produced no .gem for #{label}" unless gem && File.file?(gem)
 
@@ -1739,8 +1878,12 @@ module BenchM9
       # task-640: derive each expectation from the capabilities declared by this
       # scenario's samples. This is the single place that decides known_gap, so
       # resource, Ruby-count, and IO assertions cannot disagree with the sample.
+      # task-652: the profile comes from the runner's --bundler-ref and every
+      # known_gap carries its fixed reason into the report.
       assertions.each do |entry|
-        entry["expectation"] = BenchM9.declared_expectation(scenario[:id], entry["id"], samples: samples)
+        expectation = BenchM9.declared_expectation_details(scenario[:id], entry["id"], samples: samples, bundler_ref: @bundler_ref)
+        entry["expectation"] = expectation["expectation"]
+        entry["reason"] = expectation["reason"]
       end
       failed = assertions.count { |entry| entry["expectation"] == "pass" && entry["pass"] != true }
       unexpected = assertions.count { |entry| entry["expectation"] == "known_gap" && entry["pass"] == true }
@@ -2184,36 +2327,64 @@ module BenchM9
       samples = []
       @runs.times do |index|
         dir = copy_tree(@app_base, format("s5a-%02d", index + 1))
-        seed = capture(install_command, chdir: dir, env: install_env(dir, fast_path: true), label: "S5a seed #{index + 1}")
+        # task-652: the seed runs with the *default* environment (fast path on
+        # by default; CELERITE_FAST_PATH / CELERITE_EVAL_CACHE are not injected).
+        # The cache directory is fresh, so this re-install misses the install
+        # record and falls back to the bridge, which is what lets the measured
+        # run below prove the default hit instead of an explicitly switched one.
+        seed = capture(install_command, chdir: dir, env: default_install_env(dir), label: "S5a seed #{index + 1}")
+        seed_lock = lock_digest(lock_path(dir))
         FileUtils.rm_rf(File.join(dir, "vendor", "cache"))
-        hit = measure("S5a", index, install_command, chdir: dir, env: install_env(dir, fast_path: true))
+        hit = measure("S5a", index, install_command, chdir: dir, env: default_install_env(dir))
+        hit_lock = lock_digest(lock_path(dir))
         hit_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
         hit_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
         compat = measure(
           "S5a", @runs + index, install_command,
           chdir: dir,
-          env: install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
+          env: default_install_env(dir).merge("CELERITE_FAST_PATH" => "0", "CELERITE_EVAL_CACHE" => "0")
         )
+        compat_lock = lock_digest(lock_path(dir))
         compat_specs = spec_dependencies(File.join(dir, "vendor", "bundle"))
         compat_tree = tree_size_sha_map(tree_snapshot(File.join(dir, "vendor", "bundle")))
         sample = hit
         sample["seed_exit_code"] = seed[:status]
-        sample["fast_path"] = fast_path_report(hit["stderr"])
+        # task-652: the hit must be a real fast-path hit (no bridge process, no
+        # RPC), so keep the bridge counters next to the fast-path reason lines.
+        # `bridge:`/`fast-path:` lines are still removed before the stderr
+        # comparison, but the counters stay quoted in the sample.
+        sample["fast_path"] = fast_path_report(hit["stderr"]).merge(bridge_stats(hit["stderr"]))
         sample["hit_exit_code"] = hit["exit_code"]
         sample["compat_exit_code"] = compat["exit_code"]
         sample["hit_stdout_normalized"] = BenchM9.normalize_compat_stdout(hit["stdout"].to_s)
         sample["compat_stdout_normalized"] = BenchM9.normalize_compat_stdout(compat["stdout"].to_s)
+        sample["hit_stderr_normalized"] = BenchM9.normalize_compat_stderr(hit["stderr"].to_s)
+        sample["compat_stderr_normalized"] = BenchM9.normalize_compat_stderr(compat["stderr"].to_s)
         sample["spec_deps"] = hit_specs
         sample["compat_spec_deps"] = compat_specs
         sample["hit_tree"] = hit_tree
         sample["compat_tree"] = compat_tree
+        sample["seed_lock_sha256"] = seed_lock
+        sample["hit_lock_sha256"] = hit_lock
+        sample["compat_lock_sha256"] = compat_lock
         samples << sample
       end
       exit_codes_equal = samples.all? { |sample| sample["hit_exit_code"] == sample["compat_exit_code"] }
       stdout_equal = samples.all? { |sample| sample["hit_stdout_normalized"] == sample["compat_stdout_normalized"] }
+      stderr_equal = samples.all? { |sample| sample["hit_stderr_normalized"] == sample["compat_stderr_normalized"] }
       specs_equal = samples.all? { |sample| sample["spec_deps"] == sample["compat_spec_deps"] }
+      specs_nonempty = samples.all? { |sample| !sample["spec_deps"].empty? && !sample["compat_spec_deps"].empty? }
       trees_equal = samples.all? { |sample| sample["hit_tree"] == sample["compat_tree"] }
       hits = samples.all? { |sample| sample["fast_path"]["hit"] }
+      hit_bridge_zero = samples.all? do |sample|
+        procs = sample["fast_path"]["procs"]
+        rpc = sample["fast_path"]["rpc"]
+        procs == 0 && rpc == 0
+      end
+      locks_equal = samples.all? do |sample|
+        sample["seed_lock_sha256"] == sample["hit_lock_sha256"] &&
+          sample["hit_lock_sha256"] == sample["compat_lock_sha256"]
+      end
       compat_zero = samples.all? { |sample| sample["compat_exit_code"] == 0 }
       assertions = [
         assertion("S5a.exit_codes_equal", "hit and compat installs exit with the same code",
@@ -2222,14 +2393,26 @@ module BenchM9
         assertion("S5a.stdout_equal", "hit and compat stdout match after bridge/fast-path/cache lines are removed",
                   stdout_equal,
                   samples.map { |sample| { "hit" => sample["hit_stdout_normalized"], "compat" => sample["compat_stdout_normalized"] } }.inspect),
+        assertion("S5a.stderr_equal", "hit and compat stderr match after bridge/fast-path/cache lines are removed",
+                  stderr_equal,
+                  samples.map { |sample| { "hit" => sample["hit_stderr_normalized"], "compat" => sample["compat_stderr_normalized"] } }.inspect),
         assertion("S5a.spec_deps_equal", "installed-spec dependency names and requirements match",
                   specs_equal,
+                  samples.map { |sample| { "hit" => sample["spec_deps"], "compat" => sample["compat_spec_deps"] } }.inspect),
+        assertion("S5a.spec_deps_nonempty", "the installed-spec dependency set is non-empty on both sides",
+                  specs_nonempty,
                   samples.map { |sample| { "hit" => sample["spec_deps"], "compat" => sample["compat_spec_deps"] } }.inspect),
         assertion("S5a.tree_equal", "install-tree content (size:sha256 per relative path) matches",
                   trees_equal,
                   samples.map { |sample| { "hit" => sample["hit_tree"], "compat" => sample["compat_tree"] } }.inspect),
-        assertion("S5a.hit_observed", "the measured default-path install hit the fast path", hits,
+        assertion("S5a.lock_unchanged", "Gemfile.lock SHA-256 is identical before the hit and after the compat run",
+                  locks_equal,
+                  samples.map { |sample| [sample["seed_lock_sha256"], sample["hit_lock_sha256"], sample["compat_lock_sha256"]] }.inspect),
+        assertion("S5a.hit_observed", "the measured default-environment install hit the fast path", hits,
                   samples.map { |sample| sample["fast_path"] }.inspect),
+        assertion("S5a.hit_zero_bridge", "a fast-path hit performs no bridge RPC and spawns no bridge process",
+                  hit_bridge_zero,
+                  samples.map { |sample| { "procs" => sample["fast_path"]["procs"], "rpc" => sample["fast_path"]["rpc"] } }.inspect),
         assertion("S5a.compat_exit_zero", "the compatibility-path install exits 0", compat_zero,
                   samples.map { |sample| sample["compat_exit_code"] }.inspect),
       ]
@@ -2483,6 +2666,7 @@ module BenchM9
             "name" => entry["id"],
             "pass" => entry["pass"],
             "detail" => entry["detail"],
+            "reason" => entry["reason"],
           }
         end
       end
@@ -2594,7 +2778,10 @@ module BenchM9
   # task-517: --evaluate must walk SCENARIOS assertion by assertion. Before this
   # check, deleting a green pass assertion (for example S5.exit_zero) still
   # exited 0 because only declared known_gap assertions were verified.
-  def self.assertion_matrix_violations(scenarios)
+  # task-652: the profile comes from the report's own host.bundler_ref, so a
+  # 2.7 report is re-evaluated with the 2.7 matrix (and its reasons); a report
+  # without host.bundler_ref falls back to the default profile.
+  def self.assertion_matrix_violations(scenarios, bundler_ref: DEFAULT_BUNDLER_REF)
     violations = []
     scenarios.each do |scenario|
       declared = SCENARIO_BY_ID[scenario["id"]]
@@ -2604,12 +2791,17 @@ module BenchM9
       reported = scenario["assertions"].is_a?(Array) ? scenario["assertions"] : []
       declared_ids.each do |assertion_id|
         entry = reported.find { |assertion| assertion["id"] == assertion_id }
-        expected = declared_expectation(scenario["id"], assertion_id, samples: scenario["samples"])
+        expectation = declared_expectation_details(
+          scenario["id"], assertion_id, samples: scenario["samples"], bundler_ref: bundler_ref
+        )
+        expected = expectation["expectation"]
         if entry.nil?
           message = expected == "known_gap" ? "missing known_gap assertion" : "missing assertion"
           violations << "#{message}: #{assertion_id}"
         elsif expectation_of(entry) != expected
           violations << "expectation mismatch: #{assertion_id} must be #{expected}"
+        elsif expected == "known_gap" && reason_of(entry) != expectation["reason"].to_s
+          violations << "known_gap reason mismatch: #{assertion_id} must be #{expectation["reason"]}"
         end
       end
       reported.each do |assertion|
@@ -2699,7 +2891,7 @@ module BenchM9
       when "--bundler-ref"
         options[:bundler_ref] = parse_bundler_ref(argv.shift)
       when "--list-scenarios"
-        puts JSON.pretty_generate(scenario_matrix)
+        puts JSON.pretty_generate(scenario_matrix(bundler_ref: options[:bundler_ref]))
         return 0
       when "--evaluate"
         path = argv.shift

@@ -977,7 +977,7 @@ S6d 样本（run 1）：
 - `crystal tool format --check src spec`：通过（exit 0）。
 - `shards build`：exit 0（仅既有 `File.executable?` deprecation warning 两处，非本 task 引入）。
 - `ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`。
-- `git diff --check`：通过（exit 0）。
+- `git diff --check`：task-647 自述「通过（exit 0）」不实——本文件第 990 行行尾残留一个裸 CR（git 视为行尾空白），当时 `git diff --check` 应为 exit 2；task-652 删除该 CR 后，本次提交前实测 exit 0。
 - 父红对照（`git archive f49d376` 解出 → 拷入本 task 的 `spec/m9_bench_harness_spec.cr` → `crystal spec spec/m9_bench_harness_spec.cr`）：**19 examples, 12 failures, 1 error, 0 pending**（FAIL：`declares all sixteen scenarios` 计数/顺序不匹配；新增 S5p/S5s/S5a/--bundler-ref/pure-function 例因 f49d376 bench 不支持而红；`contract_report` 的 13/16 矩阵错位亦触发既有红例）。证明新 spec 确实卡住了“缺场景/缺参数”的父基线。
 
 ### 限制 / 未验证
@@ -988,3 +988,51 @@ S6d 样本（run 1）：
 - **S5a 需要删 `vendor/cache`**：兼容路径（4.0.24/Bundler 参考实现）在 `vendor/cache` 存在且非 frozen 时会 `cache` 并打印 `Updating files in vendor/cache` / `  * hello-1.0.0.gem`（`commands_install.cr:1215-1225,1733-1760`；上游 install.rb:51-53），而 fast-path hit 只合成 summary 两行，stdout 不可比；故 S5a 在 hit/compat 前删除 vendor/cache，只比较 install 语义产物。
 - **2.7.2 profile**：本机可执行且 S5p/S5s/S5a 全绿，但 S5d/S5f/S6d/S7 在 2.7.2 profile 下失败（见上）；这些失败存在于 2.7.2 参考路径行为差异，不由本 task 引入，需单独立项/裁决（尤其 S7.checksum_rejected 在 2.7.2 下返回 0）。
 - **未验证**：macOS（IO 计数器按 task-635 仍为 known_gap 设计）、Linux CI、`--runs 5` 长稳；本次只跑 `--runs 1`。
+
+## task-652：S5a 证据补强与 2.7.2 profile 化
+
+### 改动点
+
+- `script/bench_m9.rb`
+  - fixture：新增 `hello_dep-1.0.0.gem`（无依赖），`hello` gemspec 增加 `add_runtime_dependency "hello_dep", ">= 0"`，离线索引与 `vendor/cache` 同时放入两个 gem；S5a 依赖轴从 `[] == []` 变为非空集合逐字对照（新增 `S5a.spec_deps_nonempty`）。
+  - S5a 三段安装（seed / hit / compat）全部改用默认环境（`default_install_env`，不注入 `CELERITE_FAST_PATH`/`CELERITE_EVAL_CACHE`）；hit 侧新增 `S5a.hit_zero_bridge`，断言 `fast_path.hit == true` 且 `procs == 0 && rpc == 0`。
+  - 新增 `S5a.stderr_equal`：删除 `bridge:`、`fast-path:` 前缀行以及含 `.celerite` 的行后逐字比较（规则见 `normalize_compat_stderr` 注释）。
+  - 新增 `S5a.lock_unchanged`：seed 安装前、hit 安装后、compat 安装后的 `Gemfile.lock` SHA-256 三者相等。
+  - 新增 2.7 profile：`--bundler-ref` 为 `2.7` 或 `2.7.*` 时，把 8 条断言登记为 `known_gap` 并写入固定 reason；`--evaluate` 在 reason 缺失/不匹配或断言意外转绿时失败；默认 profile 行为不变。
+- `spec/m9_bench_harness_spec.cr`：`SCENARIOS[:assertions]` 登记 S5a 13 条；新增 2.7 profile 矩阵与 reason 校验用例；`contract_report` 注入 reason。
+- `docs/roadmap-evidence/M9-l181-bench.md`：删除第 990 行行尾裸 CR；修正第 980 行门禁自述；新增本节。
+
+### 默认 profile 实测（`ruby script/bench_m9.rb --runs 1`）
+
+- 结论行原文：`assertions: 114 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`
+- 报告：`.tmp-t652/bench_m9_20261209T002938Z.json`（`host.bundler_ref = "4.0.24"`）。
+- S5a：13/13 PASS（含新增 4 轴）；hit 侧默认 env 命中（`fast-path: install hit (digest=7c0371d0dcad)`），`bridge: procs=0 rpc=0`；compat 侧 `bridge: procs=1 rpc=9`。
+
+### 2.7.2 profile 实测（`ruby script/bench_m9.rb --bundler-ref 2.7.2 --runs 1`）
+
+- 结论行原文：`assertions: 106 passed / 8 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`
+- 报告：`.tmp-t652b/bench_m9_20261209T003103Z.json`（`host.bundler_ref = "2.7.2"`）。
+- 8 条 known_gap（实测 `pass=false`，reason 原文）：
+  - `S5d.zero_rpc`：`2.7 lock has no CHECKSUMS: fast path fails closed by design`
+  - `S5d.zero_ruby_processes`：同上
+  - `S5f.fast_path_hit`：同上
+  - `S5f.zero_rpc`：同上
+  - `S5f.zero_ruby_processes`：同上
+  - `S6d.zero_procs_rpc`：同上
+  - `S6d.zero_ruby_processes`：同上
+  - `S7.checksum_rejected`：`2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected`
+- S5a 在 2.7.2 下仍 13/13 PASS（`vendor/cache` 已删除，install record 命中；fail-closed 只发生在 app-cache checksum 门槛）。
+
+### S5a 新增四轴实测值
+
+- 依赖集：两侧均为 `["runtime:hello_dep [">= 0".freeze]"]`（非空且逐字相等）。
+- stderr（归一化后）SHA-256：两侧均为 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`（空串）。默认 profile 下 hit/compat 的 stderr 全部是 `bridge:`/`fast-path:` 或含 `.celerite` 的行，归一化后为空——该轴当前只能捕捉「其他」stderr 漂移，属弱证据，如实登记。
+- `Gemfile.lock` SHA-256：默认 profile 三者均为 `286b5965a1cf08b37cc899a4c9134df789fe09fcde50b02cc9a63c4d99fe2862`；2.7.2 三者均为 `2485638f41b657543c9283e43ba204ed5eba9f3269fc3f01534957d3e7e95888`。
+- tree（`size:sha256`，8 个相对路径）：`hit_tree == compat_tree`。
+
+### 限制 / 未验证
+
+- 未在 Linux CI 与 macOS 实跑；macOS 的 `io_read_measured` 仍为 known_gap（task-635 设计）。
+- 仅 `--runs 1`，未做 `--runs 5` 长跑。
+- 2.7.2 profile 未在 Linux 复跑；profile 判定仅覆盖 `2.7`/`2.7.*`，其他 2.x 未登记。
+- stderr 轴归一化后为空（见上）；lock 轴只覆盖 `Gemfile.lock`，不含 `vendor/cache` 内 gem 字节；tree 轴为 `size:sha256` 摘要，不做文件内容逐字比较。

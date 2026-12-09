@@ -10,7 +10,9 @@ require "json"
 # resource assertions to every scenario and aligns S3 with the post-task-525
 # default exec adapter path. task-647 adds the plugin/source boundary scenarios
 # (S5p/S5s), the hit-vs-compat four-way comparison (S5a) and the optional
-# `--bundler-ref` profile selector.
+# `--bundler-ref` profile selector. task-652 adds the stderr/lock/dependency
+# axes to S5a and makes the 2.7 profile declare its eight fast-path gaps as
+# known_gap with a fixed reason that --evaluate must see.
 # These examples only exercise the harness CLI; no gem is installed and no
 # benchmark scenario is run.
 
@@ -70,7 +72,7 @@ private def scenario_assertions : Hash(String, Array(String))
     "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
     "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
     "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
-    "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
+    "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
     "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
     "S7"   => %w[S7.checksum_rejected S7.corrupt_rejected S7.failure_cleanup S7.retry_succeeds S7.retry_content S7.cpu_measured S7.rss_measured S7.io_read_measured],
@@ -123,14 +125,17 @@ private def contract_report(name : String,
         known_gap += 1 unless green
         unexpected_pass += 1 if green
         unless drop_known_gaps
-          gaps << %({"scenario":"#{scenario_id}","name":"#{assertion_id}","pass":#{green},"detail":"injected"})
+          gaps << %({"scenario":"#{scenario_id}","name":"#{assertion_id}","pass":#{green},"detail":"injected","reason":"injected"})
         end
       elsif green
         passed += 1
       else
         failed += 1
       end
-      %({"id":"#{assertion_id}","expectation":"#{gap ? "known_gap" : "pass"}","pass":#{green},"detail":"injected"})
+      # task-652: every known_gap carries a reason; --evaluate rejects one that
+      # drops it. The default-profile fixtures always inject it.
+      reason_json = gap ? %(,"reason":"injected") : ""
+      %({"id":"#{assertion_id}","expectation":"#{gap ? "known_gap" : "pass"}","pass":#{green},"detail":"injected"#{reason_json}})
     end
     if extra_pass && scenario_id == "S5"
       entries << %({"id":"#{extra_pass}","expectation":"pass","pass":true,"detail":"injected"})
@@ -144,6 +149,63 @@ private def contract_report(name : String,
   path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
   FileUtils.mkdir_p(File.dirname(path))
   File.write(path, %({"format":"celerite.bench-m9/1","scenarios":[#{scenarios.join(",")}],"assertions":{"passed":#{summary_passed || passed},"known_gap":#{known_gap},"failed":#{failed},"unexpected_pass":#{unexpected_pass}},"known_gaps":[#{gaps.join(",")}],"unmeasured":#{unmeasured_json},"passed":#{reported_top}}))
+  path
+end
+
+# task-652: the 2.7 profile declares exactly these eight fast-path/checksum
+# assertions as known_gap, each with a fixed reason. The spec mirrors the text
+# so a reason change without an evidence update fails here.
+private def profile_272_known_gaps : Hash(String, String)
+  fast_path = "2.7 lock has no CHECKSUMS: fast path fails closed by design"
+  checksum = "2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected"
+  {
+    "S5d.zero_rpc"            => fast_path,
+    "S5d.zero_ruby_processes" => fast_path,
+    "S5f.fast_path_hit"       => fast_path,
+    "S5f.zero_rpc"            => fast_path,
+    "S5f.zero_ruby_processes" => fast_path,
+    "S6d.zero_procs_rpc"      => fast_path,
+    "S6d.zero_ruby_processes" => fast_path,
+    "S7.checksum_rejected"    => checksum,
+  }
+end
+
+# Builds a full sixteen-scenario report for the 2.7 profile: the eight gap
+# assertions are red known_gap with their fixed reasons, everything else is a
+# green pass. Knobs inject one breach: omit_reason drops the reason from the
+# assertion and its summary entry; green_gap makes one gap unexpectedly green.
+private def profile_272_report(name : String,
+                               omit_reason : String? = nil,
+                               green_gap : String? = nil) : String
+  passed = 0
+  known_gap = 0
+  unexpected_pass = 0
+  gaps = [] of String
+  scenarios = scenario_assertions.map do |scenario_id, assertion_ids|
+    entries = assertion_ids.map do |assertion_id|
+      reason = profile_272_known_gaps[assertion_id]?
+      if reason
+        green = assertion_id == green_gap
+        if green
+          unexpected_pass += 1
+        else
+          known_gap += 1
+        end
+        unless assertion_id == omit_reason
+          gaps << %({"scenario":#{scenario_id.to_json},"name":#{assertion_id.to_json},"pass":#{green},"detail":"injected","reason":#{reason.to_json}})
+        end
+        reason_json = assertion_id == omit_reason ? "" : %(,"reason":#{reason.to_json})
+        %({"id":#{assertion_id.to_json},"expectation":"known_gap","pass":#{green},"detail":"injected"#{reason_json}})
+      else
+        passed += 1
+        %({"id":#{assertion_id.to_json},"expectation":"pass","pass":true,"detail":"injected"})
+      end
+    end
+    %({"id":#{scenario_id.to_json},"assertions":[#{entries.join(",")}]})
+  end
+  path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
+  FileUtils.mkdir_p(File.dirname(path))
+  File.write(path, %({"format":"celerite.bench-m9/1","host":{"bundler_ref":"2.7.2"},"scenarios":[#{scenarios.join(",")}],"assertions":{"passed":#{passed},"known_gap":#{known_gap},"failed":0,"unexpected_pass":#{unexpected_pass}},"known_gaps":[#{gaps.join(",")}],"unmeasured":[],"passed":#{unexpected_pass.zero?}}))
   path
 end
 
@@ -361,7 +423,7 @@ describe "M9 L181 benchmark harness" do
     {
       "S5p" => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
       "S5s" => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
-      "S5a" => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.spec_deps_equal S5a.tree_equal S5a.hit_observed S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
+      "S5a" => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     }.each do |scenario_id, expected|
       entry = matrix.find { |item| item["id"].as_s == scenario_id }.not_nil!
       entry["n"].as_i.should eq(5)
@@ -403,6 +465,22 @@ describe "M9 L181 benchmark harness" do
       want = summary.join(nl) + nl
       got = BenchM9.normalize_compat_stdout(sample)
       raise "normalize mismatch: " + got.inspect unless got == want
+      stderr_sample = ["bridge: procs=0 rpc=0",
+                       "fast-path: install hit (digest=abc)",
+                       "fast-path: lock load miss (no-record /tmp/app/.celerite-cache/x.json)",
+                       "warning: kept"].join(nl) + nl
+      stderr_want = "warning: kept" + nl
+      unless BenchM9.normalize_compat_stderr(stderr_sample) == stderr_want
+        raise "stderr normalize mismatch: " + BenchM9.normalize_compat_stderr(stderr_sample).inspect
+      end
+      raise "2.7.2 profile not detected" unless BenchM9.two_seven_profile?("2.7.2")
+      raise "2.7 profile not detected" unless BenchM9.two_seven_profile?("2.7")
+      raise "default mistaken for 2.7" if BenchM9.two_seven_profile?("4.0.24")
+      reason = BenchM9.profile_known_gap_reason("S5d.zero_rpc", "2.7.2")
+      unless reason == "2.7 lock has no CHECKSUMS: fast path fails closed by design"
+        raise "missing profile reason: " + reason.inspect
+      end
+      raise "default profile leaked a reason" unless BenchM9.profile_known_gap_reason("S5d.zero_rpc", "4.0.24").nil?
       raise "default bundler ref changed" unless BenchM9::DEFAULT_BUNDLER_REF == "4.0.24"
       raise "default env not empty" unless BenchM9.bundler_ref_env(BenchM9::DEFAULT_BUNDLER_REF) == {}
       env = BenchM9.bundler_ref_env("2.7.2")
@@ -425,5 +503,61 @@ describe "M9 L181 benchmark harness" do
     status.success?.should be_true
     output.to_s.strip.should eq("ok")
     error.to_s.should eq("")
+  end
+
+  # task-652: --bundler-ref 2.7 must turn exactly the eight documented
+  # assertions into known_gap with a fixed reason, and must not touch the
+  # default profile's matrix.
+  it "declares the 2.7 profile known gaps with fixed reasons (task-652)" do
+    status, output, error = run_benchmark(["--bundler-ref", "2.7.2", "--list-scenarios"])
+    status.success?.should be_true
+    error.should eq("")
+
+    matrix = JSON.parse(output).as_a
+    gaps = {} of String => String
+    matrix.each do |scenario|
+      scenario["assertions"].as_a.each do |assertion|
+        case assertion["expectation"].as_s
+        when "known_gap"
+          gaps[assertion["id"].as_s] = assertion["reason"].as_s
+        when "pass"
+          assertion["reason"].as_s?.should be_nil
+        end
+      end
+    end
+    gaps.should eq(profile_272_known_gaps)
+
+    status, output, error = run_benchmark(["--list-scenarios"])
+    status.success?.should be_true
+    error.should eq("")
+    unless darwin?
+      JSON.parse(output).as_a.each do |scenario|
+        scenario["assertions"].as_a.each do |assertion|
+          assertion["expectation"].as_s.should eq("pass")
+          assertion["reason"].as_s?.should be_nil
+        end
+      end
+    end
+  end
+
+  # task-652: a 2.7 report is re-evaluated with the profile matrix from its own
+  # host.bundler_ref; dropping a reason or an unexpectedly green gap still fails.
+  it "evaluates a 2.7 report against the profile matrix (task-652)" do
+    path = profile_272_report("report-272-ok")
+    status, output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_true
+    output.includes?("evaluate: PASS").should be_true
+    output.includes?("known_gap=8").should be_true
+    error.should eq("")
+
+    path = profile_272_report("report-272-missing-reason", omit_reason: "S5f.zero_rpc")
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    error.includes?("known_gap reason mismatch: S5f.zero_rpc").should be_true
+
+    path = profile_272_report("report-272-green-gap", green_gap: "S5d.zero_rpc")
+    status, _output, error = run_benchmark(["--evaluate", path])
+    status.success?.should be_false
+    error.includes?("known gap unexpectedly passed").should be_true
   end
 end
