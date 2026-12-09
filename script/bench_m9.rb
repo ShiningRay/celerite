@@ -1074,13 +1074,18 @@ module BenchM9
   # installed gem archives and the fast path fails closed by design. The
   # zero-* and checksum gates below therefore cannot turn green under that
   # profile; that is a product capability boundary, not a regression. The
-  # reference 2.7 profile declares exactly these eight assertions as known_gap,
+  # reference 2.7 profile declares exactly these six assertions as known_gap,
   # each with a fixed reason so --evaluate can reject a report that drops it.
+  # task-689: S6d.zero_procs_rpc / S6d.zero_ruby_processes were removed from
+  # this list after two consecutive measured 2.7.2 runs (task-688 evidence,
+  # Windows --runs 1) showed the native no-change install hitting the fast
+  # path (hit=true, procs=0, rpc=0, digest=73c6c8891162) instead of failing
+  # closed; the declaration now follows that measurement.
   TWO_SEVEN_FAST_PATH_REASON = "2.7 lock has no CHECKSUMS: fast path fails closed by design"
   TWO_SEVEN_CHECKSUM_REASON = "2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected"
   TWO_SEVEN_KNOWN_GAPS = %w[
     S5d.zero_rpc S5d.zero_ruby_processes S5f.fast_path_hit S5f.zero_rpc
-    S5f.zero_ruby_processes S6d.zero_procs_rpc S6d.zero_ruby_processes S7.checksum_rejected
+    S5f.zero_ruby_processes S7.checksum_rejected
   ].freeze
 
   def self.two_seven_profile?(bundler_ref)

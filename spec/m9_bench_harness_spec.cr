@@ -166,7 +166,7 @@ private def contract_report(name : String,
   path
 end
 
-# task-652: the 2.7 profile declares exactly these eight fast-path/checksum
+# task-652/689: the 2.7 profile declares exactly these six fast-path/checksum
 # assertions as known_gap, each with a fixed reason. The spec mirrors the text
 # so a reason change without an evidence update fails here.
 private def profile_272_known_gaps : Hash(String, String)
@@ -178,13 +178,11 @@ private def profile_272_known_gaps : Hash(String, String)
     "S5f.fast_path_hit"       => fast_path,
     "S5f.zero_rpc"            => fast_path,
     "S5f.zero_ruby_processes" => fast_path,
-    "S6d.zero_procs_rpc"      => fast_path,
-    "S6d.zero_ruby_processes" => fast_path,
     "S7.checksum_rejected"    => checksum,
   }
 end
 
-# Builds a full sixteen-scenario report for the 2.7 profile: the eight gap
+# Builds a full sixteen-scenario report for the 2.7 profile: the six gap
 # assertions are red known_gap with their fixed reasons, everything else is a
 # green pass. Knobs inject one breach: omit_reason drops the reason from the
 # assertion and its summary entry; green_gap makes one gap unexpectedly green.
@@ -561,7 +559,7 @@ describe "M9 L181 benchmark harness" do
     status, output, error = run_benchmark(["--evaluate", path])
     status.success?.should be_true
     output.includes?("evaluate: PASS").should be_true
-    output.includes?("known_gap=8").should be_true
+    output.includes?("known_gap=6").should be_true
     error.should eq("")
 
     path = profile_272_report("report-272-missing-reason", omit_reason: "S5f.zero_rpc")

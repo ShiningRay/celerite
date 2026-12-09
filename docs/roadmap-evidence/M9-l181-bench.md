@@ -1275,3 +1275,12 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - 跨 ABI 仍未验证。
 - Windows 本机单次 `--runs 1` 非性能声明；表中耗时/CPU/RSS/IO 仅为本次单次采样记录，不作跨次、跨机性能比较。
 - 本节只记录 2.7.2 profile 在 HEAD `46bde44` 的一次实测证据：6 条声明 known_gap 如期出现、S6d 2 条声明项实际通过（unexpected_pass）、4 个 parity 场景断言通过、无 FAIL 断言；整体退出码 1 的原因是 unexpected_pass，而非失败断言。profile 声明与本次 S6d 实测的不一致未在本轮修正（只取证，不修产品、不改装具），待后续裁断。
+
+## task-689（2.7 profile S6d 声明订正，HEAD dfb6063 起）
+
+- 前提（task-688，`dfb6063`）：2.7.2 profile 实跑 `128 passed / 6 known_gap / 0 failed / 2 unexpected_pass`，overall FAIL；两个 unexpected_pass 为 `S6d.zero_procs_rpc`、`S6d.zero_ruby_processes`（实测 hit=true、procs=0、rpc=0、digest=`73c6c8891162`），与 `TWO_SEVEN_KNOWN_GAPS` 的八条声明不一致。
+- 确定性复跑（HEAD `dfb6063`，Windows `--runs 1 --bundler-ref 2.7.2`）：同为 `128 / 6 / 0 / 2`，digest 同 `73c6c8891162`（JSON `bench_m9_20261209T130223Z.json`），判定声明过期而非 flaky。
+- 修改：`script/bench_m9.rb` 的 `TWO_SEVEN_KNOWN_GAPS` 删除 S6d 两条（8→6 条），注释记录 task-688/689 实测依据；`spec/m9_bench_harness_spec.cr` 的镜像 hash 同步删两条、`known_gap=8` 期望改 `known_gap=6`。其余六条声明 gap（S5d.zero_rpc/zero_ruby_processes、S5f.fast_path_hit/zero_rpc/zero_ruby_processes、S7.checksum_rejected）未动。
+- 复验（本提交树）：两 bench spec 合跑 `38 examples, 0 failures`；2.7.2 bench `--runs 1` → `130 passed / 6 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`，exit 0（JSON `bench_m9_20261209T130457Z.json`）；默认 profile `--runs 1` → `136 passed / 0 / 0 / 0; overall: PASS`，exit 0（JSON `bench_m9_20261209T130612Z.json`）。
+- 边界与未验证：Windows 本机 `--runs 1`，非性能声明；跨 ABI、Linux/macOS 的 2.7.2 行为未验证；S6d 在无 CHECKSUMS 的 2.7 lock 下命中 fast path 的机制（种子安装 mint 路径）未在本轮深究，声明仅跟随本次两轮实测。明确不宣称 L168/L183 通过。
+- 处置：gongbu-t689 在复跑时终止且工作树干净；本节与代码改动由 lead 分片亲跑复验并提交（commit 说明中披露）。
