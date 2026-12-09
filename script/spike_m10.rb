@@ -1,23 +1,26 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# M10 M1-M5 measurement spike skeleton (task-719).
+# M10 M1-M5 measurement spike (task-719 skeleton; task-721 adds M2/M3).
 #
 # Layer definitions are taken verbatim from
 # docs/roadmap-evidence/M10-decision.md:57-61; this script does not change
-# them. Only M1 (the four-layer Ruby startup baseline) is runnable in this
-# slice. M2-M5 are declared with their documented inputs, metrics and owners
-# so later slices (T3/T4) fill in the measurement instead of redefining it.
+# them. M1 runs the four-layer Ruby startup baseline. M2/M3 consume the
+# opt-in bridge trace in src/celerite/bridge/client.cr
+# (`CELERITE_BRIDGE_TRACE=1` writes one `celerite-trace: <op> <elapsed_ms>`
+# line per RPC to stderr). M4/M5 stay declared with their documented inputs,
+# metrics and owners so later slices fill in the measurement instead of
+# redefining it.
 #
-# M2/M3 timing for later slices comes from the opt-in bridge trace in
-# src/celerite/bridge/client.cr (`CELERITE_BRIDGE_TRACE=1` writes one
-# `celerite-trace: <op> <elapsed_ms>` line per RPC to stderr). This skeleton
-# does not consume it yet.
+# The collector and the hello-app fixture are reused from
+# script/bench_m9.rb (its CLI entry is guarded by
+# `$PROGRAM_NAME == __FILE__`, so requiring it runs nothing): Win32
+# process-tree sampling on Windows, /proc on Linux, ps on macOS, null
+# elsewhere. A metric the host cannot sample stays nil ("unmeasured"); zero
+# is never fabricated.
 #
-# The collector is reused from script/bench_m9.rb (its CLI entry is guarded by
-# `$PROGRAM_NAME == __FILE__`, so requiring it runs nothing): Win32 process-tree
-# sampling on Windows, /proc on Linux, ps on macOS, null elsewhere. A metric the
-# host cannot sample stays nil ("unmeasured"); zero is never fabricated.
+# M2/M3 are measurement only: this script does not decide M10/K4-K7 and does
+# not apply a threshold to M5.
 
 require "fileutils"
 require "json"
@@ -37,6 +40,10 @@ module SpikeM10
   DEFAULT_ARTIFACT_DIR = File.expand_path("../.tmp-scratch/spike-m10", __dir__)
   LAYER_IDS = %w[M1 M2 M3 M4 M5].freeze
   MEDIAN_METRICS = %w[wall_s cpu_user_s cpu_system_s rss_peak_kb read_bytes write_bytes].freeze
+  M2_METRICS = %w[wall_ms spawn_ms first_rpc_ms handshake_ms first_rpc_elapsed_ms rpc_count].freeze
+  M3_METRICS = %w[op count_per_run median_ms min_ms max_ms share].freeze
+  BRIDGE_TRACE_PATTERN = /\Acelerite-trace: (\S+) ([0-9.]+)\z/
+  BRIDGE_STATS_PATTERN = /bridge: procs=(\d+) rpc=(\d+) req_bytes=(\d+) resp_bytes=(\d+)/
 
   # M1: M10-decision.md:57, four commands verbatim. `argv` is how the shell
   # form is handed to Process.spawn on each host; `documented` stays the
@@ -64,8 +71,7 @@ module SpikeM10
     },
   ].freeze
 
-  # M2-M5: definitions quoted from M10-decision.md:58-61. `status` is always
-  # reported as not_implemented in this slice, with the owning slice named.
+  # M2-M5: definitions quoted from M10-decision.md:58-61.
   LAYER_PLANS = {
     "M2" => {
       "name" => "spawn decomposition",
@@ -73,7 +79,7 @@ module SpikeM10
       "owner" => "T3",
       "metrics" => %w[spawn_ms first_rpc_ms handshake_ms],
       "inputs" => ["M1", "CELERITE_BRIDGE_TRACE"],
-      "note" => "task-704 correction: after task-622 S5/S5f default shapes perform 0 RPC, so their first-RPC wait does not exist; the three forms need re-derivation before measuring.",
+      "note" => "task-704 correction: after task-622 S5/S5f default shapes perform 0 RPC, so their first-RPC wait does not exist. The measured forms are therefore exec+bridge, the compat install (FAST_PATH=0 EVAL_CACHE=0) and the default hit form (0 RPC; its upper bound degenerates to spawn).",
     },
     "M3" => {
       "name" => "RPC decomposition",
@@ -81,7 +87,7 @@ module SpikeM10
       "owner" => "T3",
       "metrics" => %w[op elapsed_ms request_bytes response_bytes],
       "inputs" => ["CELERITE_BRIDGE_TRACE"],
-      "note" => "The 9-RPC composition is inferred, not measured; a second recorded composition exists (task-488). The trace supplies op and elapsed_ms; byte fields would extend the trace line in a later slice.",
+      "note" => "The 9-RPC composition is inferred, not measured; a second recorded composition exists (task-488). The trace supplies op and elapsed_ms; per-RPC request/response bytes are not emitted by the trace (client.cr:159), so only the aggregate bridge-stat totals are recorded.",
     },
     "M4" => {
       "name" => "phase decomposition",
@@ -112,8 +118,53 @@ module SpikeM10
     },
   }.freeze
 
+  # M2 forms. Every form is a fresh seeded hello-app directory so one sample
+  # cannot warm the next. `env` lambdas run inside BenchM9::Runner, whose
+  # private helpers build the same environment bench_m9 uses.
+  M2_FORMS = {
+    "exec-bridge" => {
+      "title" => "celerite exec + bridge (non-default shape: bridge resolved from the executable)",
+      "command_text" => "<celerite> exec ruby -e 'p 1'",
+      "env_overrides" => %w[CELERITE_BRIDGE_TRACE=1 CELERITE_BRIDGE_STATS=1],
+      "argv" => ->(runner, _dir) { [runner.send(:celerite_bin), "exec", "ruby", "-e", "p 1"] },
+      "env" => lambda do |runner, dir|
+        runner.send(:base_env, dir).merge(
+          "CELERITE_BRIDGE_TRACE" => "1",
+          "CELERITE_BRIDGE_STATS" => "1"
+        )
+      end,
+    },
+    "compat" => {
+      "title" => "no-change install, compat form (FAST_PATH=0 EVAL_CACHE=0)",
+      "command_text" => "<celerite> install (bench_m9 Runner#install_command)",
+      "env_overrides" => %w[CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0 CELERITE_BRIDGE_TRACE=1 CELERITE_BRIDGE_STATS=1 CELERITE_FAST_PATH_DEBUG=1],
+      "argv" => ->(runner, _dir) { runner.send(:install_command) },
+      "env" => ->(runner, dir) { compat_env(runner, dir) },
+    },
+    "hit" => {
+      "title" => "no-change install, default form (fast-path hit; 0 RPC expected)",
+      "command_text" => "<celerite> install (bench_m9 Runner#install_command)",
+      "env_overrides" => %w[CELERITE_BRIDGE_TRACE=1 CELERITE_BRIDGE_STATS=1 CELERITE_FAST_PATH_DEBUG=1],
+      "argv" => ->(runner, _dir) { runner.send(:install_command) },
+      "env" => lambda do |runner, dir|
+        runner.send(:default_install_env, dir).merge(
+          "CELERITE_BRIDGE_TRACE" => "1",
+          "CELERITE_BRIDGE_STATS" => "1"
+        )
+      end,
+    },
+  }.freeze
+
   def self.now_monotonic
     Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  def self.round3(value)
+    value.is_a?(Numeric) ? value.round(3) : nil
+  end
+
+  def self.slug(value)
+    value.to_s.gsub(/[^0-9A-Za-z]+/, "-").gsub(/\A-|-\z/, "")
   end
 
   def self.parse(argv)
@@ -127,6 +178,7 @@ module SpikeM10
       sample_ms: DEFAULT_SAMPLE_MS,
       timeout_s: DEFAULT_TIMEOUT_S,
       workdir: ROOT,
+      dry_run: false,
       original_argv: argv.dup,
     }
     until argv.empty?
@@ -142,6 +194,19 @@ module SpikeM10
           raise ArgumentError, "--layer accepts a comma-separated subset of #{LAYER_IDS.join(", ")}"
         end
         options[:layers] = layers
+      when "--mode"
+        raw = argv.shift.to_s.downcase
+        options[:layers] =
+          case raw
+          when "m1" then ["M1"]
+          when "m2" then ["M2"]
+          when "m3" then ["M3"]
+          when "m2m3", "m2+m3", "m3m2", "m3+m2" then ["M2", "M3"]
+          else
+            raise ArgumentError, "--mode must be m1, m2, m3 or m2m3"
+          end
+      when "--dry-run"
+        options[:dry_run] = true
       when "--runs"
         options[:runs] = Integer(argv.shift)
       when "--warmup"
@@ -166,7 +231,7 @@ module SpikeM10
       end
     end
     if options[:runs] < MIN_RUNS
-      raise ArgumentError, "--runs must be >= #{MIN_RUNS}: M1 takes a median of N>=5 samples"
+      raise ArgumentError, "--runs must be >= #{MIN_RUNS}: every layer takes a median of N>=5 samples"
     end
     raise ArgumentError, "--warmup must be >= 0" if options[:warmup].negative?
     raise ArgumentError, "--timeout must be positive" unless options[:timeout_s].positive?
@@ -179,18 +244,20 @@ module SpikeM10
     <<~TEXT
       Usage: ruby script/spike_m10.rb [options]
 
-      M10 M1-M5 measurement spike skeleton. Only M1 is runnable in task-719.
+      M10 M1-M5 measurement spike. M1, M2 and M3 are runnable; M4/M5 are declared.
       Layer definitions are quoted from docs/roadmap-evidence/M10-decision.md:57-61.
 
         --layer LIST      layers to run or select: M1,M2,M3,M4,M5 (default M1)
-        --runs N          measured samples per M1 layer (default #{DEFAULT_RUNS}; minimum #{MIN_RUNS}, median)
-        --warmup N        discarded warmup samples per M1 layer (default #{DEFAULT_WARMUP})
+        --mode MODE       alias for --layer: m1, m2, m3 or m2m3
+        --dry-run         print the plan/schema for the selected layers, run nothing
+        --runs N          measured samples per layer (default #{DEFAULT_RUNS}; minimum #{MIN_RUNS}, median)
+        --warmup N        discarded warmup samples per M1 layer (default #{DEFAULT_WARMUP}; M2/M3 use fresh dirs)
         --format FORMAT   table (default) or json
         --output PATH     also write the full JSON report to PATH
-        --artifact-dir P  stdout/stderr samples root (default .tmp-scratch/spike-m10)
+        --artifact-dir P  samples and fixture root (default .tmp-scratch/spike-m10)
         --sample-ms N     process-tree sampling interval (default #{DEFAULT_SAMPLE_MS})
         --timeout SEC     per-command timeout (default #{DEFAULT_TIMEOUT_S})
-        --workdir DIR     directory the layer commands run in (default repo root)
+        --workdir DIR     repository whose bin/celerite is measured (default repo root)
         -h, --help        this help
 
       M1 layers (M10-decision.md:57, verbatim):
@@ -199,9 +266,13 @@ module SpikeM10
         L3  ruby -rbundler/setup -e 'p 1'
         L4  bin/celerite exec ruby -e 'p 1'
 
-      M2-M5 are declared but not implemented here (T3/T4 own the measurement).
-      Exit codes: 0 all selected layers valid; 1 some M1 layer invalid;
-      3 a selected M2-M5 layer is not implemented yet.
+      M2 forms (M10-decision.md:58; task-704 correction): exec-bridge, compat
+      (FAST_PATH=0 EVAL_CACHE=0), hit (default, 0 RPC). M3 profiles: 4.0.24
+      (default) and 2.7.2 when its reference Bundler lib resolves.
+
+      Exit codes: 0 all selected layers measured and valid; 1 an M1/M2/M3
+      sample invalid; 2 argument error; 3 a selected M4/M5 layer is not
+      implemented yet.
     TEXT
   end
 
@@ -220,32 +291,116 @@ module SpikeM10
 
   def self.build_report(options)
     FileUtils.mkdir_p(options[:artifact_dir])
+    return dry_run_report(options) if options[:dry_run]
+
     collector = BenchM9.build_collector(sample_ms: options[:sample_ms])
     layers = {}
+    m2 = nil
+    m3 = nil
+    if (options[:layers] & %w[M2 M3]).any?
+      m2, m3 = measure_m2_m3(options,
+                            want_m2: options[:layers].include?("M2"),
+                            want_m3: options[:layers].include?("M3"))
+    end
     options[:layers].each do |id|
       layers[id] =
-        if id == "M1"
-          measure_m1(options, collector)
-        else
-          plan_of(id)
+        case id
+        when "M1" then measure_m1(options, collector)
+        when "M2" then m2
+        when "M3" then m3
+        else plan_of(id)
         end
     end
     {
       "format" => FORMAT,
       "conditions" => conditions(options, collector),
-      "options" => {
-        "layers" => options[:layers],
-        "runs" => options[:runs],
-        "warmup" => options[:warmup],
-        "sample_ms" => options[:sample_ms],
-        "timeout_s" => options[:timeout_s],
-        "workdir" => options[:workdir],
-      },
+      "options" => report_options(options),
       "layers" => layers,
     }
   end
 
-  def self.conditions(options, collector)
+  def self.report_options(options)
+    {
+      "layers" => options[:layers],
+      "runs" => options[:runs],
+      "warmup" => options[:warmup],
+      "sample_ms" => options[:sample_ms],
+      "timeout_s" => options[:timeout_s],
+      "workdir" => options[:workdir],
+      "dry_run" => options[:dry_run],
+    }
+  end
+
+  def self.dry_run_report(options)
+    layers = {}
+    options[:layers].each do |id|
+      layers[id] =
+        case id
+        when "M1"
+          {
+            "id" => "M1",
+            "name" => "four-layer baseline",
+            "status" => "planned",
+            "definition" => "M10-decision.md:57: four layers, wall + CPU + RSS each, N>=5, one Windows and one Linux host.",
+            "layers" => M1_LAYERS.map { |layer| {"id" => layer[:id], "documented" => layer[:documented]} },
+            "metrics" => MEDIAN_METRICS,
+          }
+        when "M2" then m2_plan
+        when "M3" then m3_plan
+        else plan_of(id)
+        end
+    end
+    {
+      "format" => FORMAT,
+      "dry_run" => true,
+      "conditions" => conditions(options, nil),
+      "options" => report_options(options),
+      "layers" => layers,
+    }
+  end
+
+  def self.m2_plan
+    {
+      "id" => "M2",
+      "name" => "spawn decomposition",
+      "status" => "planned",
+      "definition" => LAYER_PLANS["M2"]["definition"],
+      "forms" => M2_FORMS.keys,
+      "form_details" => M2_FORMS.to_h do |id, form|
+        [id, {
+          "title" => form["title"],
+          "command" => form["command_text"],
+          "env_overrides" => form["env_overrides"],
+        }]
+      end,
+      "metrics" => M2_METRICS,
+      "sample_schema" => %w[index exit_code timed_out wall_ms spawn_ms first_rpc_ms handshake_ms
+                            first_op first_rpc_elapsed_ms rpc_count trace_ops fast_path bridge_stats],
+    }
+  end
+
+  def self.m3_plan
+    {
+      "id" => "M3",
+      "name" => "RPC decomposition",
+      "status" => "planned",
+      "definition" => LAYER_PLANS["M3"]["definition"],
+      "profiles" => m3_profile_ids,
+      "profile_notes" => {
+        "4.0.24" => "default profile",
+        "2.7.2" => BenchM9.bundler_272_lib ? "reference lib resolves: #{BenchM9.bundler_272_lib}" : "not measured: reference Bundler 2.7.2 lib not found",
+      },
+      "form" => "compat (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0)",
+      "op_schema" => M3_METRICS,
+      "sources" => ["CELERITE_BRIDGE_TRACE stderr lines (op + elapsed_ms)", "CELERITE_BRIDGE_STATS totals (request/response bytes)"],
+    }
+  end
+
+  def self.m3_profile_ids
+    ["4.0.24", "2.7.2"]
+  end
+
+  def self.conditions(options, collector = nil)
     {
       "generated_at" => Time.now.utc.iso8601,
       "command" => "ruby script/spike_m10.rb #{options[:original_argv].join(" ")}".strip,
@@ -261,11 +416,17 @@ module SpikeM10
                       "linux"
                     end,
       "hostname" => ENV["COMPUTERNAME"] || ENV["HOSTNAME"] || `hostname`.strip,
-      "collector" => collector.name,
+      "collector" => collector ? collector.name : "not sampled (dry run)",
       "git_head" => git("rev-parse", "HEAD"),
       "git_branch" => git("rev-parse", "--abbrev-ref", "HEAD"),
       "git_dirty" => !git("status", "--porcelain", "--untracked-files=no").empty?,
       "workdir" => options[:workdir],
+      "bundler_profiles" => {
+        "default" => BenchM9::DEFAULT_BUNDLER_REF,
+        "alternate" => BenchM9::BUNDLER_REF_272,
+        "alternate_lib" => BenchM9.bundler_272_lib,
+      },
+      "bridge_trace" => "CELERITE_BRIDGE_TRACE=1 (stderr: celerite-trace: <op> <elapsed_ms>)",
     }
   end
 
@@ -374,6 +535,11 @@ module SpikeM10
     values.length.odd? ? values[middle] : (values[middle - 1] + values[middle]) / 2.0
   end
 
+  def self.median_of(samples, key)
+    values = samples.map { |sample| sample[key] }.select { |value| value.is_a?(Numeric) }.sort
+    values.empty? ? nil : median(values)
+  end
+
   def self.read_capped(path, limit = 20_000)
     return "" unless path && File.file?(path)
 
@@ -383,6 +549,355 @@ module SpikeM10
 
   def self.plan_of(id)
     LAYER_PLANS.fetch(id).merge("id" => id, "status" => "not_implemented")
+  end
+
+  # ---------------------------------------------------------------------------
+  # M2/M3: trace-driven measurement
+  # ---------------------------------------------------------------------------
+
+  # Runs one command, timestamping every stderr line on arrival so M2 can
+  # measure process start -> first RPC return without changing the frozen
+  # bridge trace format (the trace line carries op and elapsed_ms only).
+  # `spawn_ms` is the Process.spawn call itself; `first_rpc_ms` is an upper
+  # bound that also includes pipe-read scheduling.
+  def self.run_traced(argv, chdir:, env:, timeout_s:, stdout_path: nil, stderr_path: nil)
+    started = now_monotonic
+    out_r, out_w = IO.pipe
+    err_r, err_w = IO.pipe
+    pid = Process.spawn(env, *argv, chdir: chdir, in: File::NULL, out: out_w, err: err_w)
+    spawn_ms = (now_monotonic - started) * 1000.0
+    out_w.close
+    err_w.close
+    stdout = +""
+    stderr = +""
+    trace = []
+    out_thread = Thread.new do
+      out_r.each_line { |line| stdout << line }
+    rescue IOError
+      nil
+    ensure
+      out_r.close unless out_r.closed?
+    end
+    err_thread = Thread.new do
+      err_r.each_line do |line|
+        at_ms = (now_monotonic - started) * 1000.0
+        stderr << line
+        if (match = line.chomp.match(BRIDGE_TRACE_PATTERN))
+          trace << {"op" => match[1], "elapsed_ms" => match[2].to_f, "at_ms" => at_ms}
+        end
+      end
+    rescue IOError
+      nil
+    ensure
+      err_r.close unless err_r.closed?
+    end
+    waiter = Thread.new do
+      Process.wait2(pid)
+    rescue Errno::ECHILD
+      nil
+    end
+    timed_out = waiter.join(timeout_s).nil?
+    if timed_out
+      begin
+        Process.kill("KILL", pid)
+      rescue StandardError
+        nil
+      end
+      waiter.join(10)
+    end
+    status = waiter.alive? ? nil : waiter.value&.last
+    out_thread.join(5)
+    err_thread.join(5)
+    wall_ms = (now_monotonic - started) * 1000.0
+    File.binwrite(stdout_path, stdout) if stdout_path
+    File.binwrite(stderr_path, stderr) if stderr_path
+    {
+      "argv" => argv,
+      "exit_code" => status ? status.exitstatus : nil,
+      "timed_out" => timed_out,
+      "wall_ms" => wall_ms,
+      "spawn_ms" => spawn_ms,
+      "trace" => trace,
+      "bridge_stats" => parse_bridge_stats(stderr),
+      "fast_path" => parse_fast_path(stderr),
+      "stdout_tail" => tail(stdout, 2000),
+      "stderr_tail" => tail(stderr, 4000),
+    }
+  end
+
+  def self.tail(text, limit)
+    text.length > limit ? text[-limit..] : text
+  end
+
+  def self.parse_bridge_stats(stderr)
+    match = stderr.to_s.match(BRIDGE_STATS_PATTERN)
+    return nil unless match
+
+    {
+      "procs" => match[1].to_i,
+      "rpc" => match[2].to_i,
+      "req_bytes" => match[3].to_i,
+      "resp_bytes" => match[4].to_i,
+    }
+  end
+
+  def self.parse_fast_path(stderr)
+    lines = stderr.to_s.lines.map(&:strip).select { |line| line.start_with?("fast-path: install") }
+    miss = lines.find { |line| line.match?(/\Afast-path: install miss \(/) }
+    {
+      "hit" => lines.any? { |line| line.include?("install hit") },
+      "reason" => miss && miss[/\(([^)]*)\)/, 1],
+      "lines" => lines,
+    }
+  end
+
+  # Builds the hello-app fixture through BenchM9::Runner's private builders
+  # (prepare! would also build native gems and runtime dirs this spike does
+  # not need).
+  def self.fixture_runner(artifact_dir, sample_ms)
+    FileUtils.mkdir_p(artifact_dir)
+    runner = BenchM9::Runner.new(runs: 1, sample_ms: sample_ms, artifact_dir: artifact_dir)
+    home = File.join(artifact_dir, "home")
+    FileUtils.mkdir_p(home)
+    runner.instance_variable_set(:@home, home)
+    runner.send(:build_hello_dep_gem)
+    runner.send(:build_hello_gem)
+    [runner, runner.send(:build_hello_app)]
+  end
+
+  def self.profile_runner(artifact_dir, sample_ms, bundler_ref)
+    FileUtils.mkdir_p(File.join(artifact_dir, "runner-#{slug(bundler_ref)}"))
+    runner = BenchM9::Runner.new(runs: 1, sample_ms: sample_ms,
+                                artifact_dir: File.join(artifact_dir, "runner-#{slug(bundler_ref)}"),
+                                bundler_ref: bundler_ref)
+    runner.instance_variable_set(:@home, File.join(artifact_dir, "home"))
+    runner
+  end
+
+  # A fresh copy of the hello app, fully installed once so the measured run
+  # sees a no-change install.
+  def self.seeded_sample!(runner, app_base, root, label)
+    dir = runner.send(:copy_tree, app_base, label)
+    env = runner.send(:default_install_env, dir)
+    result = run_traced(runner.send(:install_command), chdir: dir, env: env,
+                        timeout_s: 300,
+                        stdout_path: File.join(root, "#{label}.seed.stdout"),
+                        stderr_path: File.join(root, "#{label}.seed.stderr"))
+    unless result["exit_code"] == 0
+      first = result["stderr_tail"].to_s.lines.first.to_s.strip
+      raise "seed install failed in #{dir}: exit=#{result["exit_code"].inspect} #{first}"
+    end
+    dir
+  end
+
+  def self.compat_env(runner, dir)
+    runner.send(:default_install_env, dir).merge(
+      "CELERITE_FAST_PATH" => "0",
+      "CELERITE_EVAL_CACHE" => "0",
+      "CELERITE_BRIDGE_TRACE" => "1",
+      "CELERITE_BRIDGE_STATS" => "1"
+    )
+  end
+
+  def self.measure_m2_m3(options, want_m2:, want_m3:)
+    root = File.join(options[:artifact_dir], "m2m3")
+    FileUtils.rm_rf(root)
+    FileUtils.mkdir_p(root)
+    runner, app_base = fixture_runner(File.join(root, "fixture"), options[:sample_ms])
+
+    # The compat 4.0.24 run is the only shape where the documented RPCs are
+    # observable (the default form hits before the bridge spawns), so M2 and
+    # M3 share its samples.
+    compat_4024 =
+      if want_m2 || want_m3
+        measure_install_samples(runner, app_base, root, "compat-4024", options)
+      end
+
+    m2 = want_m2 ? m2_report(runner, app_base, root, options, compat_4024) : nil
+    m3 = want_m3 ? m3_report(app_base, root, options, compat_4024) : nil
+    [m2, m3]
+  end
+
+  def self.measure_install_samples(runner, app_base, root, label, options)
+    options[:runs].times.map do |index|
+      dir = seeded_sample!(runner, app_base, root, "#{label}-#{index}")
+      result = run_traced(runner.send(:install_command), chdir: dir, env: compat_env(runner, dir),
+                          timeout_s: options[:timeout_s],
+                          stdout_path: File.join(root, "#{label}-#{index}.stdout"),
+                          stderr_path: File.join(root, "#{label}-#{index}.stderr"))
+      trace_sample(index, result)
+    end
+  end
+
+  def self.trace_sample(index, result)
+    first = result["trace"].first
+    {
+      "index" => index,
+      "exit_code" => result["exit_code"],
+      "timed_out" => result["timed_out"],
+      "wall_ms" => round3(result["wall_ms"]),
+      "spawn_ms" => round3(result["spawn_ms"]),
+      "first_rpc_ms" => first && round3(first["at_ms"]),
+      "handshake_ms" => first && round3(first["at_ms"] - result["spawn_ms"]),
+      "first_op" => first && first["op"],
+      "first_rpc_elapsed_ms" => first && round3(first["elapsed_ms"]),
+      "rpc_count" => result["trace"].size,
+      "trace_ops" => result["trace"].map { |entry| entry["op"] },
+      "trace" => result["trace"].map do |entry|
+        {"op" => entry["op"], "elapsed_ms" => round3(entry["elapsed_ms"]), "at_ms" => round3(entry["at_ms"])}
+      end,
+      "fast_path" => result["fast_path"],
+      "bridge_stats" => result["bridge_stats"],
+      "stderr_tail" => result["stderr_tail"],
+    }
+  end
+
+  def self.m2_form(id, samples, valid)
+    {
+      "id" => id,
+      "title" => M2_FORMS.fetch(id)["title"],
+      "runs" => samples.size,
+      "valid" => valid,
+      "samples" => samples,
+      "median" => {
+        "wall_ms" => median_of(samples, "wall_ms"),
+        "spawn_ms" => median_of(samples, "spawn_ms"),
+        "first_rpc_ms" => median_of(samples, "first_rpc_ms"),
+        "handshake_ms" => median_of(samples, "handshake_ms"),
+        "first_rpc_elapsed_ms" => median_of(samples, "first_rpc_elapsed_ms"),
+        "rpc_count" => median_of(samples, "rpc_count"),
+        "first_op" => samples.map { |sample| sample["first_op"] }.compact.tally.max_by { |_op, count| count }&.first,
+      },
+    }
+  end
+
+  def self.m2_report(runner, app_base, root, options, compat_samples)
+    forms = {}
+    exec_samples = options[:runs].times.map do |index|
+      dir = seeded_sample!(runner, app_base, root, "m2-exec-#{index}")
+      result = run_traced(M2_FORMS.fetch("exec-bridge")["argv"].call(runner, dir),
+                          chdir: dir,
+                          env: M2_FORMS.fetch("exec-bridge")["env"].call(runner, dir),
+                          timeout_s: options[:timeout_s],
+                          stdout_path: File.join(root, "m2-exec-#{index}.stdout"),
+                          stderr_path: File.join(root, "m2-exec-#{index}.stderr"))
+      trace_sample(index, result)
+    end
+    forms["exec-bridge"] = m2_form("exec-bridge", exec_samples,
+                                   exec_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"].to_i >= 1 })
+    forms["compat"] = m2_form("compat", compat_samples,
+                              compat_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"].to_i >= 1 })
+    hit_samples = options[:runs].times.map do |index|
+      dir = seeded_sample!(runner, app_base, root, "m2-hit-#{index}")
+      result = run_traced(M2_FORMS.fetch("hit")["argv"].call(runner, dir),
+                          chdir: dir,
+                          env: M2_FORMS.fetch("hit")["env"].call(runner, dir),
+                          timeout_s: options[:timeout_s],
+                          stdout_path: File.join(root, "m2-hit-#{index}.stdout"),
+                          stderr_path: File.join(root, "m2-hit-#{index}.stderr"))
+      trace_sample(index, result)
+    end
+    forms["hit"] = m2_form("hit", hit_samples,
+                          hit_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"] == 0 })
+    forms["hit"]["m5_input"] = "degenerate: 0 RPC, so there is no handshake term; an upper bound would be spawn only"
+
+    {
+      "id" => "M2",
+      "name" => "spawn decomposition",
+      "status" => "measured",
+      "definition" => LAYER_PLANS["M2"]["definition"],
+      "forms_note" => LAYER_PLANS["M2"]["note"],
+      "metrics" => M2_METRICS,
+      "runs" => options[:runs],
+      "forms" => forms,
+    }
+  end
+
+  def self.aggregate_ops(samples)
+    totals = Hash.new { |hash, key| hash[key] = [] }
+    counts = Hash.new { |hash, key| hash[key] = [] }
+    samples.each do |sample|
+      sample["trace"].group_by { |entry| entry["op"] }.each do |op, entries|
+        entries.each { |entry| totals[op] << entry["elapsed_ms"] }
+        counts[op] << entries.size
+      end
+    end
+    medians = totals.transform_values { |values| median(values.sort) }
+    total_median = medians.values.sum
+    medians.map do |op, value|
+      values = totals[op].sort
+      {
+        "op" => op,
+        "count_per_run" => counts[op].uniq.length == 1 ? counts[op].first : nil,
+        "counts" => counts[op],
+        "n" => values.size,
+        "median_ms" => round3(value),
+        "min_ms" => round3(values.first),
+        "max_ms" => round3(values.last),
+        "share" => total_median.zero? ? nil : (value / total_median),
+      }
+    end.sort_by { |entry| -entry["median_ms"] }
+  end
+
+  def self.m3_profile(bundler_ref, samples, extra = {})
+    ops = aggregate_ops(samples)
+    bytes = samples.map { |sample| sample["bridge_stats"] }.compact
+    {
+      "bundler_ref" => bundler_ref,
+      "status" => "measured",
+      "form" => "compat (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0)",
+      "samples" => samples,
+      "composition" => samples.first && samples.first["trace_ops"],
+      "composition_stable" => samples.map { |sample| sample["trace_ops"] }.uniq.length == 1,
+      "ops" => ops,
+      "rpc_count_per_run" => samples.map { |sample| sample["rpc_count"] },
+      "rpc_median_ms" => round3(ops.sum { |entry| entry["median_ms"].to_f }),
+      "bytes" => {
+        "request" => bytes.empty? ? nil : median(bytes.map { |entry| entry["req_bytes"] }.sort),
+        "response" => bytes.empty? ? nil : median(bytes.map { |entry| entry["resp_bytes"] }.sort),
+        "per_rpc" => "not emitted by the trace (client.cr:159); only aggregate bridge-stat totals",
+        "samples" => bytes.map { |entry| {"req_bytes" => entry["req_bytes"], "resp_bytes" => entry["resp_bytes"]} },
+      },
+    }.merge(extra)
+  end
+
+  def self.m3_report(app_base, root, options, compat_4024)
+    profiles = {}
+    profiles["4.0.24"] = m3_profile("4.0.24", compat_4024,
+                                    "profile_selectors" => {},
+                                    "note" => "default profile")
+    if BenchM9.bundler_272_lib.nil?
+      profiles["2.7.2"] = {
+        "bundler_ref" => "2.7.2",
+        "status" => "not_measured",
+        "reason" => "reference Bundler 2.7.2 lib not found in #{BenchM9::BUNDLER_272_LIB_CANDIDATES.join(" or ")}",
+      }
+    else
+      begin
+        runner = profile_runner(File.join(root, "fixture"), options[:sample_ms], "2.7.2")
+        samples = measure_install_samples(runner, app_base, root, "compat-272", options)
+        profiles["2.7.2"] = m3_profile("2.7.2", samples,
+                                      "profile_selectors" => BenchM9.bundler_ref_env("2.7.2"),
+                                      "note" => "Bundler 2.7 compatibility profile")
+      rescue StandardError => error
+        profiles["2.7.2"] = {
+          "bundler_ref" => "2.7.2",
+          "status" => "not_measured",
+          "reason" => "#{error.class}: #{error.message}",
+        }
+      end
+    end
+    {
+      "id" => "M3",
+      "name" => "RPC decomposition",
+      "status" => "measured",
+      "definition" => LAYER_PLANS["M3"]["definition"],
+      "note" => LAYER_PLANS["M3"]["note"],
+      "metrics" => M3_METRICS,
+      "form" => "compat (the default form performs 0 RPC; see M2 hit)",
+      "runs" => options[:runs],
+      "profiles" => profiles,
+    }
   end
 
   def self.emit(report, options)
@@ -403,8 +918,12 @@ module SpikeM10
     options = report["options"]
     puts "#{FORMAT}  host=#{conditions["platform"]}  ruby=#{conditions["ruby"]}"
     puts "HEAD=#{conditions["git_head"]}  dirty=#{conditions["git_dirty"]}  collector=#{conditions["collector"]}"
+    if report["dry_run"]
+      puts "dry run: nothing executed"
+    end
     report["layers"].each do |id, layer|
-      if id == "M1"
+      case id
+      when "M1"
         puts
         puts "M1 four-layer baseline (M10-decision.md:57) N=#{options["runs"]} median, warmup=#{options["warmup"]}"
         puts format("%-3s %-46s %-5s %10s %10s %10s %12s",
@@ -416,6 +935,47 @@ module SpikeM10
                       fmt(median["wall_s"]), fmt(median["cpu_user_s"]),
                       fmt(median["cpu_system_s"]), fmt(median["rss_peak_kb"]))
           puts "    invalid: #{entry["invalid_reason"]}" if entry["invalid_reason"]
+        end
+      when "M2"
+        puts
+        puts "M2 spawn decomposition (M10-decision.md:58) N=#{options["runs"]} median"
+        if layer["status"] == "planned"
+          puts "    forms: #{layer["forms"].join(", ")}; metrics: #{layer["metrics"].join(", ")}"
+          next
+        end
+        puts format("%-12s %-5s %10s %10s %14s %13s %-14s %4s",
+                    "form", "valid", "wall_ms", "spawn_ms", "first_rpc_ms", "handshake_ms", "first_op", "rpc")
+        layer["forms"].each do |form_id, form|
+          median = form["median"]
+          puts format("%-12s %-5s %10s %10s %14s %13s %-14s %4s",
+                      form_id, form["valid"] ? "yes" : "no", fmt_ms(median["wall_ms"]),
+                      fmt_ms(median["spawn_ms"]), fmt_ms(median["first_rpc_ms"]),
+                      fmt_ms(median["handshake_ms"]), median["first_op"] || "-",
+                      median["rpc_count"].nil? ? "-" : median["rpc_count"].to_i)
+        end
+        puts "    hit form: #{layer["forms"]["hit"]["m5_input"]}" if layer["forms"]["hit"]
+      when "M3"
+        puts
+        puts "M3 RPC decomposition (M10-decision.md:59) form=compat N=#{options["runs"]} median"
+        if layer["status"] == "planned"
+          puts "    profiles: #{layer["profiles"].join(", ")}; op schema: #{layer["op_schema"].join(", ")}"
+          next
+        end
+        layer["profiles"].each do |ref, profile|
+          if profile["status"] == "not_measured"
+            puts "  profile #{ref}: not measured (#{profile["reason"]})"
+            next
+          end
+          puts "  profile #{ref}  rpc=#{profile["rpc_count_per_run"].inspect}  " \
+               "req_bytes=#{profile["bytes"]["request"].inspect} resp_bytes=#{profile["bytes"]["response"].inspect}"
+          puts format("    %-24s %5s %12s %12s %12s %8s",
+                      "op", "count", "median_ms", "min_ms", "max_ms", "share")
+          profile["ops"].each do |entry|
+            puts format("    %-24s %5s %12s %12s %12s %8s",
+                        entry["op"], entry["count_per_run"] || "-", fmt_ms(entry["median_ms"]),
+                        fmt_ms(entry["min_ms"]), fmt_ms(entry["max_ms"]),
+                        entry["share"].nil? ? "-" : format("%.2f", entry["share"]))
+          end
         end
       else
         puts
@@ -429,12 +989,28 @@ module SpikeM10
     value.is_a?(Numeric) ? format("%.4f", value) : "unmeasured"
   end
 
+  def self.fmt_ms(value)
+    value.is_a?(Numeric) ? format("%.1f", value) : "null"
+  end
+
   def self.exit_code(report)
+    options = report["options"] || {}
     unimplemented = report["layers"].any? { |id, layer| id != "M1" && layer["status"] == "not_implemented" }
     return 3 if unimplemented
+    return 0 if report["dry_run"]
 
     m1 = report["layers"]["M1"]
     return 1 if m1 && m1["layers"].any? { |layer| !layer["valid"] }
+
+    m2 = report["layers"]["M2"]
+    return 1 if m2 && m2["forms"].any? { |_id, form| !form["valid"] }
+
+    m3 = report["layers"]["M3"]
+    if m3
+      measured = m3["profiles"].values.select { |profile| profile["status"] == "measured" }
+      return 1 if measured.empty?
+      return 1 if measured.any? { |profile| profile["samples"].any? { |sample| sample["exit_code"] != 0 || sample["timed_out"] } }
+    end
 
     0
   end

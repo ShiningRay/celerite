@@ -170,3 +170,90 @@ Error: undefined constant Celerite::Bridge::BridgeTrace
 - M2–M5 只有声明（owner T3/T4），未测量；trace 目前只有 op 与耗时，没有 request/response 字节数；M5 阈值待裁断，脚本不输出通过/失败。
 - 未跑全量 `crystal spec`；只跑了上述相关套件。
 - 不是 M10 完成，也不是 `docs/roadmap.md:168` 的验收。
+
+## task-721
+
+任务：task-721（工部尚书 gongbu-t721），M10 的 T3「M2/M3 测量」。本机 Windows x64-mingw-ucrt，Ruby 4.0.6；测量时工作树基于 HEAD `b458f5e`，唯一未提交改动是 `script/spike_m10.rb`（JSON conditions 记 `git_dirty=true`）。本节不是 M10 验收，不判 K4–K7 启动，不判 M5 阈值。
+
+### 定义出处与口径
+
+- M2 定义原文 [`M10-decision.md:58`](M10-decision.md)：进程 start → bridge 首 RPC 返回，覆盖 Ruby 启动、bundler/setup 加载与握手；三形态 celerite exec、S5、S5f。
+- M3 定义原文 [`M10-decision.md:59`](M10-decision.md)：no-change install 的 9 次 RPC 逐次耗时与请求/响应字节（9 次构成引 `M8-batch-protocol.md:77`，原文已注明是推定）。
+- 三形态订正（task-704 结论，不是新定义）：task-622 后 S5/S5f 的默认形态在 bridge 启动前就 fast-path hit，0 RPC，「首 RPC 等待」不存在。故本轮实际测三形态：① exec+bridge（非默认形态：bridge 由可执行文件相对路径解析）；② compat install（`CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0`）；③ hit（默认 install，0 RPC，上界退化为 spawn）。S5/S5f 的默认形态即第③形，未另跑。
+- 采集：`CELERITE_BRIDGE_TRACE=1`，stderr 每 RPC 一行 `celerite-trace: <op> <elapsed_ms>`。`first_rpc_ms` = t0（spawn 前）到首行到达，含 stderr 管道读取调度，是上界；`spawn_ms` = `Process.spawn` 调用本身；`handshake_ms` = `first_rpc_ms - spawn_ms`。
+- 条件：Ruby `4.0.6 (2026-07-14 revision 03b6d3f889) +PRISM [x64-mingw-ucrt]`；宿主 Windows PowerShell 5.1；Bundler profile 4.0.24（默认）与 2.7.2（`CELERITE_PROFILE_BUNDLER_VERSION=2.7.2`，`CELERITE_REFERENCE_BUNDLER_LIB=C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib`）；命令 `ruby script/spike_m10.rb --mode m2m3 --runs 5 --format json --output .tmp-scratch/spike-m10/m2m3.json`。
+- 样本：每形态/每 profile N=5，每次都是独立新种子目录（seeded hello app），取中位数；M2/M3 不套用 M1 的 warmup。完整样本 JSON 在测量产物 `.tmp-scratch/spike-m10/m2m3.json`（未提交）。
+
+### M2 实测（N=5 中位）
+
+| 形态 | 有效 | exit | RPC/次 | wall_ms | spawn_ms | first_rpc_ms | handshake_ms | 首 op |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| exec-bridge | 5/5 | 0 | 2 | 620.4 | 8.8 | 305.5 | 287.3 | ruby_environment |
+| compat | 5/5 | 0 | 11 | 1069.5 | 8.4 | 328.7 | 320.1 | plugin_gemfile_eval |
+| hit | 5/5 | 0 | 0 | 226.1 | 10.3 | null | null | — |
+
+- hit：5/5 `fast-path: install hit (digest=cc2bfd2ec0e5)`，bridge stats `procs=0 rpc=0 req_bytes=0 resp_bytes=0`；无 RPC，first/handshake 为 null，M5 的 handshake 项不存在（上界只剩 spawn）。
+- exec-bridge 的 op（5 次相同）：`ruby_environment, evaluate_batch`；bridge stats `procs=1 rpc=2 req_bytes=293 resp_bytes=3874`。
+- compat 的 op 构成与 M3 同一批样本（见下）。
+
+### M3 实测（N=5 中位；compat 形态）
+
+两个 profile 都可跑：4.0.24 默认 profile、2.7.2 兼容 profile。
+
+| profile | RPC/次 | 构成稳定 | Σ op 中位 ms | req_bytes | resp_bytes |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 4.0.24 | 11 | 是（5/5） | 888.7 | 3147 | 294105 |
+| 2.7.2 | 11 | 是（5/5） | 923.6 | 3327 | 294198 |
+
+4.0.24 每 op：
+
+| op | 次数/轮 | 中位 ms | 最小 | 最大 | 占比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| installed_specs | 1 | 476.8 | 467.1 | 589.6 | 0.536 |
+| plugin_gemfile_eval | 1 | 294.2 | 287.0 | 299.2 | 0.331 |
+| evaluate_batch | 1 | 59.7 | 56.7 | 65.0 | 0.067 |
+| read_gem_spec | 2 | 38.8 | 2.5 | 78.2 | 0.044 |
+| ruby_environment | 1 | 19.0 | 17.8 | 25.0 | 0.021 |
+| exec_plugin_hook | 5 | 0.3 | 0.2 | 102.7 | 0.000 |
+
+2.7.2 每 op（中位 ms / 占比）：installed_specs 500.2 / 0.542；plugin_gemfile_eval 297.0 / 0.322；evaluate_batch 68.1 / 0.074；read_gem_spec 37.7 / 0.041；ruby_environment 19.4 / 0.021；exec_plugin_hook 1.1 / 0.001。
+
+- op 构成（顺序，两个 profile 均 5/5 相同）：`plugin_gemfile_eval, ruby_environment, evaluate_batch, exec_plugin_hook, installed_specs, read_gem_spec, read_gem_spec, exec_plugin_hook, exec_plugin_hook, exec_plugin_hook, exec_plugin_hook`。
+- 实测 **11** 次，与 `M10-decision.md:59` 所引 9 次构成不同：`evaluate_batch` 而非 `evaluate_gemfile`；无 `bundler_cache_file`；`read_gem_spec` ×2；`exec_plugin_hook` 实测 5 次而非 4 次。不改定义，只登记差异，以本轮实测为准。
+- 占比以「各 op 中位之和」为分母，是近似分解，不是对总 wall 的精确拆分。
+- 每 op 的 request/response 字节不可得：trace 行只有 op 与 elapsed_ms（`client.cr:159`）；上表字节是 `CELERITE_BRIDGE_STATS` 的整轮合计。
+
+### trace 完整性交叉核对
+
+- 每个样本 `CELERITE_BRIDGE_STATS` 的 `rpc=` 与 trace 行数逐一相等：exec-bridge 2/2、compat 11/11、hit 0/0、4.0.24 11/11、2.7.2 11/11。未见漏 op、重复计时或关闭不干净；未改 `src/celerite/bridge/client.cr`。
+- `exec_plugin_hook` 的最大值（102.7 / 124.2 ms）远高于中位（0.3 / 1.1 ms）：单次离群，未剔除，中位不受影响。
+
+### 父子红绿
+
+父 `b458f5e` 干净导出 `script/`（`git archive b458f5e script`）后运行同一命令：
+
+```
+$ ruby .tmp-t721-parent/script/spike_m10.rb --mode m2 --dry-run --format json
+spike_m10: unknown argument: --mode
+try: ruby script/spike_m10.rb --help
+$ echo $?
+2
+```
+
+子树（本工作树）同一命令 exit 0，JSON 含 `"forms": ["exec-bridge", "compat", "hit"]`、`"metrics": ["wall_ms", "spawn_ms", "first_rpc_ms", "handshake_ms", "first_rpc_elapsed_ms", "rpc_count"]` 与 `"sample_schema"`；`--mode m3 --dry-run` 含 `"profiles": ["4.0.24", "2.7.2"]` 与 `"op_schema": ["op", "count_per_run", "median_ms", "min_ms", "max_ms", "share"]`。
+
+### 门禁与实跑
+
+- `crystal spec spec/m10_bridge_trace_spec.cr`：3 examples, 0 failures（trace 行为未变）。
+- `crystal tool format --check src spec`：exit 0。
+- `ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`。
+- `ruby -c script/spike_m10.rb`：Syntax OK；`git diff --check`：空。
+- 未跑全量 `crystal spec`。
+
+### 未验证 / 未做
+
+- 只测 Windows 宿主；M2/M3 未在 Linux/macOS 测。
+- 每形态/每 profile N=5、单会话；未隔离后台负载，未做统计检验。`first_rpc_ms` 含管道读取调度，是上界而非精确 RPC 返回时刻。
+- M3 的 per-op request/response 字节未测得（trace 不输出），只有整轮合计。
+- 2.7.2 profile 只测了 no-change compat 形态，未覆盖它的 6 项 known_gap 断言。
+- 未做 M4/M5；不判 M5 阈值，不判 K4–K7，不代表 M10 完成。
