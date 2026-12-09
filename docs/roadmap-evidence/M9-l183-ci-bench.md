@@ -440,3 +440,38 @@ EXIT:1
 - S8 `[20480]` → `[0]` 的根因未查（单样本；fast-path miss、Linux /proc 写记账口径、runner 方差均可能）。
 - 新增 known_gap `S6.io_read_measured`、`S6d.zero_ruby_processes` 的机制未查。
 - 2.7.2 腿仍为 dispatch-only 取证腿（无 gate），不构成性能门禁，也不代表 L168/L183 通过。
+
+## task-713：S5x 组合 plugin/source/native miss
+
+- 前提：父提交 `9fad338`（HEAD==origin/main）。task-706 裁断的组合场景此前因 hit 与 plugin/source 互斥而字面不可达；`script/bench_m9.rb` 场景表 `:150-265`（父提交行号），S5p `:217-222` / `run_s5_plugin_boundary`、S5s `:224-229` / `run_s5_source_boundary`、S5a `:231-236`、S6d `:245-250`。结构性原因：`src/celerite/lock_fast_path.cr:59` `REMOTE_SOURCE_TYPES = %w(Rubygems Metadata)`、`:192` plugin root 非空即 plugin-index miss、`:424-425` source 非全远程不得 hit。
+- 改动（最小切片，未扩大）：
+  1. 场景表在 S5s 之后新增 S5x（14 条断言），新增 `run_s5_combined_boundary`（`run_s5_source_boundary` 之后）并在 `run_scenario` 分派。
+  2. fixture：单目录同时含三边界——`write_boundary_plugin` + `celerite plugin install --path`（`.bundle/plugin/index` 存在）、Gemfile 的 path source（`gem "hello_dep", path: "./hello-dep-src"`）、`native-two-1.0.0.gem` 放入 `vendor/cache`。path source 取 hello_dep 而非 hello：path gem 本身不装进 `vendor/bundle`，若 path-source hello 则 installed-spec 依赖集为空，`spec_deps_nonempty` 会退化为空集相等于空集；hello 仍从 vendor/cache 安装，其 gemspec 的 `hello_dep >= 0` 使该轴非空。
+  3. seed（default env + msys toolchain，native 扩展需编译）后删 `vendor/cache`（同 S5p/S5s/S6d），measured 默认 env（仅加 `CELERITE_FAST_PATH_DEBUG=1` 诊断）与 compat `CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0` 在同一目录对照。
+  4. `docs/roadmap.md:184` 的 ③ 注记由「未覆盖命中后 plugin/source/native 组合、跨 ABI、Ruby 2.7.2」改为「命中腿 S5a/S6d + miss 腿 S5p/S5s/S5x 分解覆盖，跨 ABI、Ruby 2.7.2 未覆盖」；未动 `[x]/[ ]`、未动 `:168` 四句原文。
+- 断言：六轴 `exit_codes_equal`、`stdout_equal`、`stderr_equal`、`spec_deps_equal`、`tree_equal`、`lock_unchanged`；`spec_deps_nonempty`（仿 S5a `:228`）；`miss_plugin_source`、`no_ruby_hit`、`exit_zero`、`compat_exit_zero` 与 CPU/RSS/IO 三条。
+- 优先级断言（先实测，不猜）：本机两次独立观察（S5x-only 探针、全 bench）miss 原因均为 `plugin-index`，原文 `fast-path: install miss (plugin-index)` + `fast-path: install record miss (fingerprint-Unknown)`，hit=false。断言接受 `plugin-index`/`sources`/`record` 三码：plugin-index 门先于 source/record 判定，实测即 plugin-index；后两码是 plugin 门被绕过时的下一道门，不在本次观察中。没有把单一观察码写成唯一允许值。
+- 父子红绿（父=`9fad338` 干净导出树 `.tmp-t713\parent`，仅拷入新版 harness spec）：
+  - 父：`crystal spec spec/m9_bench_harness_spec.cr -e "task-713"` → `1 examples, 0 failures, 1 errors, 0 pending`；原文节选（完整 `.tmp-t713\parent-red.txt`）：
+    ```text
+    E
+
+    Failures:
+
+      1) M9 L181 benchmark harness declares S5x combined plugin/source/native boundary miss (task-713)
+
+           Nil assertion failed (NilAssertionError)
+             from C:\msys64\ucrt64\share\crystal\src\nil.cr:113:7 in 'not_nil!'
+             from C:\msys64\ucrt64\share\crystal\src\nil.cr:109:3 in 'not_nil!'
+             from spec\m9_bench_harness_spec.cr:459:13 in '->'
+
+    Finished in 430.41 milliseconds
+    1 examples, 0 failures, 1 errors, 0 pending
+    ```
+    失败点是 `matrix.find { |item| item["id"].as_s == "S5x" }.not_nil!`：父树 SCENARIOS 无 S5x，非既有路径回归。
+  - 子（主树）：同命令 → `1 examples, 0 failures, 0 errors, 0 pending`（473.08 ms）。
+  - 主树 m9 spec 全量：`crystal spec spec/m9_bench_harness_spec.cr` → `29 examples, 0 failures, 0 errors, 0 pending`（9.41 s）。
+- bench 数字（`ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t713\full-bench`，只跑一次，exit 0）：17 场景全 PASS，`assertions: 150 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；report `.tmp-t713/full-bench/bench_m9_20261209T201147Z.json`。S5x：`PASS 14/14`，`med_s 1.4280`、`cpu_u_s 0.641`、`cpu_s_s 0.703`、`rss_kb 42220`、`read_B 3322878`、`write_B 295004`、`ruby_process_count 1`。
+- 六轴（S5x sample 原值，measured vs compat）：exit `0/0`；stdout 两侧均以 `Bundle complete! 3 Gemfile dependencies, 3 gems now installed.` 开头，第二行均为 `Bundled gems are installed into ./vendor/bundle`；归一化 stderr 两侧均 `""`；installed-spec deps 两侧均 `["runtime:hello_dep [\">= 0\".freeze]"]`（非空）；`tree_diff []`（两侧各 16 文件，`size:sha256:mode` 全等）；Gemfile.lock SHA-256 seed=hit=compat=`96d67355142f98c5a9b3fee706d8223e3a3c9d231eef7e75aaf74cfdcfb566cc`。
+- 门禁数字（2026-12-10 本地实测）：`shards build` → exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`）；`crystal tool format --check src spec` → exit 0 无输出；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`（本次无 claim 变更）；`git diff --check` → 空。
+- 未验证：仅 Windows x64-mingw-ucrt / Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1 单机单样本；Linux/macOS 与 2.7.2 profile 未跑，ubuntu push 腿未 dispatch。本节只证明该场景覆盖的组合 miss 分解（miss 原因、六轴与 no-hit），不宣称 L168/L183/M9 通过；跨 ABI 与 Ruby 2.7.2 仍是 `docs/roadmap.md:184` 的未覆盖项。
