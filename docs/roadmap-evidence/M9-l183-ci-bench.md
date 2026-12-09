@@ -378,3 +378,22 @@ EXIT:1
 - C:\Temp mkdir 失败根因（上条）。
 - 假绿反例 (2)「扩对后 1.3x 慢仍 <cold」未单独构造 fixture（spec 仅钉比值回归与 report-only 形状）。
 - contract known_gap 增量判据后续 push 是否常假红：基线 known_gap=20 单样本 vs dispatch run 25，样本数仍 2，未验证。
+
+## task-707：bench tree_snapshot 权限 mode 断言
+
+- 前提：父提交 `fca16f1`（HEAD==origin/main）。task-706 裁断现状：`script/bench_m9.rb` 的 `tree_snapshot`（父提交 `:1965-1993`）中 `file_records`（`:1983`）只有 sha256/bytes/mtime，`digest`（`:1981`）只含 relative+hash，`mtime_digest` 在 `:1990`；全文件 grep mode/permissions 零命中。
+- 代码改动（最小切片，未扩大）：
+  1. `tree_snapshot` 每文件新增 `mode = File.stat(path).mode & 0o7777` 写入 `file_records`，新增 `mode_digest` 仿 `mtime_digest` 构造（相对路径+mode 以 `\0` 连接、`"\n"` 连接后 SHA256）；不改既有 `digest` 与 `mtime_digest` 算法（保基线兼容与 S8 前后对照）；不存在目录分支同步补 `"mode_digest" => nil`。
+  2. `tree_size_sha_map`（定义约 `:2762`，调用点 `:2429,:2437,:2548,:2556,:2659,:2667,:2850,:2866`，改后行号后移）值由 `"<bytes>:<sha256>"` 改为 `"<bytes>:<sha256>:<mode>"`，使既有 S5p/S5s/S5a/S6d 的 `tree_equal` 断言自动含权限，断言名与计数不变；场景 definition 与断言 description 文本未改。
+  3. fixture 见证：`hello` gemspec 的 files 由 `["lib/hello.rb"]` 改为 `["lib/hello.rb", "exe/hello"]`；`build_hello_gem` 与 `build_tampered_hello_gem` 均经新增 `write_hello_exec` 写 `exe/hello`（`#!/bin/sh\nexit 0\n`）并 `File.chmod(0o755, ...)`，tampered gem 内容与原 gem 仅 `lib/hello.rb` 不同。
+- spec 覆盖（`spec/m9_bench_harness_spec.cr` 新增 2 例，均经 throwaway Ruby 子进程 require bench 脚本，不跑 bench）：
+  1. `records file modes in the tree snapshot, mode_digest and size:sha map (task-707)`：断言 file record 的 mode 等于 `File.stat & 0o7777`、mode_digest 按 mtime_digest 同构独立重算一致、content digest 与 mtime_digest 算法未变、map 值为三元组。
+  2. `flags mode-only tree changes and asserts absolute modes on POSIX only (task-707)`：两棵相同树 map 相等（parity）；对一棵 chmod 篡改后 content digest 与 mtime_digest 不变、mode_digest 变化、`tree_content_diff` 恰红在被篡改文件（tree_equal 红的自检）；POSIX 段断言 0o755/0o644/0o444 精确读回，Windows 段只断言 0755 不再现、0444 清零写位（见下）。
+- 父子红绿（父=`fca16f1` 干净导出树 `.tmp-t707-parent`，仅拷入新版 harness spec）：
+  - 子（主树）：`crystal spec spec/m9_bench_harness_spec.cr -e "task-707"` → `2 examples, 0 failures, 0 errors, 0 pending`。
+  - 父：同命令 → `2 examples, 2 failures, 0 errors, 0 pending`（exit 1）；失败点均为 `status.success?.should be_true / Expected: true got: false`（`spec/m9_bench_harness_spec.cr:739`、`:807`）。父树 Ruby 侧原文：`tree_snapshot` 的 file record 为 `{"sha256" => ..., "bytes" => 1, "mtime" => ...}`（无 mode 键）、`mode_digest=nil`、`tree_size_sha_map` 值为 `"1:<sha256>"` 两元组——即新 spec 红在新行为缺失，非既有路径回归。
+  - 主树两 spec 全量：`crystal spec spec/m9_bench_harness_spec.cr spec/m9_bench_gate_spec.cr` → `46 examples, 0 failures, 0 errors, 0 pending`（2:06 minutes）。
+- bench 数字（`ruby script/bench_m9.rb --runs 1`，只跑一次，exit 0）：16 场景全 PASS，`assertions: 136 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`；report `.tmp-scratch/bench-m9/bench_m9_20261209T180040Z.json`。报告内核查：S5a 的 hit_tree 与 compat_tree 中 `ruby/4.0.0/gems/hello-1.0.0/exe/hello` 均为 `19:<sha256>:420`（420 十进制 = 0o644，Windows 读回值，见下），两侧 map 全等；S8 首快照含该文件 record（mode=420）与 mode_digest。fixture 新增 `exe/hello` 一文件，未触发任何既有断言计数变化（136 passed 与改动前同口径）。
+- Windows 二分（显式实现与披露）：相对 parity（measured vs compat，同机同 OS）恒强制——map 含 mode 后两侧必须逐位相等，bench 实测绿。绝对值断言仅 POSIX 强制：新增 spec 的 Windows 段只断言 chmod 0755 在 Windows 读回非 0755、chmod 0444 使写位清零；POSIX 段才断言 0o755/0o644/0o444 精确读回（与 `spec/m9_payload_permissions_spec.cr:77-79` 的 Windows `pending!` 说明及 `:107-114` 的 POSIX `mode & ~umask` 断言同口径）。本机探针实测（Ruby 4.0.6 x64-mingw-ucrt）：新建文件 mode=0o100644；`File.chmod(0o755)` 后仍 0o100644；`File.chmod(0o444)` 后 0o100444。故 Windows 上 `exe/hello` 安装后读回 0o644 而非 0755——fixture 仅作同机 parity 见证，不作绝对权限声明。
+- 门禁数字（2026-12-10 本地实测）：`ruby -c script/bench_m9.rb` → `Syntax OK`；`shards build` → exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`，与本次无关）；`crystal tool format --check src spec` → exit 0 无输出；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`（本次未改 claims 枚举）；`git diff --check` → 空。
+- 未验证：POSIX（Linux/macOS）上 bench 的 mode parity 与 0755 绝对值未在本机 Windows 验证（仅 spec 的 POSIX 分支按构造存在，本机未执行该分支）；`exe/hello` 在 POSIX 上的 tar/install 模式保持依赖既有 payload 权限路径，本次未在 POSIX 实测。本节不宣称任何 roadmap 条目通过。

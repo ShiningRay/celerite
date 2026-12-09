@@ -692,4 +692,120 @@ describe "M9 L181 benchmark harness" do
     output.should contain("evaluate: PASS")
     error.should eq("")
   end
+
+  # task-707: the bench tree snapshot must carry permission bits: each file
+  # record gains "mode" (File.stat & 0o7777), a new mode_digest is built like
+  # mtime_digest, and tree_size_sha_map folds the mode into its value so the
+  # existing S5p/S5s/S5a/S6d tree_equal assertions also compare permissions.
+  # The content digest and mtime_digest algorithms must stay byte-identical.
+  it "records file modes in the tree snapshot, mode_digest and size:sha map (task-707)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      require "tmpdir"
+      require "fileutils"
+      require "digest"
+      runner = BenchM9::Runner.allocate
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, "tree")
+        FileUtils.mkdir_p(File.join(root, "lib"))
+        File.write(File.join(root, "lib", "a.rb"), "a")
+        File.write(File.join(root, "lib", "b.sh"), "b")
+        snap = runner.send(:tree_snapshot, root)
+        record = snap["files"]["lib/a.rb"]
+        raise "file record missing mode: " + record.inspect unless record["mode"].is_a?(Integer)
+        unless record["mode"] == File.stat(File.join(root, "lib", "a.rb")).mode & 0o7777
+          raise "mode not masked to 0o7777: " + record["mode"].to_s(8)
+        end
+        expected_modes = snap["files"].keys.sort.map { |path| path + 0.chr + snap["files"][path]["mode"].to_s }.join(10.chr)
+        unless snap["mode_digest"] == Digest::SHA256.hexdigest(expected_modes)
+          raise "mode_digest mismatch: " + snap["mode_digest"].inspect
+        end
+        expected_mtimes = snap["files"].keys.sort.map { |path| path + 0.chr + snap["files"][path]["mtime"].to_s }.join(10.chr)
+        unless snap["mtime_digest"] == Digest::SHA256.hexdigest(expected_mtimes)
+          raise "mtime_digest algorithm changed: " + snap["mtime_digest"].inspect
+        end
+        expected_content = snap["files"].keys.sort.map { |path| path + 0.chr + snap["files"][path]["sha256"] + 0.chr }.join
+        unless snap["digest"] == Digest::SHA256.hexdigest(expected_content)
+          raise "content digest algorithm changed: " + snap["digest"].inspect
+        end
+        mapped = runner.send(:tree_size_sha_map, snap)
+        parts = mapped["lib/a.rb"].split(":")
+        unless parts.length == 3 && parts[0] == record["bytes"].to_s && parts[1] == record["sha256"] && parts[2] == record["mode"].to_s
+          raise "size:sha map lacks mode: " + mapped.inspect
+        end
+        puts "ok"
+      end
+    RUBY
+    status.success?.should be_true
+    output.to_s.strip.should eq("ok")
+    error.to_s.should eq("")
+  end
+
+  # task-707: tree_equal must go red on a permission-only change, while the
+  # unchanged content/mtime digests prove mode was added as a separate axis.
+  # Windows split: Ruby/Crystal chmod only maps the read-only bit, so absolute
+  # POSIX modes are asserted on POSIX only; on Windows the read-only bit is
+  # asserted and the absolute mode is recorded as a capability gap. Relative
+  # parity (two trees on the same machine) is enforced on every OS.
+  it "flags mode-only tree changes and asserts absolute modes on POSIX only (task-707)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      require "tmpdir"
+      require "fileutils"
+      runner = BenchM9::Runner.allocate
+      Dir.mktmpdir do |dir|
+        measured = File.join(dir, "measured")
+        compat = File.join(dir, "compat")
+        [measured, compat].each do |root|
+          FileUtils.mkdir_p(File.join(root, "gems", "hello-1.0.0", "lib"))
+          File.write(File.join(root, "gems", "hello-1.0.0", "lib", "hello.rb"), "hello")
+        end
+        before = runner.send(:tree_snapshot, measured)
+        parity = runner.send(:tree_snapshot, compat)
+        diff = runner.send(:tree_content_diff, runner.send(:tree_size_sha_map, before), runner.send(:tree_size_sha_map, parity))
+        raise "identical trees not equal: " + diff.inspect unless diff.empty?
+
+        path = File.join(measured, "gems", "hello-1.0.0", "lib", "hello.rb")
+        original = File.stat(path).mode & 0o7777
+        begin
+          target = original == 0o444 ? 0o644 : 0o444
+          File.chmod(target, path)
+          actual = File.stat(path).mode & 0o7777
+          raise "chmod did not change mode: " + original.to_s(8) if actual == original
+          after = runner.send(:tree_snapshot, measured)
+          raise "content digest folded mode" unless after["digest"] == before["digest"]
+          raise "mtime digest folded mode" unless after["mtime_digest"] == before["mtime_digest"]
+          raise "mode digest ignored mode" if after["mode_digest"] == before["mode_digest"]
+          tampered = runner.send(:tree_content_diff, runner.send(:tree_size_sha_map, before), runner.send(:tree_size_sha_map, after))
+          raise "tree_equal did not go red: " + tampered.inspect unless tampered == ["gems/hello-1.0.0/lib/hello.rb"]
+        ensure
+          File.chmod(original, path)
+        end
+
+        exec = File.join(dir, "exec.sh")
+        File.write(exec, "#!/bin/sh")
+        begin
+          if RbConfig::CONFIG["host_os"].match?(/mswin|mingw|cygwin/)
+            File.chmod(0o755, exec)
+            raise "windows unexpectedly represented 0755" if (File.stat(exec).mode & 0o7777) == 0o755
+            File.chmod(0o444, exec)
+            raise "windows read-only bit not mapped" unless (File.stat(exec).mode & 0o222) == 0
+            puts "ok (windows: absolute POSIX mode is a capability gap; read-only bit asserted)"
+          else
+            [0o755, 0o644, 0o444].each do |want|
+              File.chmod(want, exec)
+              got = File.stat(exec).mode & 0o7777
+              raise "chmod " + want.to_s(8) + " read back " + got.to_s(8) unless got == want
+            end
+            puts "ok"
+          end
+        ensure
+          File.chmod(0o644, exec)
+        end
+      end
+    RUBY
+    status.success?.should be_true
+    output.to_s.strip.should start_with("ok")
+    error.to_s.should eq("")
+  end
 end

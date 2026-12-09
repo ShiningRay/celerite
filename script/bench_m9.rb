@@ -122,6 +122,12 @@ module BenchM9
       end
     end
   RUBY
+  # task-707: the hello fixture carries one executable script so the bench
+  # tree comparison has a 0755 witness file. On POSIX the gem tar/install
+  # keeps 0755 & ~umask; on Windows Ruby/Crystal chmod maps only the
+  # read-only bit, so the file lands as a plain 0644 there (relative parity
+  # between measured and compat runs on the same machine still holds).
+  HELLO_EXEC_SOURCE = "#!/bin/sh\nexit 0\n".freeze
   TAMPERED_SOURCE = <<~RUBY
     module Hello
       def self.greet
@@ -1426,7 +1432,7 @@ module BenchM9
           spec.version = "1.0.0"
           spec.summary = "benchmark hello"
           spec.authors = ["celerite bench"]
-          spec.files = ["lib/hello.rb"]
+          spec.files = ["lib/hello.rb", "exe/hello"]
           spec.license = "MIT"
           spec.add_runtime_dependency "hello_dep", ">= 0"
         end
@@ -1452,11 +1458,21 @@ module BenchM9
       FileUtils.cp(gem_path, @hello_dep_gem)
     end
 
+    # task-707: write the 0755 exec witness (see HELLO_EXEC_SOURCE). Used by
+    # both the plain and tampered hello builds so the gemspec `files` list
+    # always resolves to a real file with identical content.
+    def write_hello_exec(source)
+      path = File.join(source, "exe", "hello")
+      write_file(path, HELLO_EXEC_SOURCE)
+      File.chmod(0o755, path)
+    end
+
     def build_hello_gem
       source = File.join(@artifact_dir, "src", "hello")
       FileUtils.rm_rf(source)
       write_file(File.join(source, "hello.gemspec"), hello_gemspec)
       write_file(File.join(source, "lib", "hello.rb"), HELLO_SOURCE)
+      write_hello_exec(source)
       gem_path = build_gem(source, "hello")
       @hello_gem = File.join(@artifact_dir, "src", "hello-1.0.0.gem")
       FileUtils.cp(gem_path, @hello_gem)
@@ -1467,6 +1483,7 @@ module BenchM9
       source = File.join(@artifact_dir, "src", "hello")
       write_file(File.join(source, "hello.gemspec"), hello_gemspec)
       write_file(File.join(source, "lib", "hello.rb"), TAMPERED_SOURCE)
+      write_hello_exec(source)
       gem_path = build_gem(source, "hello-tampered")
       @tampered_hello_gem = File.join(@artifact_dir, "src", "hello-tampered-1.0.0.gem")
       FileUtils.cp(gem_path, @tampered_hello_gem)
@@ -1964,12 +1981,13 @@ module BenchM9
 
     def tree_snapshot(root)
       unless File.directory?(root)
-        return { "exists" => false, "file_count" => 0, "bytes" => 0, "digest" => nil, "mtime_digest" => nil, "files" => {} }
+        return { "exists" => false, "file_count" => 0, "bytes" => 0, "digest" => nil, "mtime_digest" => nil, "mode_digest" => nil, "files" => {} }
       end
 
       files = Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).select { |path| File.file?(path) }
       digest = Digest::SHA256.new
       mtimes = []
+      modes = []
       total = 0
       file_records = {}
       files.sort.each do |path|
@@ -1977,10 +1995,20 @@ module BenchM9
         hash = Digest::SHA256.file(path).hexdigest
         size = File.size(path)
         mtime = File.mtime(path).to_f
+        # task-707: permission bits (masked to 0o7777) ride alongside
+        # sha256/bytes/mtime. The content `digest` and `mtime_digest`
+        # algorithms are deliberately unchanged (baseline compatibility and
+        # the S8 before/after contrast); mode gets its own digest built the
+        # same way as mtime_digest. Windows handling: Ruby File.chmod/stat
+        # on Windows maps only the read-only bit (0755 reads back 0644), so
+        # absolute mode values are only asserted on POSIX; same-machine
+        # relative parity (measured vs compat) is enforced unchanged.
+        mode = File.stat(path).mode & 0o7777
         total += size
         digest << relative << "\0" << hash << "\0"
         mtimes << "#{relative}\0#{mtime}"
-        file_records[relative] = { "sha256" => hash, "bytes" => size, "mtime" => mtime }
+        modes << "#{relative}\0#{mode}"
+        file_records[relative] = { "sha256" => hash, "bytes" => size, "mtime" => mtime, "mode" => mode }
       end
       {
         "exists" => true,
@@ -1988,6 +2016,7 @@ module BenchM9
         "bytes" => total,
         "digest" => digest.hexdigest,
         "mtime_digest" => Digest::SHA256.hexdigest(mtimes.join("\n")),
+        "mode_digest" => Digest::SHA256.hexdigest(modes.join("\n")),
         "files" => file_records,
       }
     end
@@ -2759,9 +2788,14 @@ module BenchM9
 
     # task-647: the tree comparison ignores mtimes and compares content identity
     # only: every relative path maps to "<bytes>:<sha256>".
+    # task-707: permission bits are appended ("<bytes>:<sha256>:<mode>") so the
+    # existing S5p/S5s/S5a/S6d tree_equal assertions also catch mode changes,
+    # with the same assertion names and counts. The mode value is whatever
+    # File.stat reports on this OS (on Windows only the read-only bit is real),
+    # so the axis is an exact same-machine parity check, not a POSIX-mode claim.
     def tree_size_sha_map(snapshot)
       files = snapshot["files"].is_a?(Hash) ? snapshot["files"] : {}
-      files.keys.sort.to_h { |path| [path, "#{files[path]["bytes"]}:#{files[path]["sha256"]}"] }
+      files.keys.sort.to_h { |path| [path, "#{files[path]["bytes"]}:#{files[path]["sha256"]}:#{files[path]["mode"]}"] }
     end
 
     # task-676: relative paths whose content identity differs between two
