@@ -113,3 +113,60 @@
 - CPU 为 Job 账户总量、RSS 为轮询工作集峰值，不是硬件性能计数器级别的权威值；未做统计检验。
 - 未做冷启动、未变 Ruby/Bundler 版本、未隔离后台负载；N=9 单会话一次。
 - `docs/roadmap.md:168` 前置未达成，故本次不是该文档要求的「`:168` 达成后」复测。
+
+## task-719
+
+T1 骨架：`script/spike_m10.rb`（M1 可跑，M2–M5 仅声明）与 `src/celerite/bridge/client.cr` 的 `CELERITE_BRIDGE_TRACE` 插桩。本机 Windows x64-mingw-ucrt、Ruby 4.0.6、HEAD `1e65b87`。不是 M10 验收，不代表 K4–K7 启动。
+
+### 插桩点与环境变量
+
+- 唯一 RPC 漏斗 `Client#request`（`src/celerite/bridge/client.cr:1634`）外包 `BridgeTrace.measure(op)`（`client.cr:1635-1657`）；op 即 wire op 名，计时覆盖请求写入、响应读取与解析。
+- `BridgeTrace` 模块 `client.cr:123-163`：默认关闭；`CELERITE_BRIDGE_TRACE` 未设、空串或 `"0"` 为关，其它值为开。
+- `CELERITE_BRIDGE_TRACE` 已加入 `EvaluationCache::IGNORED_ENVIRONMENT`（`client.cr:296`；同列 `CELERITE_BRIDGE_STATS :292`、`CELERITE_BRIDGE_SERVER :304`），指纹不随开关变化。
+- 输出格式固定：`celerite-trace: <op> <elapsed_ms>`，毫秒三位小数，写 stderr 并 flush（`client.cr:159-160`）。关闭时不写任何字节，`request` 的返回值与异常路径不变。
+
+### 父子红绿
+
+父 `1e65b87` 干净导出（`git archive 1e65b87 src spec shard.yml` + 工作树 `lib` junction），复制新 spec 后：
+
+```
+In spec\m10_bridge_trace_spec.cr:72:10
+ 72 | describe Celerite::Bridge::BridgeTrace do
+               ^----------------------------
+Error: undefined constant Celerite::Bridge::BridgeTrace
+```
+
+`crystal spec` exit 1；父树无 `script/spike_m10.rb`（Test-Path False）。
+
+子树：
+
+- `crystal spec spec/m10_bridge_trace_spec.cr`：3 examples, 0 failures。覆盖：常量在 `IGNORED_ENVIRONMENT` 且开关前后 `environment_signature` 相同；开启时每 RPC 一行、op 依次为 `ping`、`ruby_environment`；关闭（未设与 `"0"`）时同一项目两次 `lock` 的 exit/stdout/stderr 逐字节相同且无 trace 行。
+- 相关套件 `spec/bridge/client_spec.cr spec/m8_bridge_stats_spec.cr spec/m8_eval_cache_state_spec.cr spec/m8_eval_fingerprint_cache_spec.cr spec/m8_eval_cache_store_spec.cr spec/m8_bridge_reuse_spec.cr spec/m8_bridge_proto_spec.cr spec/m8_plan_cache_spec.cr spec/m10_bridge_trace_spec.cr`：106 examples, 0 failures。
+
+### spike M1 实跑
+
+`ruby script/spike_m10.rb --runs 5 --warmup 1 --timeout 60`（N=5 取中位；win32-process-sampling）：
+
+| 层 | 命令 | 有效 | wall (s) | CPU user | CPU sys | RSS (KB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| L1 | `ruby -e 'p 1'` | 是 | 0.1623 | 0.0625 | 0.0781 | 17612 |
+| L2 | `ruby -r assets/runtime/setup.rb -e 'p 1'` | 否 | 0.6833 | 0.1562 | 0.5156 | 20092 |
+| L3 | `ruby -rbundler/setup -e 'p 1'` | 是 | 0.2166 | 0.0625 | 0.1406 | 19700 |
+| L4 | `bin/celerite exec ruby -e 'p 1'` | 否 | 0.0824 | 0.0156 | 0.0156 | 14520 |
+
+- L2 无效：5/5 `exit_code=1`，`cannot load such file -- assets/runtime/setup.rb (LoadError)`（原文缺 `./`，且需 runtime root/manifest）。
+- L4 无效：5/5 `exit_code=10`，`Could not locate Gemfile`（仓库根无 Gemfile）。
+- 与 task-711 的 M1 记录方向一致（L1/L3 有效，L2/L4 在原命令下不可用）；exit 1 表示有层无效，不是脚本崩溃。
+- 机器可读：`--format json` 或 `--output <path>`；条件记录含 `RUBY_DESCRIPTION`、`ruby_platform`、`git_head`、`git_branch`、`git_dirty`、platform、collector、workdir 与完整命令。
+
+### bench 与门禁
+
+- `ruby script/bench_m9.rb --runs 1`：18 场景全 PASS，`166 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`，exit 0。单样本中位（`--runs 1`，仅供回归，不作容量结论）：S1 0.8151 s、S4 cold install 1.2952 s、S5 0.2155 s、S5d 0.2166 s、S6 native extension 4.4535 s。报告 `.tmp-scratch/bench-m9/bench_m9_20261209T221610Z.json`。
+- `shards build` exit 0；`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` 空。
+
+### 未验证 / 未做
+
+- 只测了 Windows 宿主；M1 定义要求 Windows 与 Linux 各一宿主，Linux 未测。
+- M2–M5 只有声明（owner T3/T4），未测量；trace 目前只有 op 与耗时，没有 request/response 字节数；M5 阈值待裁断，脚本不输出通过/失败。
+- 未跑全量 `crystal spec`；只跑了上述相关套件。
+- 不是 M10 完成，也不是 `docs/roadmap.md:168` 的验收。

@@ -120,6 +120,48 @@ module Celerite
       end
     end
 
+    # Per-RPC timing behind `CELERITE_BRIDGE_TRACE` (M10 M2/M3 measurement
+    # spike). The variable is off when unset, empty, or exactly "0"; any other
+    # value turns it on. `request` is the only RPC funnel, so one line per
+    # request is a complete per-op record:
+    #
+    #   celerite-trace: <op> <elapsed_ms>
+    #
+    # `<op>` is the wire op name and `<elapsed_ms>` is a fixed three-decimal
+    # millisecond count, so a consumer can parse the line without context.
+    # Output goes to stderr (the same stream `CELERITE_BRIDGE_STATS` documents)
+    # and the switch is a diagnostics-only variable: see
+    # `EvaluationCache::IGNORED_ENVIRONMENT`.
+    module BridgeTrace
+      @@io : IO = STDERR
+
+      def self.enabled? : Bool
+        value = ENV["CELERITE_BRIDGE_TRACE"]?
+        !value.nil? && !value.empty? && value != "0"
+      end
+
+      # Specs point this at an `IO::Memory` instead of redirecting the process.
+      def self.io : IO
+        @@io
+      end
+
+      def self.io=(io : IO) : IO
+        @@io = io
+      end
+
+      def self.measure(op : String, &)
+        return yield unless enabled?
+        started = Time.instant
+        begin
+          yield
+        ensure
+          elapsed_ms = (Time.instant - started).total_milliseconds
+          @@io.puts "celerite-trace: #{op} #{"%.3f" % elapsed_ms}"
+          @@io.flush
+        end
+      end
+    end
+
     # Per-command memo for `evaluate_gemfile` / `evaluate_batch`. One Celerite
     # command evaluates the same Gemfile from several sites (`check`
     # deliberately twice: once for the dependency diff, once inside the frozen
@@ -248,6 +290,10 @@ module Celerite
         # differently must still agree on the fingerprint.
         CELERITE_EVAL_CACHE
         CELERITE_BRIDGE_STATS
+        # M10 measurement switch: it only adds per-RPC timing lines on stderr,
+        # so a traced run must keep answering from an untraced entry (and the
+        # other way round).
+        CELERITE_BRIDGE_TRACE
         # Plan-cache switches only change celerite's post-evaluation reuse and
         # diagnostics; Bundler cannot observe them.
         CELERITE_PLAN_CACHE
@@ -1586,26 +1632,28 @@ module Celerite
       # `evaluate_batch` carries an array (`include`), which the string-only
       # payload hashes cannot express; the envelope itself is unchanged.
       private def request(op : String, payload : Hash(String, String) | Hash(String, String?) | Hash(String, JSON::Any) = {} of String => String, limit : Time::Span? = @timeout, max_response_bytes : Int32? = nil, max_request_bytes : Int32? = nil) : JSON::Any
-        @mutex.synchronize do
-          @last_used = Time.instant
-          @request_id += 1
-          id = @request_id
-          line = JSON.build do |json|
-            json.object do
-              json.field "proto", PROTOCOL
-              json.field "id", id
-              json.field "op", op
-              json.field "payload", payload
+        BridgeTrace.measure(op) do
+          @mutex.synchronize do
+            @last_used = Time.instant
+            @request_id += 1
+            id = @request_id
+            line = JSON.build do |json|
+              json.object do
+                json.field "proto", PROTOCOL
+                json.field "id", id
+                json.field "op", op
+                json.field "payload", payload
+              end
             end
-          end
-          if (cap = max_request_bytes) && line.bytesize + 1 > cap
-            raise SolveBatch::TooLargeError.new("#{op} request is #{line.bytesize + 1} bytes, limit is #{cap}")
-          end
-          @stdin.puts(line)
-          @stdin.flush
-          BridgeStats.record_request(line.bytesize + 1)
+            if (cap = max_request_bytes) && line.bytesize + 1 > cap
+              raise SolveBatch::TooLargeError.new("#{op} request is #{line.bytesize + 1} bytes, limit is #{cap}")
+            end
+            @stdin.puts(line)
+            @stdin.flush
+            BridgeStats.record_request(line.bytesize + 1)
 
-          finish_response(id, read_response(limit, max_response_bytes, id, op))
+            finish_response(id, read_response(limit, max_response_bytes, id, op))
+          end
         end
       end
 
