@@ -475,3 +475,66 @@ EXIT:1
 - 六轴（S5x sample 原值，measured vs compat）：exit `0/0`；stdout 两侧均以 `Bundle complete! 3 Gemfile dependencies, 3 gems now installed.` 开头，第二行均为 `Bundled gems are installed into ./vendor/bundle`；归一化 stderr 两侧均 `""`；installed-spec deps 两侧均 `["runtime:hello_dep [\">= 0\".freeze]"]`（非空）；`tree_diff []`（两侧各 16 文件，`size:sha256:mode` 全等）；Gemfile.lock SHA-256 seed=hit=compat=`96d67355142f98c5a9b3fee706d8223e3a3c9d231eef7e75aaf74cfdcfb566cc`。
 - 门禁数字（2026-12-10 本地实测）：`shards build` → exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`）；`crystal tool format --check src spec` → exit 0 无输出；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`（本次无 claim 变更）；`git diff --check` → 空。
 - 未验证：仅 Windows x64-mingw-ucrt / Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1 单机单样本；Linux/macOS 与 2.7.2 profile 未跑，ubuntu push 腿未 dispatch。本节只证明该场景覆盖的组合 miss 分解（miss 原因、六轴与 no-hit），不宣称 L168/L183/M9 通过；跨 ABI 与 Ruby 2.7.2 仍是 `docs/roadmap.md:184` 的未覆盖项。
+
+## task-715：S5x miss 归因与 native 取证加严
+
+- 前提：父提交 `636c85d`（HEAD==origin/main）。task-714 对 636c85d 的独立核验指出两条 caveat：`S5x.miss_plugin_source` 的原因扫描可被同一 stderr 里的 `record` miss 行满足，不能区分 `plugin-index` 与 `record`；`native_gem_seeded` 为硬编码 true。
+- 判定顺序（committed blob）：`src/celerite/lock_fast_path.cr:192` plugin root 判定（`plugin-index`）先于 `:197` record 加载与 `:212` sources 判定；`src/celerite/install_fast_path.cr:107-110` 的 `install record miss` 是 Ruby 路径之后的记录铸造诊断，不是阻塞门。
+- 改动（最小切片）：
+  1. `fast_path_report`（`script/bench_m9.rb:1960` 起）按行解析并分开两类：`blocking_reasons`（`install miss (reason)`）、`record_miss_reasons`（`install record miss (reason)`）、`sequence`（按出现顺序的 `miss:`/`record:` token）。
+  2. S5x 的 `miss_plugin_source` 断言改为：`blocking_reasons == ["plugin-index"]` 且 `sequence` 精确等于实测序列 `["miss:plugin-index", "record:fingerprint-Unknown"]` 且 hit=false。不再接受 `plugin-index`/`sources`/`record` 任一；两者同时出现时断言完整序列，不用包含关系。
+  3. `native_gem_seeded` 改为从安装树取证：`hit_tree` 中必须同时存在 `specifications/native-two-1.0.0.gemspec` 与 `extensions/.../native-two-1.0.0/.../native_two.(so|dll|bundle)`；新增断言 `S5x.native_extension_seeded`（S5x 由 14 条变 15 条）。
+- 实测 S5x stderr（本机；报告 `.tmp-t715/full-bench/bench_m9_20261209T205213Z.json`）：
+  ```text
+  fast-path: install miss (plugin-index)
+  fast-path: install record miss (fingerprint-Unknown)
+  ```
+  `blocking_reasons=["plugin-index"]`、`record_miss_reasons=["fingerprint-Unknown"]`、`sequence=["miss:plugin-index","record:fingerprint-Unknown"]`、hit=false；`native_gem_paths=["ruby/4.0.0/extensions/x64-mingw-ucrt/4.0.0/native-two-1.0.0/native_two/native_two.so","ruby/4.0.0/specifications/native-two-1.0.0.gemspec"]`。
+- 六轴（S5x sample 原值，measured vs compat）：exit `0/0`；归一化 stdout 相等；归一化 stderr 相等；installed-spec deps 两侧均 `["runtime:hello_dep [\">= 0\".freeze]"]`（非空）；`tree_diff []`；Gemfile.lock SHA-256 seed=hit=compat=`96d67355142f98c5a9b3fee706d8223e3a3c9d231eef7e75aaf74cfdcfb566cc`。
+- 父子红绿（父=`.tmp-t715/parent`，636c85d 干净导出树，仅拷入新版 harness spec）：
+  - 父 `crystal spec spec/m9_bench_harness_spec.cr -e "task-715"` → `1 examples, 1 failures`；原文：
+    ```text
+    Failure/Error: error.to_s.should eq("")
+
+      Expected: ""
+           got: "-e:8:in '<main>': blocking reasons: nil (RuntimeError)\r\n"
+    ```
+    （父 `fast_path_report` 没有 `blocking_reasons` 字段。）
+  - 父 `crystal spec spec/m9_bench_harness_spec.cr -e "task-713"` → `1 examples, 1 failures`；原文：
+    ```text
+    Failure/Error: entry["assertions"].as_a.map { |assertion| assertion["id"].as_s }.should eq(expected)
+
+      Expected: ["S5x.exit_zero",
+       "S5x.miss_plugin_source",
+       "S5x.native_extension_seeded",
+       "S5x.no_ruby_hit",
+       "S5x.exit_codes_equal",
+       "S5x.stdout_equal",
+       "S5x.stderr_equal",
+       "S5x.spec_deps_equal",
+       "S5x.spec_deps_nonempty",
+       "S5x.tree_equal",
+       "S5x.lock_unchanged",
+       "S5x.compat_exit_zero",
+       "S5x.cpu_measured",
+       "S5x.rss_measured",
+       "S5x.io_read_measured"]
+           got: ["S5x.exit_zero",
+       "S5x.miss_plugin_source",
+       "S5x.no_ruby_hit",
+       "S5x.exit_codes_equal",
+       "S5x.stdout_equal",
+       "S5x.stderr_equal",
+       "S5x.spec_deps_equal",
+       "S5x.spec_deps_nonempty",
+       "S5x.tree_equal",
+       "S5x.lock_unchanged",
+       "S5x.compat_exit_zero",
+       "S5x.cpu_measured",
+       "S5x.rss_measured",
+       "S5x.io_read_measured"]
+    ```
+  - 子（主树）：`-e "task-715"` 与 `-e "task-713"` 各 `1 examples, 0 failures`；全量 `crystal spec spec/m9_bench_harness_spec.cr` → `30 examples, 0 failures, 0 errors, 0 pending`（9.29 s）。
+- bench 数字（`ruby script/bench_m9.rb --runs 1 --artifact-dir .tmp-t715\full-bench`，只跑一次，exit 0）：17 场景全 PASS，`assertions: 151 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`。S5x `PASS 15/15`：`med_s 1.3042`、`cpu_u_s 0.422`、`cpu_s_s 0.750`、`rss_kb 41628`、`read_B 3322878`、`write_B 295004`。
+- 门禁（2026-12-10 本地实测）：`shards build` exit 0（2 个既有 deprecation warning，`src/celerite/cli/commands_install.cr:2585`、`:2682`）；`crystal tool format --check src spec` exit 0；`ruby script/compat-claims-index --check` → `compat-claims: 320 claims, index up to date`；`git diff --check` 空。
+- 未验证：仅 Windows x64-mingw-ucrt / Ruby 4.0.6 / Bundler 4.0.24 / Crystal 1.22.1 单机单样本；Linux/macOS、跨 ABI、2.7.2 profile 未跑。本节只证明 S5x 的 miss 归因与 native 取证断言有真实杀伤力，不宣称 L168/L183/M9 通过。

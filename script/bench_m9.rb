@@ -230,8 +230,8 @@ module BenchM9
     {
       id: "S5x",
       name: "combined plugin/source/native boundary miss",
-      definition: "one project directory that combines all three boundary conditions (an app plugin tree written by `celerite plugin install --path`, a Gemfile resolving hello_dep from a local path, and the S6 native-two gem in vendor/cache): a plugin/source hit is structurally impossible (lock_fast_path.cr plugin-index gate plus REMOTE_SOURCE_TYPES), so a default-path install must exit 0, miss with reason plugin-index (or sources/record) and never hit; after a default-path seed install and dropping vendor/cache (mirroring S5p/S5s/S6d so measured and compat face the same pre-state), the measured default-path miss and the compatibility-path run (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same directory must match on exit code, normalized stdout/stderr, non-empty installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256",
-      assertions: %w[S5x.exit_zero S5x.miss_plugin_source S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
+      definition: "one project directory that combines all three boundary conditions (an app plugin tree written by `celerite plugin install --path`, a Gemfile resolving hello_dep from a local path, and the S6 native-two gem in vendor/cache): a plugin/source hit is structurally impossible (lock_fast_path.cr plugin-index gate plus REMOTE_SOURCE_TYPES), so a default-path install must exit 0, miss with blocking reason exactly plugin-index (the plugin gate is decided before source/record; the record-mint diagnostic that follows is a distinct line kind and the whole sequence is pinned), never hit, and the native-two gem must be evidenced in the install tree (installed gemspec plus a built extension artifact); after a default-path seed install and dropping vendor/cache (mirroring S5p/S5s/S6d so measured and compat face the same pre-state), the measured default-path miss and the compatibility-path run (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0) over the same directory must match on exit code, normalized stdout/stderr, non-empty installed-spec dependencies, install-tree size:sha256 and Gemfile.lock SHA-256",
+      assertions: %w[S5x.exit_zero S5x.miss_plugin_source S5x.native_extension_seeded S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
       n: DEFAULT_RUNS,
     },
     {
@@ -1959,12 +1959,28 @@ module BenchM9
 
     # The literal `fast-path: install ...` lines `CELERITE_FAST_PATH_DEBUG=1`
     # writes to stderr, kept verbatim so the evidence doc can quote them.
+    # task-715: the two line kinds are not interchangeable. A blocking gate miss
+    # is `install miss (reason)`; `install record miss (reason)` is the
+    # post-Ruby record-minting diagnostic (install_fast_path.cr). They are
+    # parsed separately so an assertion cannot be satisfied by the wrong kind.
     def fast_path_report(stderr)
       lines = stderr.to_s.lines.map(&:strip).select { |line| line.start_with?("fast-path: install") }
-      miss = lines.find { |line| line.include?("install miss") }
+      tokens = lines.filter_map do |line|
+        if (match = line.match(/\Afast-path: install miss \(([^)]*)\)\z/))
+          "miss:#{match[1]}"
+        elsif (match = line.match(/\Afast-path: install record miss \(([^)]*)\)\z/))
+          "record:#{match[1]}"
+        end
+      end
+      blocking = tokens.select { |token| token.start_with?("miss:") }.map { |token| token.delete_prefix("miss:") }
+      record_misses = tokens.select { |token| token.start_with?("record:") }.map { |token| token.delete_prefix("record:") }
+      miss = lines.find { |line| line.match?(/\Afast-path: install miss \(/) }
       {
         "hit" => lines.any? { |line| line.include?("install hit") },
         "reason" => miss && miss[/\(([^)]*)\)/, 1],
+        "blocking_reasons" => blocking,
+        "record_miss_reasons" => record_misses,
+        "sequence" => tokens,
         "lines" => lines,
       }
     end
@@ -2735,7 +2751,13 @@ module BenchM9
         sample["plugin_install_stdout"] = plugin[:stdout]
         sample["plugin_index_present"] = File.file?(File.join(dir, ".bundle", "plugin", "index"))
         sample["path_source_present"] = File.directory?(File.join(dir, "hello-dep-src"))
-        sample["native_gem_seeded"] = true
+        # task-715: prove native-two from the measured install tree instead of
+        # asserting a constant. The installed gemspec must exist and the
+        # extension must have been built under extensions/ (native_two.so here).
+        native_specs = hit_tree.keys.grep(%r{/specifications/native-two-1\.0\.0\.gemspec\z})
+        native_extensions = hit_tree.keys.grep(%r{/extensions/.*/native-two-1\.0\.0/.*\.(?:so|dll|bundle)\z}i)
+        sample["native_gem_seeded"] = !native_specs.empty? && !native_extensions.empty?
+        sample["native_gem_paths"] = (native_specs + native_extensions).sort
         sample["fast_path"] = fast_path_report(sample["stderr"])
         sample["seed_exit_code"] = seed[:status]
         sample["compat_exit_code"] = compat["exit_code"]
@@ -2754,12 +2776,16 @@ module BenchM9
         samples << sample
       end
       exit_ok = samples.all? { |sample| sample["seed_exit_code"] == 0 && sample["exit_code"] == 0 }
+      # task-715: lock_fast_path.cr decides the plugin root before it can load a
+      # record or judge sources, so plugin-index must be the blocking reason.
+      # The record-mint diagnostic is a distinct line kind, and the exact
+      # measured sequence is pinned: accepting any one of the three tokens (or
+      # a subset) would let a record-only stderr pass as a plugin-index miss.
       boundary = samples.all? do |sample|
-        lines = sample["fast_path"]["lines"]
-        reported = lines.any? do |line|
-          line.include?("plugin-index") || line.include?("sources") || line.include?("record")
-        end
-        reported && !sample["fast_path"]["hit"]
+        report = sample["fast_path"]
+        report["blocking_reasons"] == ["plugin-index"] &&
+          report["sequence"] == ["miss:plugin-index", "record:fingerprint-Unknown"] &&
+          report["hit"] == false
       end
       no_hit = samples.all? { |sample| sample["fast_path"]["hit"] == false }
       exit_codes_equal = samples.all? { |sample| sample["exit_code"] == sample["compat_exit_code"] }
@@ -2789,13 +2815,18 @@ module BenchM9
           "compat_lock" => sample["compat_lock_sha256"],
         }
       end.inspect
+      native_seeded = samples.all? { |sample| sample["native_gem_seeded"] }
       assertions = [
         assertion("S5x.exit_zero", "combined-boundary seed and default-path install exit 0", exit_ok,
                   samples.map { |sample| [sample["seed_exit_code"], sample["exit_code"]] }.inspect),
         assertion("S5x.miss_plugin_source",
-                  "the fast path reports a plugin-index (or sources/record) miss and no hit",
+                  "the blocking fast-path miss is exactly plugin-index (the plugin gate precedes source/record) and the full line sequence matches",
                   boundary,
-                  samples.map { |sample| sample["fast_path"] }.inspect),
+                  samples.map { |sample| sample["fast_path"].slice("blocking_reasons", "record_miss_reasons", "sequence", "hit") }.inspect),
+        assertion("S5x.native_extension_seeded",
+                  "native-two is installed with a built extension artifact, not assumed from the fixture",
+                  native_seeded,
+                  samples.map { |sample| sample["native_gem_paths"] }.inspect),
         assertion("S5x.no_ruby_hit", "no sample reached a Ruby fast-path hit", no_hit,
                   samples.map { |sample| sample["fast_path"]["hit"] }.inspect),
         assertion("S5x.exit_codes_equal", "measured miss and compat installs exit with the same code",

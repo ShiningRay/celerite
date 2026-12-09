@@ -60,6 +60,9 @@ end
 # with the post-task-525 default exec adapter path. task-647 adds S5p/S5s (the
 # structural plugin/source boundary misses) and S5a (hit vs compat equivalence).
 # task-713 adds S5x, the combined plugin/source/native boundary miss.
+# task-715 hardens S5x: the blocking miss reason is pinned to plugin-index with
+# the record-mint diagnostic parsed as a separate kind, and native-two seeding is
+# asserted from the install tree instead of a constant.
 private def scenario_assertions : Hash(String, Array(String))
   {
     "S1"   => %w[S1.exit_zero S1.stdout_parity S1.bundler_loaded S1.cpu_measured S1.rss_measured S1.io_read_measured],
@@ -73,7 +76,7 @@ private def scenario_assertions : Hash(String, Array(String))
     "S5lf" => %w[S5lf.exit_zero S5lf.lock_bytes_unchanged S5lf.fast_path_hit S5lf.zero_rpc S5lf.zero_ruby_processes S5lf.cpu_measured S5lf.rss_measured S5lf.io_read_measured],
     "S5p"  => %w[S5p.exit_zero S5p.miss_plugin_index S5p.no_ruby_hit S5p.exit_codes_equal S5p.stdout_equal S5p.stderr_equal S5p.spec_deps_equal S5p.tree_equal S5p.lock_unchanged S5p.compat_exit_zero S5p.cpu_measured S5p.rss_measured S5p.io_read_measured],
     "S5s"  => %w[S5s.exit_zero S5s.miss_sources S5s.no_ruby_hit S5s.exit_codes_equal S5s.stdout_equal S5s.stderr_equal S5s.spec_deps_equal S5s.tree_equal S5s.lock_unchanged S5s.compat_exit_zero S5s.cpu_measured S5s.rss_measured S5s.io_read_measured],
-    "S5x"  => %w[S5x.exit_zero S5x.miss_plugin_source S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
+    "S5x"  => %w[S5x.exit_zero S5x.miss_plugin_source S5x.native_extension_seeded S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured],
     "S5a"  => %w[S5a.exit_codes_equal S5a.stdout_equal S5a.stderr_equal S5a.spec_deps_equal S5a.spec_deps_nonempty S5a.tree_equal S5a.lock_unchanged S5a.hit_observed S5a.hit_zero_bridge S5a.compat_exit_zero S5a.cpu_measured S5a.rss_measured S5a.io_read_measured],
     "S6"   => %w[S6.install_exit_zero S6.extension_artifact S6.manifest_load_parity S6.wall_measured S6.cpu_measured S6.rss_measured S6.io_read_measured],
     "S6d"  => %w[S6d.exit_zero S6d.zero_procs_rpc S6d.zero_ruby_processes S6d.install_root_unchanged S6d.hit_observed S6d.exit_codes_equal S6d.stdout_equal S6d.stderr_equal S6d.spec_deps_equal S6d.tree_equal S6d.lock_unchanged S6d.compat_exit_zero S6d.cpu_measured S6d.rss_measured S6d.io_read_measured],
@@ -457,12 +460,55 @@ describe "M9 L181 benchmark harness" do
 
     matrix = JSON.parse(output).as_a
     entry = matrix.find { |item| item["id"].as_s == "S5x" }.not_nil!
-    expected = %w[S5x.exit_zero S5x.miss_plugin_source S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured]
+    expected = %w[S5x.exit_zero S5x.miss_plugin_source S5x.native_extension_seeded S5x.no_ruby_hit S5x.exit_codes_equal S5x.stdout_equal S5x.stderr_equal S5x.spec_deps_equal S5x.spec_deps_nonempty S5x.tree_equal S5x.lock_unchanged S5x.compat_exit_zero S5x.cpu_measured S5x.rss_measured S5x.io_read_measured]
     entry["n"].as_i.should eq(5)
     entry["assertions"].as_a.map { |assertion| assertion["id"].as_s }.should eq(expected)
     entry["assertions"].as_a.each do |assertion|
       assertion["expectation"].as_s.should eq(expected_expectation(assertion["id"].as_s))
     end
+  end
+
+  # task-715: S5x's miss attribution must distinguish the blocking gate reason
+  # from the record-mint diagnostic printed on the same stderr. fast_path_report
+  # parses the two line kinds separately; a record-only stderr has no blocking
+  # reason, so the old "any of plugin-index/sources/record" scan cannot pass it.
+  it "distinguishes blocking fast-path misses from record-mint diagnostics (task-715)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      runner = BenchM9::Runner.allocate
+      nl = 10.chr
+      combined = runner.send(:fast_path_report,
+        "fast-path: install miss (plugin-index)" + nl +
+        "fast-path: install record miss (fingerprint-Unknown)" + nl)
+      unless combined["blocking_reasons"] == ["plugin-index"]
+        raise "blocking reasons: " + combined["blocking_reasons"].inspect
+      end
+      unless combined["record_miss_reasons"] == ["fingerprint-Unknown"]
+        raise "record reasons: " + combined["record_miss_reasons"].inspect
+      end
+      unless combined["sequence"] == ["miss:plugin-index", "record:fingerprint-Unknown"]
+        raise "sequence: " + combined["sequence"].inspect
+      end
+      raise "unexpected hit" if combined["hit"]
+
+      record_only = runner.send(:fast_path_report, "fast-path: install record miss (fingerprint-Unknown)" + nl)
+      unless record_only["blocking_reasons"].empty?
+        raise "record-only stderr produced a blocking reason: " + record_only["blocking_reasons"].inspect
+      end
+      unless record_only["sequence"] == ["record:fingerprint-Unknown"]
+        raise "record-only sequence: " + record_only["sequence"].inspect
+      end
+
+      sources = runner.send(:fast_path_report, "fast-path: install miss (sources)" + nl)
+      raise "sources not parsed: " + sources["blocking_reasons"].inspect unless sources["blocking_reasons"] == ["sources"]
+
+      hit = runner.send(:fast_path_report, "fast-path: install hit (digest=abc)" + nl)
+      raise "hit not parsed" unless hit["hit"] && hit["blocking_reasons"].empty?
+      puts "ok"
+    RUBY
+    error.to_s.should eq("")
+    status.success?.should be_true
+    output.to_s.strip.should eq("ok")
   end
 
   it "accepts --bundler-ref VERSION and documents the 2.7.2 profile (task-647)" do
