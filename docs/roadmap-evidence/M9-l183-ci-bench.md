@@ -292,12 +292,23 @@ EXIT:1
 | 空白 | `git diff --check` | 空输出，exit 0 |
 | 改动面 | `git status --short` | 仅 ` M .github/workflows/m9-bench.yml`（另有本证据文档；`.tmp-*` 等为既有 untracked） |
 
-### dispatch 实测
+### dispatch 实测（run 48352333553）
 
-（待回填：run id、head sha、job id、conclusion、各 step、bench passed/known_gap/failed/unmeasured 计数、Evaluate 结论、artifact 名与大小）
+- 触发：`gh workflow run m9-bench.yml --ref main`；run **48352333553**，event `workflow_dispatch`，head sha **`1e838697828cb6d350399aae8778003c50e5e69c`**（即本 task 首次提交），run 结论 **failure**。
+- jobs：
+  - `ubuntu-latest / Ruby 4.0`（job 148476020637）：**success**，全 step 绿（push 触发腿同 run 并跑，`--runs 3` + gate）。
+  - `ubuntu-latest / Ruby 4.0 / Bundler 2.7.2 (dispatch only)`（job **148476020900**）：**failure**——Set up/Checkout/Install Crystal/Install Ruby/Prepare reference Bundlers/Record toolchain versions/Ensure GNU time/Build celerite binary/Upload 均 success；**Run M9 bench contract (Bundler 2.7.2 profile) 与 Evaluate M9 bench report (2.7.2 profile) 两步 failure**。
+  - `macos-15 / Ruby 4.0 (dispatch only)`（job 148476020974）：**success**。
+- bench 步（exit 1）实测：`assertions: 112 passed / 23 known_gap / 1 failed / 0 unexpected_pass; unmeasured: 0; overall: FAIL`；report `m9-bench-out-272/bench_m9_20261209T164247Z.json`；collector `linux-proc-sampling`（cgroup v2 unavailable：`Errno::EACCES ... /sys/fs/cgroup/system.slice/hosted-compute-agent.service/...`，既有平台噪声）。`--require-measured` 四项全部采到（unmeasured: 0），exit 1 源于断言 FAIL 而非采数缺失。
+- **唯一 FAIL**：`S8.nochange_write_lower_bound: [20480]`（S8 行 `S8 disk writes 1 ... 50728 0 20480 - - FAIL 5/6 +1 known_gap`）。断言语义（`script/bench_m9.rb` S8 块）：`nochange_write_bytes <= cold_write_bytes`，即 no-change 安装 WriteTransferCount 不得超冷安装；实测 no-change 写 20480 B（5 页）> cold。
+- Evaluate 步：`report=m9-bench-out-272/bench_m9_20261209T164247Z.json` → `evaluate: FAIL assertion failed: S8.nochange_write_lower_bound: [20480]`，exit 1。
+- Upload 步 success：artifact **`m9-bench-272-ubuntu-latest-ruby-4.0`**，ID 16308322858，346 files，**671554 bytes**，SHA256 `490617d2b20a9a83324b98b6f462f1c75e8b86a12651f5942227a02cebd6306d`。
+- **2.7.2 profile 确在 CI 生效**（gem 激活回退路径可达的直接证据）：`TWO_SEVEN_KNOWN_GAPS` 6 条全部出现——`S5d.zero_rpc [{"procs"=>1,"rpc"=>9}]`、`S5d.zero_ruby_processes [1]`、`S5f.fast_path_hit`（`fast-path: install miss (app-cache:checksum:hello-1.0.0)` + `install record`）、`S5f.zero_rpc`、`S5f.zero_ruby_processes [1]`、`S7.checksum_rejected [0]`。其余 17 条 known_gap 为平台来源：15× `io_read_measured`（S1/S2/S3/S4/S5/S5d/S5f/S5l/S5lf/S5p/S5s/S5a/S6d/S7/S8，Linux 字节级读计数不可用）+ `S5l.zero_ruby_processes [nil]` + `S5lf.zero_ruby_processes [nil]`。23 = 6 + 17。
+- 同 run 对照：4.0.24 profile ubuntu 腿（同平台、`--runs 3`）`116 passed / 20 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`，S8 无 FAIL（io_write 计 0）。Windows 2.7.2 基线（task-688/689，`--runs 1`）`130/6/0/0 PASS`。
+- **判定**：腿接线有效——profile 被真实激活（6 条特征 known_gap 全现）、采数完整、artifact 产出；唯一 FAIL 是 **2.7.2 profile × Linux 的 S8 发散**（Windows 2.7.2 过、ubuntu 4.0.24 过、仅 ubuntu 2.7.2 挂）。候选机制（均未验证）：① 2.7.2 profile fast-path miss（S5f 已证）使 no-change 安装实际写盘 20480 B，而 cold 侧写计数被短命进程采样漏掉（collector 自述 short-lived descendants may be missed）；② Linux /proc 写记账与 Windows WriteTransferCount 口径差异；③ Windows 注入 `CELERITE_REFERENCE_BUNDLER_LIB` 而 CI 走 gem 激活，两条参考 bundler 加载路径的写行为差异。`--runs 1` 单样本，未做重复验证。
 
 ### 未验证项
 
-- CI ubuntu 上 2.7.2 profile 的实跑结果（含 gem 激活回退路径是否与 Windows vendored lib 基线同计数）——待 dispatch 回填。
+- S8 FAIL 根因：三条候选机制（fast-path miss 写盘 vs cold 采样漏计 / Linux 写记账口径 / LIB 注入 vs gem 激活路径）均未验证；`--runs 1` 单样本，未重复。
 - macOS 腿 2.7.2 lib 解析：同不可解析（候选① gitignored、候选② Windows 路径），本任务未在 macOS 加 2.7.2 腿，未实测。
 - `parse_bundler_ref` 无格式校验（如 `--bundler-ref abc` 不报错）——装具既有行为，本节只登记，未改。
