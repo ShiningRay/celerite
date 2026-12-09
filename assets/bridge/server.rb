@@ -1454,6 +1454,15 @@ def op_read_gem_spec(payload)
     "dependencies" => spec.runtime_dependencies.map { |d|
       { "name" => d.name, "type" => d.type.to_s, "requirements" => d.requirement.as_list }
     },
+    # Optional fields added for the install-plan seed (task-655). Older clients
+    # ignore them; the existing keys above keep their original meaning
+    # (`dependencies` stays runtime-only, `metadata` stays the custom hash).
+    "metadata_yaml" => spec.to_yaml,
+    "require_paths" => spec.require_paths,
+    "original_platform" => (spec.respond_to?(:original_platform) ? spec.original_platform.to_s : nil),
+    "all_dependencies" => spec.dependencies.map { |d|
+      { "name" => d.name, "requirement" => d.requirement.to_s, "type" => d.type.to_s }
+    },
   }
 end
 

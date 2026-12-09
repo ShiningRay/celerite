@@ -368,8 +368,62 @@ module Celerite
       File.open(path, "a") { |io| io.puts "#{kind}\t#{gem_file}" }
     end
 
+    # Maps the bridge's optional spec fields to the seed the static metadata
+    # reader accepts. Any missing field means an older bridge (or a spec that
+    # cannot be reproduced) and yields nil, which keeps `from_gem` as the
+    # fallback path instead of guessing.
+    def self.seed_from(info : Bridge::GemSpecInfo) : StaticGemspec::Seed?
+      yaml = info.metadata_yaml
+      require_paths = info.require_paths
+      all_dependencies = info.all_dependencies
+      return nil unless yaml && require_paths && all_dependencies
+
+      dependencies = all_dependencies.map do |dep|
+        requirements = dep.requirement.split(",").map(&.strip).reject(&.empty?)
+        requirements = [">= 0"] if requirements.empty?
+        type = case dep.type
+               when "runtime"     then "runtime"
+               when "development" then "development"
+               else                    return nil
+               end
+        InstallPlan::Dependency.new(dep.name, type, requirements)
+      end
+
+      StaticGemspec::Seed.new(
+        metadata_yaml: yaml,
+        name: info.name,
+        version: info.version,
+        platform: info.platform,
+        bindir: info.bindir,
+        executables: info.executables,
+        extensions: info.extensions,
+        require_paths: require_paths,
+        original_platform: info.original_platform,
+        dependencies: dependencies,
+        required_ruby_version: info.required_ruby_version,
+        required_rubygems_version: info.required_rubygems_version,
+        licenses: info.licenses || [] of String,
+      )
+    rescue
+      nil
+    end
+
+    # Builds the static plan from a bridge seed when it can reproduce the
+    # metadata reader's result, otherwise from the `.gem` itself. Both readers
+    # append to `CELERITE_PLAN_PARSE_LOG` when it is set, so a fallback is
+    # observable as a `bridge` line followed by a `crystal` line.
+    def self.static_plan_for(gem_file : String, checksum : String?,
+                             seed : StaticGemspec::Seed?) : StaticGemspec
+      if seed
+        seeded = StaticGemspec.seeded(gem_file, seed, checksum: checksum)
+        return seeded if seeded.status.static?
+      end
+      StaticGemspec.from_gem(gem_file, checksum: checksum)
+    end
+
     def stage_gem(name : String, version : String, platform : String?, checksum : String?,
-                  force : Bool = false, gem_file : String? = nil) : StagedInstall?
+                  force : Bool = false, gem_file : String? = nil,
+                  plan_seed : Bridge::GemSpecInfo? = nil) : StagedInstall?
       @last_install_plan = nil
       return nil if installed?(name, version, platform) && !force
 
@@ -390,7 +444,8 @@ module Celerite
         cache_package(package_file, full_name)
         return nil
       end
-      stage_install(package_file, name, version, platform, full_name, verified_checksum)
+      stage_install(package_file, name, version, platform, full_name, verified_checksum,
+        static_seed: plan_seed.try { |info| Installer.seed_from(info) })
     end
 
     # `<install_root>/cache/<full_name>.gem` when the package is already cached
@@ -570,11 +625,22 @@ module Celerite
     # consistency check: a spec hands over a plan captured before the gem's
     # payload was mutated, so the unpacker has something to disagree with.
     # Production callers leave it nil and the plan is built from the gem.
+    # Rejects a plan built under an older schema instead of silently
+    # reinterpreting its fields under the current one.
+    def self.current_plan!(plan : InstallPlan) : InstallPlan
+      if plan.stale_schema?
+        raise Error.new("stale install plan schema #{plan.schema_version}; expected #{InstallPlan::SCHEMA_VERSION}")
+      end
+      plan
+    end
+
     def stage_install(gem_file : String, name : String, version : String,
                       platform : String?, full_name : String,
                       checksum : String? = nil,
-                      plan_override : InstallPlan? = nil) : StagedInstall
-      static_plan = StaticGemspec.from_gem(gem_file, checksum: checksum)
+                      plan_override : InstallPlan? = nil,
+                      static_seed : StaticGemspec::Seed? = nil) : StagedInstall
+      plan_override = Installer.current_plan!(plan_override) if plan_override
+      static_plan = Installer.static_plan_for(gem_file, checksum, static_seed)
       plan = plan_override || static_plan.plan
       @last_install_plan = plan
       metadata_yaml = static_plan.plan.try(&.metadata_yaml) if static_plan.status.static?

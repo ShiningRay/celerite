@@ -796,13 +796,23 @@ module Celerite
             bound = parsed || 1
             bound < 1 ? 1 : bound
           end
-          work_items = [] of NamedTuple(spec: Resolution::ResolvedSpec, downloader: Downloader?, vendor_path: String?, installer: Installer)
+          work_items = [] of NamedTuple(spec: Resolution::ResolvedSpec, downloader: Downloader?, vendor_path: String?, installer: Installer, plan_seed: Bridge::GemSpecInfo?)
           pending.each do |spec|
             # App-cache gems install from `<project>/vendor/cache`; the
             # reference prints no `Fetching` line and never hits the index.
             if vendor_path = resolution.vendor_cache_path(spec.full_name)
               cached_paths[spec.full_name] = vendor_path
-              work_items << {spec: spec, downloader: nil, vendor_path: vendor_path, installer: installer}
+              # The bridge parsed this `.gem` while building the resolution
+              # (memoized by path/size/mtime), so handing its spec to the
+              # installer lets the plan be seeded without a second metadata
+              # read. A bridge that predates the seed fields, or an unreadable
+              # package, simply leaves this nil and keeps `from_gem`.
+              plan_seed = begin
+                Bridge::GemSpecInfo.from_json(bridge.read_gem_spec(vendor_path).to_json)
+              rescue
+                nil
+              end
+              work_items << {spec: spec, downloader: nil, vendor_path: vendor_path, installer: installer, plan_seed: plan_seed}
               next
             end
             # `--local` forbids downloading: a spec that is neither installed
@@ -834,7 +844,7 @@ module Celerite
               installers_by_remote[remote] = next_installer
               next_installer
             end
-            work_items << {spec: spec, downloader: spec_downloader, vendor_path: nil, installer: spec_installer}
+            work_items << {spec: spec, downloader: spec_downloader, vendor_path: nil, installer: spec_installer, plan_seed: nil}
           end
 
           outcome = InstallWorker.new(jobs).run(work_items) do |item|
@@ -857,7 +867,7 @@ module Celerite
                 raise InstallError.new(Installer.download_failure_message(spec.name, spec.version.to_s, ex))
               end
             end
-            staged = item[:installer].stage_gem(spec.name, spec.version.to_s, spec.platform, spec.checksum, gem_file: package_file)
+            staged = item[:installer].stage_gem(spec.name, spec.version.to_s, spec.platform, spec.checksum, gem_file: package_file, plan_seed: item[:plan_seed])
             # Native gems publish after pure-Ruby ones: read the extension list
             # from the written spec, or from the package for a gem that only
             # needed caching (already installed / `--no-install`).

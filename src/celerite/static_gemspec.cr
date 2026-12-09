@@ -1,3 +1,4 @@
+require "json"
 require "yaml"
 
 require "./gem/platform"
@@ -97,10 +98,176 @@ module Celerite
       fallback("bad_type", "unexpected #{ex.class}: #{ex.message}")
     end
 
+    # A bridge-parsed gemspec that can seed a plan without re-reading the
+    # `.gem`'s `metadata.gz`. Every field is Ruby's already-normalized value;
+    # `seeded` re-validates the YAML and refuses a seed that disagrees.
+    record Seed,
+      metadata_yaml : String,
+      name : String,
+      version : String,
+      platform : String,
+      bindir : String,
+      executables : Array(String),
+      extensions : Array(String),
+      require_paths : Array(String),
+      original_platform : String?,
+      dependencies : Array(InstallPlan::Dependency),
+      required_ruby_version : String?,
+      required_rubygems_version : String?,
+      licenses : Array(String)
+
     # Convenience: read .gem then parse; propagates GemPackage fallback codes.
     # `checksum` (the verified artifact SHA-256, when the caller has one) is
     # carried into the plan; no extra .gem read happens here.
+    #
+    # The optional parse log (`CELERITE_PLAN_PARSE_LOG`) is appended by this
+    # wrapper on every call, including fallbacks, so the caller can prove which
+    # reader produced a plan.
     def self.from_gem(gem_path : String, checksum : String? = nil) : StaticGemspec
+      result = read_from_gem(gem_path, checksum)
+      trace_parse("crystal", gem_path, result.plan)
+      result
+    end
+
+    # Builds a plan from the bridge's parsed gemspec without opening the .gem
+    # for metadata again. The payload manifest still comes from tar headers
+    # (header-only scan, no extraction). Fail-closed: a seed that cannot
+    # reproduce the metadata reader's plan returns a fallback with a nil plan,
+    # and the caller falls back to `from_gem`.
+    def self.seeded(gem_file : String, seed : Seed, checksum : String? = nil) : StaticGemspec
+      result = build_seeded(gem_file, seed, checksum)
+      trace_parse("bridge", gem_file, result.plan)
+      result
+    end
+
+    # Task-shaped entry point: the bridge hands over the YAML it already
+    # serialized plus the fields that are not reliably round-tripped by
+    # `spec.to_yaml` (original_platform defaults, and the full dependency list
+    # including development entries). Identity fields come from the YAML the
+    # bridge produced; the explicit fields are verified against the parsed
+    # reference so a mismatched seed falls back instead of drifting.
+    def self.seeded(gem_file : String, metadata_yaml : String, require_paths : Array(String),
+                    original_platform : String?, all_dependencies : Array(InstallPlan::Dependency),
+                    checksum : String? = nil) : StaticGemspec
+      reference = parse(metadata_yaml, checksum: checksum)
+      unless reference.status.static?
+        # `parse` already explains why; surface it as a seed fallback so the
+        # caller's normal from_gem path can still run.
+        trace_parse("bridge", gem_file, nil)
+        return reference
+      end
+      ref = reference.plan.not_nil!
+      seed = Seed.new(
+        metadata_yaml: metadata_yaml,
+        name: ref.name,
+        version: ref.version,
+        platform: ref.platform,
+        bindir: ref.bindir,
+        executables: ref.executables,
+        extensions: ref.extensions,
+        require_paths: require_paths,
+        original_platform: original_platform,
+        dependencies: all_dependencies,
+        required_ruby_version: ref.required_ruby_version,
+        required_rubygems_version: ref.required_rubygems_version,
+        licenses: ref.licenses,
+      )
+      seeded(gem_file, seed, checksum)
+    end
+
+    private def self.build_seeded(gem_file : String, seed : Seed, checksum : String?) : StaticGemspec
+      return fallback("seed_missing_metadata", "bridge seed carries no metadata YAML") if seed.metadata_yaml.empty?
+
+      manifest = PayloadManifest.read(gem_file)
+      if failure = manifest.fallback
+        return fallback(failure.code, failure.detail)
+      end
+
+      reference = parse(seed.metadata_yaml, checksum: checksum, payload_entries: manifest.entries)
+      return reference unless reference.status.static?
+      expected = reference.plan.not_nil!
+
+      # `spec.to_yaml` omits `original_platform` unless Ruby set it
+      # explicitly. A default ("ruby") seed and the parser's nil therefore
+      # both mean "no original platform"; anything else must be visible in
+      # the YAML, or the seeded plan cannot claim field equality.
+      if expected.original_platform.nil?
+        raw = seed.original_platform
+        if raw && !raw.empty? && raw != "ruby"
+          return fallback("seed_mismatch", "seed original_platform #{raw.inspect} is absent from metadata YAML")
+        end
+      end
+
+      plan = seed_plan(seed, expected, checksum, manifest.entries)
+      if mismatch = plan_mismatch(plan, expected)
+        return fallback("seed_mismatch", mismatch)
+      end
+
+      new(Status::Static, plan, nil)
+    rescue ex : File::NotFoundError
+      fallback("io_error", "cannot open #{gem_file}: #{ex.message}")
+    rescue ex : IO::Error
+      fallback("io_error", "cannot read #{gem_file}: #{ex.message}")
+    rescue ex : ParseFailure
+      fallback(ex.code, ex.detail)
+    rescue ex
+      fallback("io_error", "cannot read #{gem_file}: #{ex.class}: #{ex.message}")
+    end
+
+    private def self.seed_plan(seed : Seed, reference : InstallPlan, checksum : String?,
+                               payload_entries : Array(InstallPlan::PayloadEntry)) : InstallPlan
+      InstallPlan.new(
+        name: seed.name,
+        version: seed.version,
+        platform: seed.platform,
+        bindir: seed.bindir,
+        executables: seed.executables,
+        extensions: seed.extensions,
+        require_paths: seed.require_paths,
+        dependencies: seed.dependencies,
+        required_ruby_version: seed.required_ruby_version,
+        required_rubygems_version: seed.required_rubygems_version,
+        licenses: seed.licenses,
+        payload_entries: payload_entries,
+        metadata_yaml: seed.metadata_yaml,
+        checksum: checksum,
+        original_platform: reference.original_platform,
+        provenance: "bridge",
+      )
+    end
+
+    # Compares every field the install consumes except the two provenance
+    # markers (`metadata_yaml` is the bridge's YAML text by construction, and
+    # `metadata_yaml` bytes are explicitly not part of the contract).
+    private def self.plan_mismatch(plan : InstallPlan, reference : InstallPlan) : String?
+      return "name" unless plan.name == reference.name
+      return "version" unless plan.version == reference.version
+      return "platform" unless plan.platform == reference.platform
+      return "bindir" unless plan.bindir == reference.bindir
+      return "executables" unless plan.executables == reference.executables
+      return "extensions" unless plan.extensions == reference.extensions
+      return "require_paths" unless plan.require_paths == reference.require_paths
+      return "dependencies" unless plan.dependencies == reference.dependencies
+      return "required_ruby_version" unless plan.required_ruby_version == reference.required_ruby_version
+      return "required_rubygems_version" unless plan.required_rubygems_version == reference.required_rubygems_version
+      return "licenses" unless plan.licenses == reference.licenses
+      return "payload_entries" unless plan.payload_entries == reference.payload_entries
+      return "original_platform" unless plan.original_platform == reference.original_platform
+      return "checksum" unless plan.checksum == reference.checksum
+      nil
+    end
+
+    private def self.trace_parse(source : String, gem_file : String, plan : InstallPlan?) : Nil
+      path = ENV["CELERITE_PLAN_PARSE_LOG"]?
+      return unless path
+      File.open(path, "a") do |io|
+        io.puts({source: source, gem_file: gem_file, full_name: plan.try(&.full_name)}.to_json)
+      end
+    rescue
+      # Diagnostics must never change install behaviour.
+    end
+
+    private def self.read_from_gem(gem_path : String, checksum : String?) : StaticGemspec
       # One descriptor serves both scans: `metadata.gz` is captured while the
       # container is walked for the first (and only) time, then the stream is
       # rewound for the payload manifest headers. Opening the same .gem twice

@@ -188,7 +188,7 @@ describe "task-438 payload manifest" do
       result = Celerite::StaticGemspec.from_gem(gem_file)
       result.status.should eq(Celerite::StaticGemspec::Status::Static)
       plan = result.plan || fail("expected an install plan")
-      plan.schema_version.should eq(4)
+      plan.schema_version.should eq(5)
       plan.payload_entries.size.should eq(3)
       plan.payload_entries.map(&.path).should eq(manifest.entries.map(&.path))
 

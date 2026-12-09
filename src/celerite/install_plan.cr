@@ -42,7 +42,16 @@ module Celerite
   # in the gemspec (download URLs, signatures, and install actions are not
   # derived here).
   struct InstallPlan
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
+
+    # Plans are transient today (nothing reads them back from disk), but the
+    # version is still checked at the one seam that accepts an externally
+    # built plan (`Installer#stage_install(plan_override:)`) so an old plan is
+    # rejected instead of being silently reinterpreted under the current
+    # fields.
+    def self.schema_current?(version : Int32) : Bool
+      version == SCHEMA_VERSION
+    end
 
     # A gemspec dependency. `requirements` is copied on construction and on
     # every read, so callers cannot mutate the stored requirement strings.
@@ -98,6 +107,14 @@ module Celerite
     getter metadata_yaml : String?
     getter checksum : String?
     getter original_platform : String?
+    # Where the static gemspec was parsed: `crystal` for the in-process
+    # metadata reader, `bridge` for a plan seeded by Ruby's already-parsed
+    # specification (task-655).
+    getter provenance : String
+
+    def stale_schema? : Bool
+      !InstallPlan.schema_current?(@schema_version)
+    end
 
     def executables : Array(String)
       @executables.dup
@@ -139,8 +156,11 @@ module Celerite
       @metadata_yaml : String? = nil,
       @checksum : String? = nil,
       @original_platform : String? = nil,
+      @provenance : String = "crystal",
+      # Only specs build an older version to prove the stale-plan guard; every
+      # production caller uses the default.
+      @schema_version : Int32 = SCHEMA_VERSION,
     )
-      @schema_version = SCHEMA_VERSION
       @executables = executables.dup
       @extensions = extensions.dup
       @require_paths = require_paths.dup

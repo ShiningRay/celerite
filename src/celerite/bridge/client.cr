@@ -802,6 +802,22 @@ module Celerite
       getter licenses : Array(String)?
       getter metadata : Hash(String, String)?
       getter homepage : String?
+      # Optional fields added by the bridge for the install-plan seed
+      # (task-655). A bridge predating them omits the keys, which leaves these
+      # nil and makes the caller fall back to `StaticGemspec.from_gem`.
+      getter metadata_yaml : String?
+      getter require_paths : Array(String)?
+      getter original_platform : String?
+      getter all_dependencies : Array(AllDependency)?
+
+      # One entry of `Gem::Specification#dependencies`, development gems
+      # included. `requirement` is the raw `Gem::Requirement#to_s` string.
+      struct AllDependency
+        include JSON::Serializable
+        getter name : String
+        getter requirement : String
+        getter type : String
+      end
     end
 
     # One `quick/Marshal.4.8/<full_name>.gemspec.rz` from a legacy RubyGems
