@@ -1037,15 +1037,25 @@ S6d 样本（run 1）：
 - 2.7.2 profile 未在 Linux 复跑；profile 判定仅覆盖 `2.7`/`2.7.*`，其他 2.x 未登记。
 - stderr 轴归一化后为空（见上）；lock 轴只覆盖 `Gemfile.lock`，不含 `vendor/cache` 内 gem 字节；tree 轴为 `size:sha256` 摘要，不做文件内容逐字比较。
 
-## task-657（HEAD 7f9bcdf? 待提交）bench 契约切片 1：rpc/procs 入表 + macOS unmeasured 归因
+## task-657（HEAD e9d4adc）bench 契约切片 1：rpc/procs 入表 + macOS unmeasured 归因
 
-目的（设计备忘 memlite `c509a61af066`，对应 `docs/roadmap.md:168④` / L183④）：让 `script/bench_m9.rb` 的报告表与 JSON 逐场景暴露 bridge 的 `rpc`/`procs`，并修 macOS collector 把已声明 capability 指标误记为 `unmeasured` 的缺陷。**不改动任何既有实测数字；不伪造 macOS 实测。**
+目的（设计备忘 memlite `c509a61af066`，对应 `docs/roadmap.md:168④` / L183④）：让 `script/bench_m9.rb` 的报告表与 JSON 逐场景暴露 bridge 的 `rpc`/`procs`，并把 unmeasured 的推导收拢为纯函数 `derive_unmeasured_metrics`。该收拢是**预防性重构**：将来 collector 真提供 IO 指标（且已声明 `capability_unavailable`）时不会误记 `unmeasured`。**本提交未改变 macOS 上的实测行为；父代码不存在所述误记。** 父/子 `MacCollector#run` 的 metrics 哈希都只有 `cpu_total_s` / `rss_peak_kb` / `process_count` / `ruby_process_count` 四键，`read_bytes` / `write_bytes` 在 unmeasured 循环外硬编码为 nil，从未进入 unmeasured 列表。**不改动任何既有实测数字；不伪造 macOS 实测。**
 
 ### 代码/契约变更（事实）
-- `script/bench_m9.rb`：新增 `BenchM9.derive_unmeasured_metrics(metrics, capabilities, reason:)`（纯函数）；`linux_collector_result` 与 `MacCollector#run` 均改用该函数，仅当 metric **不在**已声明 capability 集合内且值缺失时才记 `unmeasured`；已声明 `capability_unavailable`（macOS 的 `read_bytes`/`write_bytes`）不再落入 `unmeasured`，仍走 `capability_unavailable + known_gap` 语义。
+- `script/bench_m9.rb`：新增 `BenchM9.derive_unmeasured_metrics(metrics, capabilities, reason:)`（`script/bench_m9.rb:562`，纯函数）；`linux_collector_result`（`:571`）与 `MacCollector#run`（`:702`）均改用该函数，仅当 metric **不在**已声明 capability 集合内且值缺失时才记 `unmeasured`（先按 `capabilities[].metric` 建 declared 集合再筛）。Linux 侧 `mapped` 哈希含 IO 键（`:586-594`），helper 在此实际参与筛选。对 macOS 该改动空转：`MacCollector#run` 传给 helper 的仍是四键哈希（调用点 `:757`），`read_bytes`/`write_bytes` 在循环外硬编码 nil（`:766-767`）；`mac_unavailable_io_capabilities`（`:804`）声明的 `read_bytes`/`write_bytes`/`cpu_user_s`/`cpu_system_s` 在父代码里同样从未落入 `unmeasured`，仍走 `capability_unavailable + known_gap` 语义。
 - `resource_values`：每场景追加 `bridge_rpc` / `bridge_procs`（来源：S5/S5d/S5f/S5l/S5lf/S6d 取 `sample["bridge"]`；S5a 取 `sample["fast_path"]`，其本身 merge 了 bridge 统计；S5l 另暴露 `first_lock_bridge_rpc/procs`）。无 bridge 采样的场景元素为 `nil`（JSON 保留字段，值为 `null`/nil 数组元素），**不写 0**。
 - `render_table`：新增 `rpc`、`procs` 两列（median；`-` = 该场景无 bridge 度量；S5l 显示 `first/second`）。其余既有列/断言/汇总语义不变。
 - 新增 `spec/m9_bench_report_shape_spec.cr`（4 例，确定性，纯 Ruby harness helper）：rpc/procs 列渲染与无 bridge 为 `-`、已声明 capability 不入 unmeasured、未声明缺失仍入 unmeasured、表头/列序与 JSON 字段名一致。
+
+### 父基线对照（新 spec 对 `6aaf7ec` 导出）
+
+把 `spec/m9_bench_report_shape_spec.cr` 拷入 `git archive 6aaf7ec` 的导出目录后运行：**4 examples, 4 failures, 0 errors**。失败类型逐条为：
+
+1. `renders rpc/procs columns ...`：父 `render_table`（`script/bench_m9.rb:2714`）表头为 `id scenario n med_s cpu_u_s cpu_s_s rss_kb read_B write_B verdict assertions`，无 `rpc`/`procs` 列，断言 `out.should contain("rpc")` 失败。
+2. `derive_unmeasured_metrics skips ...` 与 3. `derive_unmeasured_metrics reports undeclared ...`：父版无该函数，Ruby 原文 `undefined method 'derive_unmeasured_metrics' for module BenchM9 (NoMethodError)`（2 例）。
+4. `table header/column order ...`：表头缺 `rpc`/`procs`，列序数组中含 nil，`has_all` 为 `false`。
+
+父版 `render_table` 存在且可正常调用（失败 1 的表格已完整渲染），**不存在「private `render_table` 的 `NoMethodError`」**；此前若如此描述，该描述不成立。
 
 ### 本轮实测（Windows，本机；`--runs 1`，仅一次）
 
@@ -1085,6 +1095,8 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 说明：`rpc/procs` 来自 bench harness 采集到的 bridge 统计（`bridge: procs=... rpc=...` / fast-path / first_lock_bridge）；无 bridge 的场景显示 `-`（不是 0）。S5l 显示 `first/second`（首锁/次锁）median。表格由 `render_table` 生成后粘贴，**未手改任何实测数字**。
 
 ### 未验证
-- macOS 实机：本机无 macOS；仅以纯函数 `derive_unmeasured_metrics` + 确定性 spec 证明“已声明 capability（read_bytes/write_bytes）不进 unmeasured、未声明缺失仍进 unmeasured”的逻辑，未在 macOS runner 上实跑。
+- macOS 实机：本机无 macOS；仅以纯函数 `derive_unmeasured_metrics` + 确定性 spec 证明「已声明 capability（read_bytes/write_bytes）不进 unmeasured、未声明缺失仍进 unmeasured」的逻辑，未在 macOS runner 上实跑。spec 第 2 例（`derive_unmeasured_metrics skips metrics declared as capability gaps`）喂的是合成 metrics 哈希，只证 helper 本身，**不覆盖 `MacCollector` 的接入路径**：父/子 `MacCollector#run` 传给 helper 的哈希都不含 `read_bytes`/`write_bytes` 键。
 - CI 上的 macOS leg / workflow：本轮未改 `.github/workflows/m9-bench.yml`，未触发也未观察 CI macOS 执行结果。
 - 未跑全量 spec；仅跑 `spec/m9_bench_report_shape_spec.cr` + 上述门禁 + 单次 `--runs 1` bench。
+
+行尾：本提交顺带把该证据文件行尾统一为 LF，原因是历史混用导致 `git diff --check` 在范围模式报错（`e9d4adc` 的 blob 为 1089 行 LF + `:1090` 一行 CRLF，尾随 CR 使 `git diff --check 6aaf7ec..e9d4adc` 报 `trailing whitespace`，exit 2）；统一后 `git diff --check e9d4adc..HEAD` 与 `git diff --check HEAD` 均为空。
