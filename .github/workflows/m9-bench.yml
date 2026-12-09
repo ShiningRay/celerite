@@ -19,6 +19,15 @@ on:
         description: "write a same-platform gate baseline instead of enforcing"
         type: boolean
         default: false
+      gate_against:
+        # task-685: gate this run against an explicit committed baseline path
+        # instead of the default policy above (Windows baseline
+        # --gate-cross-platform on ubuntu, full gate elsewhere). Push runs
+        # never set this input, so the extra step below is skipped there and
+        # the default Evaluate/Gate behavior is completely unchanged.
+        description: "gate this run against a committed baseline path instead of the default policy"
+        type: string
+        required: false
   push:
     branches:
       - main
@@ -193,6 +202,26 @@ jobs:
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
               --report "${report}"
           fi
+
+      # task-685: explicit-baseline gate, only when the dispatch input is
+      # non-empty. Push runs leave `inputs.gate_against` empty, so this step
+      # is skipped there and the default policy above is untouched. The
+      # `--gate PATH --report PATH` form and order match the existing Gate
+      # step (no --gate-cross-platform: an explicit baseline is enforced as
+      # given).
+      - name: Gate against explicit baseline
+        if: ${{ inputs.gate_against != '' }}
+        run: |
+          set -euo pipefail
+          report="$(ls -1t m9-bench-out/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${report}" ]]; then
+            echo "no bench_m9 report was produced; the performance gate cannot run" >&2
+            exit 1
+          fi
+          echo "gate report=${report}"
+          echo "explicit gate: ${{ inputs.gate_against }}"
+          ruby script/bench_m9.rb --gate "${{ inputs.gate_against }}" \
+            --report "${report}"
 
       - name: Upload M9 bench artifacts
         if: always()
