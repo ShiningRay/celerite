@@ -358,8 +358,23 @@ EXIT:1
 - 环境怪癖（登记）：任务书指定 `--artifact-dir C:\Temp\t702` 失败——celerite.exe 二进制在 C:\Temp 下报 `Unable to create directory: '...vendor\bundle': 拒绝访问。`（t702/t702b 两次复现；手工 `bin\celerite.exe install --local` 同 env 复现；crystal run 同目录 mkdir_p 成功、PowerShell New-Item 成功）；换 workspace artifact 目录（`.tmp-t702`）成功。根因未验证（疑 C:\Temp ACL/Defender 对新二进制干扰）。
 - spec 父树对照（行 0）四条失败原文锚点：`pins the task-702 structural pair list`（实际仅 `[["S5d", "S4"], ["S5l", "S1"]]`）、`fails when a widened structural pair regresses...`（`no_change["pass"] Expected: false got: true`）、`demotes wall and resources...`（`unknown keywords: :wall_report_only, :resources_report_only`）、`passes end to end with --gate-wall-report-only...`（`unexpected arguments: --gate-wall-report-only --gate-resources-report-only`）。
 
+### push run 回填（2026-12-10 实测）
+
+- push run `48362272223`（push，head `ae5417b`）：**success**。Gate 步原文：
+  - `assertions: 116 passed / 20 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`
+  - `gate contract: PASS satisfied; failed 0 <= 0; known_gap 20 <= 20`
+  - `gate no_change: PASS S5d 0.1012s <= S4 0.2528s (0.400x); S5l 0.0507s <= S1 0.2523s (0.201x); S5f 0.1012s <= S4 0.2528s (0.400x); S5lf 0.0507s <= S1 0.2523s (0.201x); S5a 0.1011s <= S4 0.2528s (0.400x); S6d 0.1011s <= S6 0.4559s (0.222x)`
+  - `gate wall: SKIP (report-only: wall absolute comparison vs baseline demoted to report; same-run structural ratios stay enforced via GATE_NO_CHANGE_PAIRS; task-702)`
+  - `gate resources: SKIP (report-only: resources absolute comparison vs baseline demoted to report; collectors have no uniform IO breakdown and Linux /proc sampling is a lower bound; task-702)`
+  - `gate coverage: PASS all 16 baseline scenarios present`
+  - `gate: PASS (0 violations, 2 skipped rules)`
+  - 期望命中：contract/no_change/coverage PASS，wall/resources report-only SKIP。
+- dispatch run `48362369233`（workflow_dispatch，同 head `ae5417b`，`gh workflow run m9-bench.yml --ref main` 触发）：**failure**，contract 规则假红——`gate contract: FAIL known_gap 20 -> 25 (S5d.S5d.zero_ruby_processes, S5f.S5f.zero_ruby_processes, S6d.S6d.zero_ruby_processes, S8.S8.io_measured, S8.S8.nochange_write_lower_bound)`；同 run 其余四规则：no_change PASS（0.251x/0.251x/0.251x/0.251x/0.251x/0.143x）、wall/resources SKIP (report-only)、coverage PASS，`gate: FAIL (1 violations, 2 skipped rules)`。
+- 新方差证据（第四独立证据）：同 head 下 push run known_gap=20（与基线一致，contract PASS）、dispatch run known_gap=25（多 5 项：S5d/S5f/S6d zero_ruby_processes、S8 io_measured、S8 nochange_write_lower_bound）→ contract 的 known_gap 增量 <=0 判据在 runner 方差下会假红（基线 known_gap=20 本身即单噪声样本）。该 dispatch run 的 wall 亦显著更快（S4 0.2019s vs push run 0.2528s），与「托管 runner 不可复现」结论一致。
+- dispatch-only 两腿（macos-15、Bundler 2.7.2）均 success，不受本次判据改动影响。
+
 ### 未验证项
 
-- push run 实测结果：触发 `gh workflow run m9-bench.yml --ref main` 后回填（期望 contract/no_change/coverage PASS、wall/resources report-only SKIP）。
 - C:\Temp mkdir 失败根因（上条）。
 - 假绿反例 (2)「扩对后 1.3x 慢仍 <cold」未单独构造 fixture（spec 仅钉比值回归与 report-only 形状）。
+- contract known_gap 增量判据后续 push 是否常假红：基线 known_gap=20 单样本 vs dispatch run 25，样本数仍 2，未验证。
