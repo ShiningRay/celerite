@@ -261,3 +261,43 @@ EXIT:1
 - `Gate M9 bench report against baseline`（`--gate-cross-platform` 对 Windows 基线）：`gate contract: SKIP (cross-platform: report arm64-darwin24 vs baseline x64-mingw-ucrt)`、`gate no_change: PASS S5d 0.2276s <= S4 0.3966s (0.574x); S5l 0.0611s <= S1 0.3523s (0.173x)`、`gate wall: SKIP (...)`、`gate resources: SKIP (...)`、`gate coverage: PASS all 16 baseline scenarios present`、**`gate: PASS (0 violations, 3 skipped rules)`**。
 - artifact：**`m9-bench-macos-15-ruby-4.0`**，469531 bytes（含 `m9-bench-out/` 报告）。同 run ubuntu artifact `m9-bench-ubuntu-latest-ruby-4.0` 1602774 bytes（ubuntu leg `148461007064` 亦 success，既有 Linux 路径）。
 - 边界：**macOS 真机绿工件首次取得**（task-694/696/697 链条闭环）；但 gate 为跨平台策略（3 规则 SKIP），macOS 同平台全量 gate 仍未跑；L168/L183 是否因此宣称通过，由首辅裁断，本节不自行宣称。
+
+## task-700 Bundler 2.7.2 profile CI 取证
+
+### 取证：CI 能否解析 2.7.2 reference lib
+
+- `script/bench_m9.rb:91-94` `BUNDLER_272_LIB_CANDIDATES` 两候选：① `File.join(ROOT, ".upstream-specs", "v2.7.2", "bundler", "lib")`（仓内 vendored）；② `C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib`（Windows 绝对路径）。
+- `bundler_272_lib`（`script/bench_m9.rb:1070-1072`）取第一个满足 `File.directory?` 的候选；`bundler_ref_env`（`:1058-1068`）在 lib 找到时才注入 `CELERITE_REFERENCE_BUNDLER_LIB`（同时注入 `CELERITE_PROFILE_BUNDLER_VERSION=2.7.2`、`CELERITE_REFERENCE_BUNDLER_VERSION=2.7.2`）。
+- `parse_bundler_ref`（`:1075-1081`）只拒 nil/空串，无格式校验；CLI 注入点 `:3672-3673`（`--bundler-ref` 原样透传）。
+- `.upstream-specs/` 被 gitignore（`.gitignore:8:.upstream-specs/`），由 `script/upstream-specs:101-104` 拉取（sparse clone rubygems/rubygems @ rev，sparse-checkout `bundler/spec bundler/lib bundler/bin bundler/exe`）→ **CI checkout 不含该目录**。本机实测 `Test-Path .upstream-specs\v2.7.2\bundler\lib` → `False`（候选①本机亦不存在；task-688 日志证实 Windows 跑用的是候选②，跑前核实存在）。
+- 候选②为 Windows 绝对路径，Linux/macOS 上不存在。
+- **结论（登记为缺口）**：CI（ubuntu/macos）两候选均不可解析 → `CELERITE_REFERENCE_BUNDLER_LIB` 不注入；bridge 退回 RubyGems 激活 `gem "bundler", "2.7.2"`（`assets/bridge/server.rb:166-185`，版本取 `CELERITE_PROFILE_BUNDLER_VERSION`/`CELERITE_REFERENCE_BUNDLER_VERSION`，`:198-202`），gem 来自 `Prepare reference Bundlers` 步的 `gem install bundler -v 2.7.2`。子进程 env 为 `Process.spawn` 的哈希参数（`script/bench_m9.rb:296/341/745`；`base_env` `:1597-1627` 不设 GEM_PATH/GEM_HOME），继承 runner gem 环境，激活路径可达。**即 CI 腿以 gem 激活路径取证 2.7.2 profile，而非 Windows 基线所用的 vendored lib；两路径若发散，表现为对 130/6/0/0 基线的计数差。**
+
+### Workflow 改动（`.github/workflows/m9-bench.yml`）
+
+- 新增 dispatch-only job `bench-bundler-272`（job 名 `ubuntu-latest / Ruby 4.0 / Bundler 2.7.2 (dispatch only)`，`runs-on: ubuntu-latest`，`timeout-minutes: 30`），前置步骤与 ubuntu 腿同构：Checkout/Install Crystal/Install Ruby/Prepare reference Bundlers（`gem install bundler -v 4.0.24` + `-v 2.7.2`）/Record toolchain versions/Ensure GNU time/Build celerite binary（`shards build`）。
+- `Run M9 bench contract (Bundler 2.7.2 profile)`：`ruby script/bench_m9.rb --runs 1 --bundler-ref 2.7.2 --artifact-dir m9-bench-out-272 --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb`（`--require-measured` 与 ubuntu 腿采集能力对齐；`cpu_total_s` 形态为 macOS 专用，task-694）。
+- `Evaluate M9 bench report (2.7.2 profile)`：对 `m9-bench-out-272/` 下最新报告重检（断言集合完整、汇总自洽、known_gap 仍红）。
+- artifact `m9-bench-272-ubuntu-latest-ruby-4.0`：含 `272`，与既有 `m9-bench-ubuntu-latest-ruby-4.0`/`m9-bench-baseline-*`/`m9-bench-macos-15-ruby-4.0` 不冲突。
+- **无 gate 步**：committed 基线为 4.0.24 profile 的 Windows 产物，2.7.2 腿加 gate 即跨 profile 跨平台比较，本腿只作契约取证。
+- 既有 ubuntu/macos 两腿零改动（既有 step 与命令行未动）；job 前注释写明：为何 `--runs 1`（profile 取证腿非性能门禁，6 条 known_gap 结构性红，多跑只乘样本不改判定；Windows 基线本身即 `--runs 1`）、6 条 known_gap 属预期（2.7 lock 无 CHECKSUMS → fast path fail closed by design，`script/bench_m9.rb:1083-1100`）、Windows 本机基线 `130 passed / 6 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`（task-688/689，`--runs 1`，HEAD 46bde44 树）、以及上述 CI-vs-Windows lib 缺口。
+
+### 门禁（本地实测，提交前）
+
+| 门禁 | 命令 | 实测输出 |
+| --- | --- | --- |
+| workflow YAML | `ruby -ryaml -e "YAML.load_file('.github/workflows/m9-bench.yml'); puts 'YAML OK'"` | `YAML OK`，exit 0 |
+| Crystal 格式 | `crystal tool format --check src spec`（PATH 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`） | 空输出，exit 0 |
+| claims 索引 | `ruby script/compat-claims-index --check` | `compat-claims: 320 claims, index up to date`，exit 0 |
+| 空白 | `git diff --check` | 空输出，exit 0 |
+| 改动面 | `git status --short` | 仅 ` M .github/workflows/m9-bench.yml`（另有本证据文档；`.tmp-*` 等为既有 untracked） |
+
+### dispatch 实测
+
+（待回填：run id、head sha、job id、conclusion、各 step、bench passed/known_gap/failed/unmeasured 计数、Evaluate 结论、artifact 名与大小）
+
+### 未验证项
+
+- CI ubuntu 上 2.7.2 profile 的实跑结果（含 gem 激活回退路径是否与 Windows vendored lib 基线同计数）——待 dispatch 回填。
+- macOS 腿 2.7.2 lib 解析：同不可解析（候选① gitignored、候选② Windows 路径），本任务未在 macOS 加 2.7.2 腿，未实测。
+- `parse_bundler_ref` 无格式校验（如 `--bundler-ref abc` 不报错）——装具既有行为，本节只登记，未改。

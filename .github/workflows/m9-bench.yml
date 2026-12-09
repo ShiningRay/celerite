@@ -357,3 +357,134 @@ jobs:
           path: |
             m9-bench-out/
           if-no-files-found: error
+
+  # task-700: Bundler 2.7.2 profile evidence leg (dispatch only, ubuntu).
+  # The push leg and the macOS leg both run the default 4.0.24 profile only;
+  # this job evidences the `--bundler-ref 2.7.2` profile in CI.
+  #
+  # Why `--runs 1`: this is a profile-evidence leg, not a performance gate.
+  # The 2.7.2 contract verdict is structural — the six known_gap assertions
+  # below are red by design on every run — so extra runs only multiply the
+  # wall/cpu/rss samples without changing the verdict, and `--runs 1` keeps
+  # the dispatch leg fast. The Windows baseline this leg is compared against
+  # (task-688/689) was itself `--runs 1`.
+  #
+  # Why the six known_gaps are expected: a Bundler 2.7 lock has no CHECKSUMS
+  # section, so the app-cache checksum gate in src/celerite/install_fast_path.cr
+  # fails closed by design (script/bench_m9.rb:1083-1100, task-652/689).
+  # TWO_SEVEN_KNOWN_GAPS = S5d.zero_rpc, S5d.zero_ruby_processes,
+  # S5f.fast_path_hit, S5f.zero_rpc, S5f.zero_ruby_processes,
+  # S7.checksum_rejected. They are declared gaps, not regressions;
+  # `--evaluate` rejects a report that drops one or lets it turn green.
+  #
+  # Windows local baseline (task-688/689, x64-mingw-ucrt, Ruby 4.0.6,
+  # `--runs 1 --bundler-ref 2.7.2`, HEAD 46bde44 tree):
+  # `130 passed / 6 known_gap / 0 failed / 0 unexpected_pass; overall: PASS`,
+  # exit 0.
+  #
+  # CI vs Windows difference (registered gap, task-700 forensics): the 2.7.2
+  # reference lib candidates (script/bench_m9.rb:91-94) are
+  #   1. <root>/.upstream-specs/v2.7.2/bundler/lib — gitignored (.gitignore:8),
+  #      fetched by script/upstream-specs, absent from the CI checkout;
+  #   2. C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib — a Windows
+  #      absolute path, absent on Linux/macOS.
+  # So on CI `CELERITE_REFERENCE_BUNDLER_LIB` is NOT injected and the bridge
+  # falls back to RubyGems activation `gem "bundler", "2.7.2"`
+  # (assets/bridge/server.rb:166-185) using the gem installed by the
+  # "Prepare reference Bundlers" step below. This leg therefore evidences the
+  # 2.7.2 profile through gem activation, not through the vendored reference
+  # lib the Windows baseline used; a divergence between the two paths would
+  # show up as a count difference against the 130/6/0/0 baseline above.
+  bench-bundler-272:
+    name: ubuntu-latest / Ruby 4.0 / Bundler 2.7.2 (dispatch only)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Crystal
+        uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "latest"
+
+      - name: Install Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+
+      - name: Prepare reference Bundlers
+        run: |
+          set -euo pipefail
+          gem install bundler -v 4.0.24
+          gem install bundler -v 2.7.2
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          ruby -v
+          gem -v
+          gem list -e bundler
+          bundle _4.0.24_ -v
+          bundle _2.7.2_ -v
+          crystal --version
+          shards --version
+          uname -a
+
+      # Same collector precondition as the push leg: the Linux collector needs
+      # GNU time at /usr/bin/time, otherwise every metric stays unmeasured.
+      - name: Ensure GNU time
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/time ]] || ! /usr/bin/time --version 2>&1 | grep -q "GNU time"; then
+            sudo apt-get update
+            sudo apt-get install -y time
+          fi
+          /usr/bin/time --version 2>&1 | head -n 1
+
+      - name: Build celerite binary
+        run: |
+          set -euo pipefail
+          shards build
+          ./bin/celerite --version
+
+      # `--require-measured` matches the ubuntu leg: the Linux collector
+      # measures wall_s/cpu_user_s/cpu_system_s/rss_peak_kb (the cpu_total_s
+      # form is macOS-only, task-694).
+      - name: Run M9 bench contract (Bundler 2.7.2 profile)
+        run: |
+          set -euo pipefail
+          ruby script/bench_m9.rb --runs 1 --bundler-ref 2.7.2 --artifact-dir m9-bench-out-272 \
+            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
+
+      # Re-checks the saved 2.7.2 report (assertion set complete, summary
+      # self-consistent, known_gaps still red). No gate step here: the
+      # committed baseline is a 4.0.24-profile Windows run, so a 2.7.2 gate
+      # would compare across profiles and platforms; this leg is contract
+      # evidence only.
+      - name: Evaluate M9 bench report (2.7.2 profile)
+        if: always()
+        run: |
+          set -euo pipefail
+          report="$(ls -1t m9-bench-out-272/bench_m9_*.json 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${report}" ]]; then
+            echo "no bench_m9 report was produced; the contract could not be evaluated" >&2
+            exit 1
+          fi
+          echo "report=${report}"
+          ruby script/bench_m9.rb --evaluate "${report}"
+
+      - name: Upload M9 bench artifacts (2.7.2 profile)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m9-bench-272-ubuntu-latest-ruby-4.0
+          path: |
+            m9-bench-out-272/
+          if-no-files-found: error
