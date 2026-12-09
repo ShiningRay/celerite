@@ -1155,3 +1155,53 @@ collector：`win32-process-sampling (Windows: sampled process-tree lower bound a
 - CI：未改 `.github/workflows/m9-bench.yml`，未触发也未观察 macOS/Linux leg；`--require-measured` 也**未**接入 workflow（本任务只加 CLI 门禁，默认不启用）。
 - A2/A2'（`/usr/bin/time -l`、I/O 块计数、macOS runner）未做，为本备忘的后续档。
 - 未跑全量 `crystal spec`；只跑上述 3 个 spec + 列出的门禁 + 单次 `--runs 1`。
+
+## task-666 性能门禁
+
+### 为何需要门禁
+
+- `docs/roadmap.md:183` 原文：「验收：常规 `.gem` 安装只需要一次元数据读取；原生扩展仍由真实 Ruby 工具链构建；目标 fixture 的 Ruby 应用无需完整 Bundler 即可加载，且安装文件内容/权限、运行结果和失败清理与参考一致。任何性能下降或兼容回归均阻止合入。」既有 `--evaluate` 只验契约与断言矩阵，不比较性能；无相对基线对照时「性能下降阻止合入」不可执行。本任务把该句落成 `--gate`：同机同配置下，任一硬规则违规即 exit 1。
+- 实现于 `script/bench_m9.rb`（`BenchM9.gate_rule_results` 及 5 个 `gate_*_rule` 规则构造器、`run_gate`；常量 `DEFAULT_GATE_WALL_TOLERANCE = 1.15`、`DEFAULT_GATE_RSS_TOLERANCE = 1.25`、`DEFAULT_GATE_IO_TOLERANCE = 1.25`）。默认不启用：不带 `--gate` 时与父 `e09a734` 行为/输出逐字节一致（确定性面实测见下）。
+
+### 五条规则与默认阈值（均为相对值，无绝对秒数）
+
+1. `contract`：当前报告 `contract.satisfied == true`，且 `failed`/`known_gap` 计数不高于基线（新增 known_gap 也算退化）；新增反例名按 `scenario.id` 打印差异。
+2. `no_change`：同一 run 内无变化路径不得慢于参考路径——`S5d.wall_s <= S4.wall_s`、`S5l.wall_s <= S1.wall_s`（比值 > 1.0 即失败，无额外容差）。
+3. `wall`：各场景 wall 中位 `<= baseline * 1.15`（`--gate-wall-tolerance`，默认 1.15）。
+4. `resources`：`rss_peak_kb`、`read_bytes`、`write_bytes` 相对基线默认 `<= baseline * 1.25`（`--gate-rss-tolerance`/`--gate-io-tolerance`）；某场景指标为 nil 时，若已在报告 `unmeasured`/`capabilities` 中声明为平台 capability 则跳过并在输出中列出 `S<id>.<metric>`，否则按失败 closed（fail-closed）。
+5. `coverage`：基线中的场景在新报告中缺失即失败；新报告多出的场景仅警告。
+
+- 输出：每条规则一行 `gate <rule>: PASS|FAIL <detail>`，末行 `gate: PASS|FAIL (<n> violations)`；exit 1 当且仅当有违规。`--gate` 可与 `--evaluate` 并存：先 evaluate 后 gate，任一失败 exit 1；也可与 `--runs`/`--artifact-dir` 组合（用本次 run 的报告做被测对象）。
+
+### 基线来源与 sha256
+
+- `docs/roadmap-evidence/bench/m9-gate-baseline.json` 由真实采集生成，未手工编造数字：2026-12-09 15:04（UTC 07:04）本机 Windows（`x64-mingw-ucrt`，Ruby 4.0.6）执行 `ruby script/bench_m9.rb --runs 3`，报告 `.tmp-scratch/bench-m9/bench_m9_20261209T070424Z.json`（263405 B），随后原样复制。`host.git_head=e09a734adf988fd0643eb0fd2c6669dc53e31bba`、`host.runs=3`、16 场景、114 passed / 0 known_gap / 0 failed / 0 unexpected_pass / unmeasured 0。
+- 采集命令原文：`$env:PATH="C:\msys64\ucrt64\bin;C:\msys64\usr\bin;"+$env:PATH; ruby script/bench_m9.rb --runs 3`。
+- 文件 SHA-256：`D7767EA7CE10DD4DE80194CE0E0477783E16E1EE2FC1D8F003D4CFCAFC22B7C3`（2026-12-09 15:26 复算一致）。
+
+### 假绿反例（均须拒绝）
+
+- 阈值过宽：把 `--gate-wall-tolerance` 放到 1.8 会把本机 run-to-run 噪声（见未验证项，下同）全部放行、掩盖真实退化；默认 1.15 是可配置上限而非「放宽到总过」。验收附例：`ruby script/bench_m9.rb --runs 1 --gate docs/roadmap-evidence/bench/m9-gate-baseline.json --gate-wall-tolerance 1.8 --gate-rss-tolerance 1.8 --gate-io-tolerance 1.8` 得 `gate: PASS (0 violations)`（max S5lf 1.113x），这正是宽阈值假绿的演示，不得作默认。
+- 把 unmeasured 当 pass：规则 4 的 nil 指标仅在报告已声明 capability 时才跳过；spec 用例 6 验跳过并列出、用例 7 验未声明的 nil 直接 FAIL（fail-closed），杜绝「测不到就当合格」。
+- 拿旧环境基线比：历史 `m9-l181-20261208.json` 基线 `host.git_head=1abdf7a`、仅 12 场景、`collector_coverage` 旧口径；用它作基线时缺失/多余场景与采集口径都不齐。本门禁只用同机同次工具链（`host.git_head`/平台/collector 写入报告供人肉眼比对），**代码不自动判定跨机/跨版本可比**——拿旧基线比是操作错误，须以本节新基线为准。
+
+### 门禁（原文，本机 Windows）
+
+- `ruby -c script/bench_m9.rb`：`Syntax OK`（exit 0）。
+- `ruby script/bench_m9.rb --runs 1`：`assertions: 114 passed / 0 known_gap / 0 failed / 0 unexpected_pass; unmeasured: 0; overall: PASS`，exit 0（断言仍 114，新增 spec 不新增场景断言）。
+- 基线自检 `ruby script/bench_m9.rb --evaluate docs/roadmap-evidence/bench/m9-gate-baseline.json --gate docs/roadmap-evidence/bench/m9-gate-baseline.json`：`evaluate: PASS` 后五规则全 PASS，末行 `gate: PASS (0 violations)`，exit 0。
+- 反例（基线 S1 wall 中位 0.9767 改半为 0.4883，存 `C:\Temp\t666\baseline-halved.json`）`--evaluate 基线 --gate 反例基线`：`gate wall: FAIL S1 0.9767s vs baseline 0.4883s (2.000x > 1.15x)`，末行 `gate: FAIL (1 violations)`，exit 1。
+- 无 `--gate` 时确定性面与父 `e09a734` 逐字节一致（父脚本以原始字节抽出置 `C:\Temp\t666\oldscript\`，同 `bench_m8_collector.rb` 于 `e09a734` 同样抽出，须为 git 原始字节而非 PowerShell 文本管线重编码，否则 UTF-8 BOM/编码标记错误）：`--list-scenarios` 同传，SHA-256 `08EE3DEDC44A86228DE2D8623B786372675827BC0FB0310E5B95061DB81240B9`；`--evaluate <同一报告>` 同传，SHA-256 `591846F22A62243004DF96B9702500F62DEA913377C90D9CD106DB10D49D1A18`。live `--runs 1` 的 stdout 本身含实测耗时与报告时间戳，跨 run 不可能逐字节相同，故以 evaluate/list 两面替代证明「无 --gate 时行为未变」。
+
+### 红/绿
+
+- 父 `e09a734` 的 `script/bench_m9.rb` + 本提交新 spec（单测里调 `BenchM9.gate_rule_results`）：`7 examples, 7 failures, 0 errors, 0 pending`，失败原文主句 `-e:55:in '<main>': undefined method 'gate_rule_results' for module BenchM9 (NoMethodError)`（父代码无该入口，7 例全红）。
+- 子（本提交工作树）：`7 examples, 0 failures, 0 errors, 0 pending`。
+- 同跑既有陈 spec 三文件：`50 examples, 0 failures, 0 errors, 0 pending`（断言数不变）。
+
+### 未验证 / 现状
+
+- **`--gate` 未接入 CI**：`.github/workflows/m9-bench.yml` 未改（写回范围外），`--gate` 仅 CLI；CI 中是否启用、用什么基线与机器，待后续任务。
+- **单次 run 对 1.15 的噪声**：本机（Windows、宿主机另见重负载 `node`/`ruby` 进程）同一 run-to-run 间 S5/S5d/S5f/S5lf/S6d/S7/S8 轮流出现 1.19–2.99 的比值漂移；多次 `ruby script/bench_m9.rb --runs 1 --gate docs/roadmap-evidence/bench/m9-gate-baseline.json` 在默认 1.15 下为 `gate: FAIL`（如 `gate wall: FAIL S6d 0.4000s vs baseline 0.2247s (1.780x > 1.15x)`，1 violation）。这未被掩盖：基线取 3 次中位收窄噪声、默认容差按设计 1.15；单次 run 判门在本机不可靠，须以 `--runs 3`（乃至重复采集取中位）或在 CI 专用机上判读。`-tail` 反例与三文件 spec 均在无噪声的确定性面验证通过。
+- 跨平台/跨 collectorr 口径：基线仅本机 Windows（`win32-process-sampling`）；Linux/macOS 报告结构不同，门禁的平台匹配为人工比对（`host.git_head`、platform、collector 三项写在报告/SHA-256 中供核对），代码不强制（设计备忘的 `min-runs 3` 条款未实现为硬校验，仅以默认采集方式落实，记为未验证项）。
+- 未跑全量 `crystal spec`；跑了门禁 spec + 既有 3 个 bench spec + 上述门禁 + 单次 `--runs 1`（另含 3 次 `--runs 1 --gate` 默认容差失败记录与 1 次宽容差演示）。

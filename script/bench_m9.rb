@@ -75,6 +75,15 @@ module BenchM9
   # explicit non-default `--bundler-ref` injects the profile selectors.
   DEFAULT_BUNDLER_REF = "4.0.24"
   BUNDLER_REF_272 = "2.7.2"
+  # task-666: executable performance gate (--gate). Every threshold is
+  # configurable (--gate-wall-tolerance / --gate-rss-tolerance /
+  # --gate-io-tolerance) but keeps a hard-coded default.
+  DEFAULT_GATE_WALL_TOLERANCE = 1.15
+  DEFAULT_GATE_RSS_TOLERANCE = 1.25
+  DEFAULT_GATE_IO_TOLERANCE = 1.25
+  GATE_RESOURCE_METRICS = %w[rss_peak_kb read_bytes write_bytes].freeze
+  # No-change paths must never be slower than the reference install they skip.
+  GATE_NO_CHANGE_PAIRS = [%w[S5d S4], %w[S5l S1]].freeze
   # `Celerite::Profile.ENV_KEY` selects the reference release, and the bridge
   # forwards `CELERITE_REFERENCE_BUNDLER_VERSION` from that profile. The 2.7.2
   # reference lib is needed as well because gem activation is invisible inside
@@ -1295,6 +1304,8 @@ module BenchM9
     attr_reader :bundler_ref
     # task-652: lockfile digests captured by prepare!, compared by S5a.
     attr_reader :locks
+    # task-666: --gate compares the report this run just built.
+    attr_reader :report
 
     def initialize(runs:, sample_ms:, artifact_dir:, bundler_ref: DEFAULT_BUNDLER_REF)
       @runs = runs
@@ -1323,6 +1334,7 @@ module BenchM9
       prepare!
       results = SCENARIOS.map { |scenario| run_scenario(scenario) }
       report = build_report(results)
+      @report = report
       path = write_report(report)
       puts render_table(report)
       puts "report: #{path}"
@@ -3078,6 +3090,237 @@ module BenchM9
     end
   end
 
+  # task-666: --gate is a pure comparison between a fresh report and a committed
+  # baseline. Keeping the rules as functions over the two JSON documents lets the
+  # spec drive every failure path without running the benchmark. Rule order is
+  # fixed: contract delta, same-run no-change ordering, wall budget, resource
+  # budget, scenario coverage.
+  def self.gate_rule_results(report, baseline, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
+                             rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
+                             io_tolerance: DEFAULT_GATE_IO_TOLERANCE)
+    [
+      gate_contract_rule(report, baseline),
+      gate_no_change_rule(report),
+      gate_wall_rule(report, baseline, wall_tolerance),
+      gate_resource_rule(report, baseline, rss_tolerance, io_tolerance),
+      gate_coverage_rule(report, baseline),
+    ]
+  end
+
+  def self.gate_scenario_index(document)
+    Array(document["scenarios"]).each_with_object({}) do |scenario, index|
+      next unless scenario.is_a?(Hash) && scenario["id"].is_a?(String)
+
+      index[scenario["id"]] = scenario
+    end
+  end
+
+  def self.gate_median(scenario, metric)
+    return nil unless scenario.is_a?(Hash)
+
+    value = scenario.dig("stats", metric, "median")
+    value.is_a?(Numeric) ? value.to_f : nil
+  end
+
+  def self.gate_unmeasured_metrics(scenario)
+    Array(scenario.is_a?(Hash) ? scenario["unmeasured"] : []).filter_map do |entry|
+      entry["metric"] if entry.is_a?(Hash)
+    end
+  end
+
+  def self.gate_failed_names(document)
+    Array(document["scenarios"]).flat_map do |scenario|
+      next [] unless scenario.is_a?(Hash)
+
+      Array(scenario["assertions"]).filter_map do |assertion|
+        next unless assertion.is_a?(Hash)
+        next unless assertion["expectation"] == "pass" && assertion["pass"] != true
+
+        "#{scenario["id"]}.#{assertion["id"]}"
+      end
+    end
+  end
+
+  def self.gate_known_gap_names(document)
+    Array(document["known_gaps"]).filter_map do |gap|
+      next unless gap.is_a?(Hash)
+
+      "#{gap["scenario"]}.#{gap["name"]}"
+    end
+  end
+
+  def self.gate_names_detail(names)
+    unique = names.compact.uniq.sort
+    unique.empty? ? "" : " (#{unique.join(", ")})"
+  end
+
+  def self.gate_rule(name, violations, pass_detail)
+    {
+      "name" => name,
+      "pass" => violations.empty?,
+      "detail" => violations.empty? ? pass_detail : violations.join("; "),
+      "violations" => violations,
+    }
+  end
+
+  # Rule a: a satisfied contract, and no growth in failed/known_gap counts.
+  # A new known_gap is a regression even when the old gaps stayed red.
+  def self.gate_contract_rule(report, baseline)
+    violations = []
+    current = report["assertions"].is_a?(Hash) ? report["assertions"] : {}
+    reference = baseline["assertions"].is_a?(Hash) ? baseline["assertions"] : {}
+    unless report.dig("contract", "satisfied") == true
+      violations << "contract.satisfied=#{report.dig("contract", "satisfied").inspect} (must be true)"
+    end
+    failed = current["failed"].to_i
+    failed_ref = reference["failed"].to_i
+    if failed > failed_ref
+      new_names = gate_failed_names(report) - gate_failed_names(baseline)
+      violations << "failed #{failed_ref} -> #{failed}#{gate_names_detail(new_names)}"
+    end
+    known_gap = current["known_gap"].to_i
+    known_gap_ref = reference["known_gap"].to_i
+    if known_gap > known_gap_ref
+      new_names = gate_known_gap_names(report) - gate_known_gap_names(baseline)
+      violations << "known_gap #{known_gap_ref} -> #{known_gap}#{gate_names_detail(new_names)}"
+    end
+    gate_rule("contract", violations,
+              "satisfied; failed #{failed} <= #{failed_ref}; known_gap #{known_gap} <= #{known_gap_ref}")
+  end
+
+  # Rule b: the no-change paths must never be slower than the reference path in
+  # the same run. The ratio is compared against 1.0, not against a tolerance:
+  # a no-change path that costs more than the install it skips is a regression.
+  def self.gate_no_change_rule(report)
+    index = gate_scenario_index(report)
+    violations = []
+    comparisons = GATE_NO_CHANGE_PAIRS.filter_map do |target_id, reference_id|
+      target = index[target_id]
+      reference = index[reference_id]
+      if target.nil? || reference.nil?
+        violations << "missing #{target.nil? ? target_id : reference_id}"
+        next
+      end
+      target_wall = gate_median(target, "wall_s")
+      reference_wall = gate_median(reference, "wall_s")
+      if target_wall.nil? || reference_wall.nil?
+        violations << "#{target_id}.wall_s/#{reference_id}.wall_s unmeasured"
+        next
+      end
+      ratio = reference_wall.zero? ? (target_wall.zero? ? 1.0 : Float::INFINITY) : target_wall / reference_wall
+      if ratio > 1.0
+        violations << format("%s.wall %.4fs > %s.wall %.4fs (%.3fx > 1.000x)",
+                             target_id, target_wall, reference_id, reference_wall, ratio)
+        next
+      end
+      format("%s %.4fs <= %s %.4fs (%.3fx)", target_id, target_wall, reference_id, reference_wall, ratio)
+    end
+    gate_rule("no_change", violations, comparisons.join("; "))
+  end
+
+  # Rule c: per-scenario wall median within the tolerance of the baseline.
+  def self.gate_wall_rule(report, baseline, tolerance)
+    index = gate_scenario_index(report)
+    violations = []
+    ratios = []
+    gate_scenario_index(baseline).each do |id, scenario|
+      current = index[id]
+      next if current.nil? # coverage rule fails the missing scenario
+
+      base_wall = gate_median(scenario, "wall_s")
+      next if base_wall.nil? || base_wall.zero?
+
+      current_wall = gate_median(current, "wall_s")
+      if current_wall.nil?
+        violations << "#{id}.wall_s unmeasured"
+        next
+      end
+      ratio = current_wall / base_wall
+      ratios << [id, ratio]
+      if ratio > tolerance
+        violations << format("%s %.4fs vs baseline %.4fs (%.3fx > %.2fx)",
+                             id, current_wall, base_wall, ratio, tolerance)
+      end
+    end
+    worst = ratios.max_by { |_id, ratio| ratio }
+    pass = "all #{ratios.size} scenarios within #{format("%.2f", tolerance)}x baseline" \
+           "#{worst ? " (max #{worst[0]} #{format("%.3f", worst[1])}x)" : ""}"
+    gate_rule("wall", violations, pass)
+  end
+
+  # Rule d: resource budgets. A nil current metric is accepted only when the
+  # current scenario declares it as unmeasured (a platform capability gap); an
+  # undeclared nil fails closed. Skips are listed in the detail, not hidden.
+  def self.gate_resource_rule(report, baseline, rss_tolerance, io_tolerance)
+    index = gate_scenario_index(report)
+    tolerances = { "rss_peak_kb" => rss_tolerance, "read_bytes" => io_tolerance, "write_bytes" => io_tolerance }
+    violations = []
+    skipped = []
+    compared = 0
+    gate_scenario_index(baseline).each do |id, scenario|
+      current = index[id]
+      next if current.nil?
+
+      GATE_RESOURCE_METRICS.each do |metric|
+        base_value = gate_median(scenario, metric)
+        next if base_value.nil? || base_value.zero?
+
+        tolerance = tolerances.fetch(metric)
+        current_value = gate_median(current, metric)
+        if current_value.nil?
+          if gate_unmeasured_metrics(current).include?(metric)
+            skipped << "#{id}.#{metric}"
+          else
+            violations << "#{id}.#{metric} missing but not declared unmeasured"
+          end
+          next
+        end
+        compared += 1
+        ratio = current_value / base_value
+        if ratio > tolerance
+          violations << format("%s.%s %.1f vs baseline %.1f (%.3fx > %.2fx)",
+                               id, metric, current_value, base_value, ratio, tolerance)
+        end
+      end
+    end
+    pass = "all #{compared} measurements within rss #{format("%.2f", rss_tolerance)}x / " \
+           "io #{format("%.2f", io_tolerance)}x baseline; skipped #{skipped.size} declared-unmeasured" \
+           "#{skipped.empty? ? "" : " (#{skipped.join(", ")})"}"
+    gate_rule("resources", violations, pass)
+  end
+
+  # Rule e: a scenario in the baseline but not in the report is a failure; an
+  # extra scenario is a warning only, because the baseline may predate a new
+  # scenario. The warning is printed in the PASS detail.
+  def self.gate_coverage_rule(report, baseline)
+    current_ids = gate_scenario_index(report).keys
+    baseline_ids = gate_scenario_index(baseline).keys
+    missing = baseline_ids - current_ids
+    extra = current_ids - baseline_ids
+    violations = missing.map { |id| "missing scenario #{id}" }
+    detail = "all #{baseline_ids.size} baseline scenarios present"
+    detail += "; extra #{extra.size}: #{extra.join(", ")} (warning)" unless extra.empty?
+    gate_rule("coverage", violations, detail)
+  end
+
+  def self.gate_line(rule)
+    "gate #{rule["name"]}: #{rule["pass"] ? "PASS" : "FAIL"} #{rule["detail"]}"
+  end
+
+  def self.run_gate(report, baseline_path, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
+                    rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE, io_tolerance: DEFAULT_GATE_IO_TOLERANCE)
+    baseline = JSON.parse(File.read(baseline_path))
+    rules = gate_rule_results(report, baseline, wall_tolerance: wall_tolerance,
+                                                    rss_tolerance: rss_tolerance, io_tolerance: io_tolerance)
+    rules.each { |rule| puts gate_line(rule) }
+    violations = rules.sum { |rule| rule["violations"].size }
+    puts "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations)"
+    violations.zero? ? 0 : 1
+  rescue JSON::ParserError, Errno::ENOENT => error
+    warn "gate: FAIL #{error.message}"
+    1
+  end
+
   def self.run_cli(argv)
     options = {
       runs: DEFAULT_RUNS,
@@ -3085,7 +3328,12 @@ module BenchM9
       artifact_dir: DEFAULT_ARTIFACT_DIR,
       bundler_ref: DEFAULT_BUNDLER_REF,
       require_measured: [],
+      gate: nil,
+      gate_wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
+      gate_rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
+      gate_io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
     }
+    evaluate_path = nil
     positional = []
     until argv.empty?
       argument = argv.shift
@@ -3101,22 +3349,19 @@ module BenchM9
       when "--require-measured"
         raw = argv.shift.to_s
         options[:require_measured].concat(raw.split(","))
+      when "--gate"
+        options[:gate] = File.expand_path(argv.shift.to_s)
+      when "--gate-wall-tolerance"
+        options[:gate_wall_tolerance] = Float(argv.shift)
+      when "--gate-rss-tolerance"
+        options[:gate_rss_tolerance] = Float(argv.shift)
+      when "--gate-io-tolerance"
+        options[:gate_io_tolerance] = Float(argv.shift)
       when "--list-scenarios"
         puts JSON.pretty_generate(scenario_matrix(bundler_ref: options[:bundler_ref]))
         return 0
       when "--evaluate"
-        path = argv.shift
-        report = JSON.parse(File.read(path))
-        evaluate_report!(report)
-        missing_required = missing_required_metrics(report, options[:require_measured])
-        unless missing_required.empty?
-          warn "evaluate: FAIL missing required measured metrics: #{missing_required.join(", ")}"
-          return 1
-        end
-        assertions = report["scenarios"].flat_map { |scenario| scenario["assertions"].to_a }
-        counts = assertion_counts(assertions)
-        puts "evaluate: PASS (#{path}; passed=#{counts["passed"]} known_gap=#{counts["known_gap"]} failed=#{counts["failed"]} unexpected_pass=#{counts["unexpected_pass"]} unmeasured=#{Array(report["unmeasured"]).size})"
-        return 0
+        evaluate_path = argv.shift
       when "--selftest-collector"
         return selftest_collector(options)
       when "--help", "-h"
@@ -3132,6 +3377,13 @@ module BenchM9
             --evaluate PATH       re-check assertions from a saved report
             --require-measured M  evaluate fails when metric M has no Numeric sample in any scenario
                                   (comma-separated list accepted; default: no gate)
+            --gate PATH           fail when the fresh/evaluated report regresses vs baseline PATH
+            --gate-wall-tolerance R
+                                  scenario wall median budget vs baseline (default #{DEFAULT_GATE_WALL_TOLERANCE})
+            --gate-rss-tolerance R
+                                  rss_peak_kb budget vs baseline (default #{DEFAULT_GATE_RSS_TOLERANCE})
+            --gate-io-tolerance R
+                                  read_bytes/write_bytes budget vs baseline (default #{DEFAULT_GATE_IO_TOLERANCE})
             --selftest-collector  prove that missing metrics are null, not zero
         TEXT
         return 0
@@ -3142,8 +3394,49 @@ module BenchM9
     raise ArgumentError, "unexpected arguments: #{positional.join(" ")}" unless positional.empty?
     raise ArgumentError, "--runs must be positive" unless options[:runs].positive?
 
-    runner_options = options.reject { |key, _value| key == :require_measured }
-    Runner.new(**runner_options).run
+    if evaluate_path
+      report = JSON.parse(File.read(evaluate_path))
+      evaluate_status = 0
+      begin
+        evaluate_report!(report)
+        missing_required = missing_required_metrics(report, options[:require_measured])
+        unless missing_required.empty?
+          warn "evaluate: FAIL missing required measured metrics: #{missing_required.join(", ")}"
+          evaluate_status = 1
+        end
+      rescue AssertionError => error
+        warn "evaluate: FAIL #{error.message}"
+        evaluate_status = 1
+      end
+      if evaluate_status.zero?
+        assertions = report["scenarios"].flat_map { |scenario| scenario["assertions"].to_a }
+        counts = assertion_counts(assertions)
+        puts "evaluate: PASS (#{evaluate_path}; passed=#{counts["passed"]} known_gap=#{counts["known_gap"]} failed=#{counts["failed"]} unexpected_pass=#{counts["unexpected_pass"]} unmeasured=#{Array(report["unmeasured"]).size})"
+      end
+      gate_status =
+        if options[:gate]
+          run_gate(report, options[:gate], wall_tolerance: options[:gate_wall_tolerance],
+                                           rss_tolerance: options[:gate_rss_tolerance],
+                                           io_tolerance: options[:gate_io_tolerance])
+        else
+          0
+        end
+      return evaluate_status.zero? && gate_status.zero? ? 0 : 1
+    end
+
+    runner_options = options.reject do |key, _value|
+      %i[require_measured gate gate_wall_tolerance gate_rss_tolerance gate_io_tolerance].include?(key)
+    end
+    runner = Runner.new(**runner_options)
+    status = runner.run
+    if options[:gate]
+      gate_status = run_gate(runner.report, options[:gate],
+                             wall_tolerance: options[:gate_wall_tolerance],
+                             rss_tolerance: options[:gate_rss_tolerance],
+                             io_tolerance: options[:gate_io_tolerance])
+      status = 1 unless gate_status.zero?
+    end
+    status
   rescue AssertionError => error
     warn "evaluate: FAIL #{error.message}"
     1
