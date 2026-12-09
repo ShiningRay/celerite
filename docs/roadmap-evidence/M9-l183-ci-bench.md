@@ -170,3 +170,48 @@ EXIT:1
 - 保留的手动路径：Linux 基线文件 `docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 与 explicit `gate_against` dispatch step 保留作手动同平台证据（`workflow_dispatch` 传 `gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json` 时五规则全量 enforce）；`write_baseline` 逻辑不动。自托管/同机 runner 上再议是否把同平台全 gate 切回 push 硬门，届时须先实测该 runner 的样本稳定性。
 - 边界与未验证：不宣称 L168/L183 通过。未验证：回退后 push 首跑复绿（提交后回填 run id 与结论）、自托管 runner 稳定性（无自托管 runner 实测）。
 - 回填（task-687 收尾）：回退提交 `0ff88e3` 的 push run `48306292647` completed/success（ubuntu job `148311441039` success、macOS leg skipped），push 复绿确认；同平台全 gate 仍仅经 dispatch 证据路径，不宣称 L168/L183 通过。
+
+## task-694：macOS bench 腿 `--require-measured` 与采集器能力对齐
+
+### 现状（订正 task-693 审计前提）
+
+- `bench-macos` job 仍 `if: github.event_name == 'workflow_dispatch'`（dispatch-only）、`runs-on: macos-14`、`timeout-minutes: 30`。push 事件不跑该腿。
+- 历史 workflow_dispatch run（`gh run list --workflow m9-bench.yml --event workflow_dispatch --limit 8`，实测 2026-12-09）：`48304622731`(413d4d9) cancelled、`48302174537`(5842041) cancelled、`48169414688`(397b2a2) cancelled、`48161980966`(fac5143) failure、`48155853731`(45abd7c) failure、`48147080357`(4c66da2) failure。**六条无一条 success**，故 macOS 无绿工件。
+- MacCollector 能力表（`script/bench_m9.rb:688-875`，本轮实测行号）：
+
+| 指标 | macOS 状态 | 出处 |
+| --- | --- | --- |
+| `wall_s` | measured（进程树墙钟） | `script/bench_m9.rb:800` |
+| `cpu_total_s` | measured，**仅** `window_saw_root?` 真时非 nil | `script/bench_m9.rb:776-803`（`root_seen` 假时并入 capability_unavailable） |
+| `rss_peak_kb` | measured，同上条件 | `script/bench_m9.rb:804` |
+| `cpu_user_s` | capability_unavailable（ps 只报合计 CPU，无 user/system 拆分） | `script/bench_m9.rb:801`、`:857-861` |
+| `cpu_system_s` | capability_unavailable | `script/bench_m9.rb:802`、`:862-866` |
+| `read_bytes` | capability_unavailable（无 /proc、BSD time 无字节计数器） | `script/bench_m9.rb:805`、`:847-851` |
+| `write_bytes` | capability_unavailable | `script/bench_m9.rb:806`、`:852-856` |
+
+- 结构性错配确认：改前 macOS 腿要求 `--require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb`，而 `cpu_user_s`/`cpu_system_s` 在 MacCollector 恒为 nil（`:801-802`）；`missing_required_metrics`（`:3328-3340`）只按 `sample[metric].is_a?(Numeric)` 判缺，不看 capability 声明，故**每次 dispatch 必红**，与历史六条 failure/cancelled 一致。
+
+### 改动（只改 workflow + 装具 + 证据，未改产品 `src/**`）
+
+1. `.github/workflows/m9-bench.yml` 的 `bench-macos` job「Run M9 bench contract」步骤：`--require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb` → `--require-measured wall_s,cpu_total_s,rss_peak_kb`，并在该步骤上方加注释写明 macOS 无 cpu_user/cpu_system/IO 分解、属已声明 capability、不作跨平台同口径比较。`bench`（ubuntu）job 的同一列表**未改**（Linux 采集器确实报 user/system 拆分）。
+2. `script/bench_m9.rb`：**零改动**（订正任务书前提 2）。实测：`--require-measured` 解析在 `:3673-3675` 仅做 `raw.split(",")`，无固定集合校验、无别名表；`cpu_total_s` 本就是合法指标名（Linux/Win32 采集器路径亦用它，见 `:1139`、`:785`）；`BenchM9::derive_unmeasured_metrics` 已按声明跳过 declared capability（`:571-578`）。故「cpu_total_s 计入 cpu 需求满足」已由现有实现满足，加别名映射属多余。
+3. `spec/m9_bench_harness_spec.cr`：新增一例纯函数 spec（task-690 块之前，:520 起），以 macOS 形状 report 钉住 `BenchM9.missing_required_metrics` 契约：`[wall_s,cpu_total_s,rss_peak_kb]` 全 satisfied（空数组）；`[cpu_user_s,cpu_system_s]` 在 macOS 形状下**仍判缺**（证明旧列表必红不是空口断言）。
+
+### 验证（本地实测，基线 HEAD 4847254）
+
+| 门禁 | 命令 | 实测输出 |
+| --- | --- | --- |
+| ruby 语法 | `ruby -c script/bench_m9.rb` | `Syntax OK`，exit 0 |
+| workflow YAML | `ruby -ryaml -e "YAML.unsafe_load_file('.github/workflows/m9-bench.yml'); puts 'yaml ok'"` | `yaml ok`，exit 0（`YAML.load_file` 对 GitHub `${{ }}` 表达式含 alias 时 unsafe_load_file 为准） |
+| Crystal 格式 | `crystal tool format --check src spec`（PATH 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`） | 空输出，exit 0 |
+| claims 索引 | `ruby script/compat-claims-index --check` | `compat-claims: 320 claims, index up to date`，exit 0 |
+| spec 计数 | `crystal spec spec/m9_bench_harness_spec.cr` | `26 examples, 0 failures, 0 errors, 0 pending`，10.41s，exit 0（父提交同文件 `it "` 计数 25 → 现 26，新增 1 例） |
+| 空白 | `git diff --check` | 空输出，exit 0 |
+| 改动面 | `git diff --numstat` | `.github/workflows/m9-bench.yml` 6/1、`spec/m9_bench_harness_spec.cr` 25/0 |
+
+### 未验证清单
+
+- **macOS 真机 dispatch 未跑**：本轮禁跑 bench、未触发 workflow_dispatch，故 macOS 无绿工件；`cpu_total_s` 在 macos-14 上是否恒非 nil 依赖 `window_saw_root?`，runner 未实测。
+- **macOS 腿改后首次 dispatch 的 evaluate/gate 结果未验证**：Evaluate 步骤的 `contract.satisfied` 与 Gate 步骤（仍 `--gate-cross-platform` 对 Windows 基线）在 macOS 上的实际结论待 run 回填。
+- **Linux/Windows 采集器路径未受影响但未实跑**：ubuntu job 的 `--require-measured` 未改，`crystal spec` 只覆盖 harness spec 文件，未跑 bench 全量。
+- **不宣称 L168/L183 通过**：本节只消除 macOS 腿的结构性必红，不构成 macOS 证据；L168 ④ 与 L183 ④ 仍缺 macOS/CI 同平台绿工件。

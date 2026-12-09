@@ -294,11 +294,16 @@ jobs:
           shards build
           ./bin/celerite --version
 
+      # task-694: macOS 无 cpu_user/cpu_system/IO 分解，属已声明 capability，
+      # 不作跨平台同口径比较。MacCollector 只测 wall_s/cpu_total_s/rss_peak_kb
+      # (ps combined CPU; read/write bytes declared unavailable)。旧列表要求
+      # cpu_user_s/cpu_system_s 使每次 dispatch 必红（nil split），与采集器
+      # 能力结构性不匹配。
       - name: Run M9 bench contract
         run: |
           set -euo pipefail
           ruby script/bench_m9.rb --runs 3 --artifact-dir m9-bench-out \
-            --require-measured wall_s,cpu_user_s,cpu_system_s,rss_peak_kb
+            --require-measured wall_s,cpu_total_s,rss_peak_kb
 
       - name: Evaluate M9 bench report
         if: always()

@@ -517,6 +517,31 @@ describe "M9 L181 benchmark harness" do
     error.to_s.should eq("")
   end
 
+  # task-694: the macOS MacCollector measures wall_s/cpu_total_s/rss_peak_kb
+  # and declares cpu_user_s/cpu_system_s/read_bytes/write_bytes unavailable,
+  # so the macOS leg requires exactly the measurable total. Pin the pure
+  # missing_required_metrics contract over a macOS-shaped report.
+  it "treats cpu_total_s as the measured CPU metric for --require-measured (task-694)" do
+    status, output, error = run_benchmark_ruby(<<-RUBY)
+      require File.expand_path("script/bench_m9.rb", Dir.pwd)
+      report = { "scenarios" => [{ "samples" => [{
+        "wall_s" => 0.1, "cpu_total_s" => 0.05, "rss_peak_kb" => 1024,
+        "cpu_user_s" => nil, "cpu_system_s" => nil,
+        "read_bytes" => nil, "write_bytes" => nil,
+      }] }] }
+      missing = BenchM9.missing_required_metrics(report, %w[wall_s cpu_total_s rss_peak_kb])
+      raise "measurable macOS metrics wrongly missing: " + missing.inspect unless missing.empty?
+      split_missing = BenchM9.missing_required_metrics(report, %w[cpu_user_s cpu_system_s])
+      unless split_missing == %w[cpu_user_s cpu_system_s]
+        raise "nil split metrics wrongly satisfied: " + split_missing.inspect
+      end
+      puts "ok"
+      RUBY
+    status.success?.should be_true
+    output.to_s.strip.should eq("ok")
+    error.to_s.should eq("")
+  end
+
   # task-690: S7.failure_cleanup must see residue in either installed place,
   # not only the gem file installed_hello reads. The pure BenchM9.hello_residue
   # check and the Runner's hello_residue_clean? helper are exercised in a
