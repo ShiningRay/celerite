@@ -226,3 +226,31 @@ EXIT:1
 - artifact：无 `m9-bench-macos-14-ruby-4.0` 产出（无步骤运行，无 `m9-bench-out/` 上传）。
 - 未验证：task-694 后 `--require-measured wall_s,cpu_total_s,rss_peak_kb` 在 macos-14 上的实际结果（`cpu_total_s`/`rss_peak_kb` 仍依赖 `window_saw_root?`）；evaluate 与 gate 在 macOS 的结论。**L168/L183 不因本节宣称通过。**
 - 后续路径：待 macOS runner 可分配时重新 dispatch，或改用自托管 macOS runner；在拿到真机绿工件前，macOS 性能证据仍为空。
+
+## task-697 macOS runner 标签修复
+
+### 根因订正
+
+- GitHub 于 2026-11-02 退役全部 macOS 14 runner 镜像（changelog：https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement/ ）。钉住 `macos-14` 标签的 job 在约 1 秒内 cancelled 并给出注解 `The configuration 'macos-14-arm64-us-default' is not supported`。
+- 证据：dispatch run `48342876375`（task-696 首跑）macOS job `148441942912`，`steps: []`、`runner: ""`，注解原文即上句；社区实测 `macos-15`/`macos-latest` 可用（`macos-15-intel` 为 x86_64 变体）。
+- 订正：此前「runner 不可分配」的表述应改为「`macos-14` 标签退役」——历史 cancelled 记录（含本仓六条 dispatch）是标签退役所致，不是 runner 队列问题。
+
+### 改动（只改 workflow + 证据，未改产品 `src/**`）
+
+1. `.github/workflows/m9-bench.yml` `bench-macos` job：`runs-on: macos-14` → `macos-15`；job 名 `macos-14 / Ruby 4.0 (dispatch only)` → `macos-15 / Ruby 4.0 (dispatch only)`；artifact 名 `m9-bench-macos-14-ruby-4.0` → `m9-bench-macos-15-ruby-4.0`。
+2. 文件顶部与 job 前注释同步更新：写明退役日 2026-11-02、注解原文、run 48342876375 证据、改 `macos-15` 依据、以及「历史 cancelled 记录是标签退役而非 runner 不可用」。ubuntu leg matrix 注释中「runner 不可靠分配」的旧表述一并订正。
+3. task-694 的 `--require-measured wall_s,cpu_total_s,rss_peak_kb` 行**未动**。
+
+### 门禁（本地实测，基线 HEAD = origin/main 推送前）
+
+| 门禁 | 命令 | 实测输出 |
+| --- | --- | --- |
+| workflow YAML | `ruby -ryaml -e "YAML.load_file('.github/workflows/m9-bench.yml'); puts 'YAML OK'"` | `YAML OK`，exit 0 |
+| Crystal 格式 | `crystal tool format --check src spec`（PATH 前置 `C:\msys64\ucrt64\bin;C:\msys64\usr\bin`） | 空输出，exit 0 |
+| claims 索引 | `ruby script/compat-claims-index --check` | `compat-claims: 320 claims, index up to date`，exit 0 |
+| 空白 | `git diff --check` | 空输出，exit 0 |
+| 改动面 | `git diff --stat` | `.github/workflows/m9-bench.yml` 20/4（改后仅此文件 + 本证据文档） |
+
+### dispatch 实测结果（提交后回填）
+
+- 待 `gh workflow run m9-bench.yml --ref main` 后回填：run id、head sha、macOS job id、conclusion、各 step 结论、`Run M9 bench contract` 的 passed/known_gap/failed/unmeasured 计数、Evaluate 结论、Gate（`--gate-cross-platform` 对 Windows 基线）结论、artifact 名与大小。若 macOS 腿仍失败，抓注解原文与关键日志行如实登记。
