@@ -1,6 +1,6 @@
 # M10 裁定：未启动（前置未满足、未评估）
 
-日期：2026-12-08；基线 `5984e28`（tracked 工作树干净）。
+日期：2026-12-08；基线 `5984e28`（tracked 工作树干净）。2026-12-10 更新：已部分评估（M1–M5 已实测），见 §7；§1–§6 保留作历史。
 
 结论：M10 未启动，维持 `docs/roadmap.md:23` 的默认架构（独立 Crystal 可执行程序 + Ruby 适配层）。本裁定按「前置未满足、未评估」记录，不是「评估后否决」；`docs/roadmap.md:192-195` 四行保持未勾。
 
@@ -9,7 +9,7 @@
 - 对象：`docs/roadmap.md:186-197` 的 M10（可选 Ruby 原生扩展嵌入 spike）。
 - 依据一（前置）：`docs/roadmap.md:188` 限定「仅在 M8/M9 后证明独立进程边界仍是主要瓶颈时」才评估嵌入。该前置未满足，见 §2。
 - 依据二（证据）：「独立进程边界是主瓶颈」没有同条件 A/B、边界成本分解或纯 Ruby 启动基线支撑，见 §3。
-- 口径：`docs/roadmap.md:5` —— `[x]` 只表示已有实现或场景证据，不表示里程碑达到完整产品验收。本裁定只写文档，不改任何 `- [ ]`。
+- 口径：`docs/roadmap.md:5` —— `[x]` 只表示已有实现或场景证据，不表示里程碑达到完整产品验收。本裁定只写文档，不改任何 `- [ ]`。2026-12-10 更新：已部分评估（M1–M5 实测），见 §7。
 - 「未启动 ≠ 评估后否决」：`docs/roadmap.md:197` 的否决分支（「否则保留独立 Crystal + Ruby 适配层并记录否决原因」）以「已评估」为前提。M10 从未启动、没有评估，也就没有否决理由。故本条不写「评估后否决」。
 - 范围：只改 `docs/**`。未跑 bench；未改 `src/`、`spec/`、`.github/`、`assets/`；未改 `docs/roadmap.md:192-195` 四行。
 
@@ -86,3 +86,35 @@
 - S5f 为 opt-in，不代表默认路径；其 0.3031 s 不能外推为产品默认性能。
 - 未做同条件 A/B，故 §3 的「能支撑」仅指「尚无相反证据」，不是正面结论。
 - 未核对 `docs/roadmap-gantt.md`、`docs/architecture.md` 是否需同步；本任务写入范围不含。
+
+## 7. 2026-12-10 复评（M1–M5 实测后）
+
+结论：M10 已**部分评估**。不进入 K4，保留独立 Crystal + Ruby 适配层。本复评不是「M10 完成」，也不是对 `:193` 的「评估后否决」：`:193` 所列 C API/VALUE 生命周期/GC/异常/GVL/ABI/分发未评估（见下）。
+
+依据：M1–M5 已由 task-711/719/721/724 实测，详见 `docs/roadmap-evidence/M10-measurements.md`（单宿主 Windows x64-mingw-ucrt、Ruby 4.0.6；M1 在 `docs/roadmap.md:168` 未达成时测量，该文件开头已声明测到的是当前形态）。
+
+| 项 | 实测（N=5 中位；M1 除外） | 出处 |
+| --- | --- | --- |
+| M1 四层基线 | L1 0.1583 s、L3 0.2210 s；L2 缺 runtime 环境不可运行；L4 原命令不可运行（仓库根无 Gemfile），空 Gemfile 补充变体 0.7745 s | `M10-measurements.md` task-711 / task-719 |
+| M2 spawn 分解 | exec-bridge 620.4 ms / 2 RPC；compat 1069.5 ms / 11 RPC；hit 226.1 ms / 0 RPC | 同文件 task-721 |
+| M3 RPC 分解 | compat 11 RPC（旧推定 9 不成立；`plugin_gemfile_eval` 294.2 ms、`installed_specs` 476.8 ms 为大头；2.7.2 profile 同为 11） | 同文件 task-721 |
+| M4 阶段分解 | compat wall≈1.56 s：candidate-fetch≈50%、bridge-handshake≈27%、gemfile-eval≈5%、unaccounted≈264 ms（推导值） | 同文件 task-724 |
+| M5 上界 | exec-bridge ratio 0.481（341.7/710.8 ms）两条件过；compat 0.282（368.1/1303.8 ms）不过；hit 不适用（0 RPC） | 同文件 task-724 |
+
+阈值定稿与敏感性：0.3/100 ms 双条件口径维持，但**降为仅参考**，不再作为 K4 启动判据。敏感性（绝对值固定 100 ms）：ratio≥0.2 时 exec-bridge 与 compat 都过；ratio≥0.3 时只有 exec-bridge 过；ratio≥0.5 时都不过。100 ms 绝对条件不区分两形态（341.7 ms、368.1 ms 均远超 100 ms）。
+
+K4 不启动的理由：
+
+- 上界≠可得收益：M5 分子是首 RPC 返回时延，含 Ruby 启动、setup 加载与握手，不等于纯 spawn；ratio 0.481 只是嵌入收益的上界，未证明「独立进程边界是主瓶颈」，也没有同条件 A/B 或边界成本分解。
+- compat 形态不过阈：0.282 < 0.3；exec-bridge 的 0.481 只是上界，hit 形态 0 RPC 不适用。
+- M8/M9 未完成：`docs/roadmap.md:168`/`:183` 仍未整体达成，`:188` 的「仅在 M8/M9 后」前置不成立。
+
+`:193` 未评估：Ruby C API、VALUE 生命周期与 GC 保活、异常跨边界、GVL/线程、Crystal runtime 初始化、Ruby ABI、不同编译器/平台打包。
+
+未验证：
+
+- 平台：只测 Windows 单宿主，Linux/macOS 未测。
+- ABI：真实双 ABI 本机不可做（仅 Ruby 4.0.6 一套 ABI，2.7.2 是 Bundler profile）。
+- 逐 op 字节：未测得（trace 只有 op 与耗时），只有整轮合计。
+- 统计：N=5 单会话，未隔离后台负载，未做统计检验。
+- M1 的 L2/L4 原层不可运行，L4 只有补充变体。
