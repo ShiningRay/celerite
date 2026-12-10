@@ -101,10 +101,11 @@ if [ ! -f "$spec_dir/lock/lockfile_spec.rb" ]; then
   git clone --depth 1 --branch "$rev" --filter=blob:none --sparse \
     https://github.com/rubygems/rubygems.git "$repo_root/.upstream-specs/$rev" >/dev/null 2>&1
   git -C "$repo_root/.upstream-specs/$rev" sparse-checkout set \
-    bundler/spec bundler/lib bundler/bin bundler/exe >/dev/null 2>&1
+    bundler/spec bundler/lib bundler/bin bundler/exe tool/bundler >/dev/null 2>&1
 else
-  # Ensure bin/exe are present for dev_binstub/path resolution in spec support.
-  git -C "$repo_root/.upstream-specs/$rev" sparse-checkout add bundler/bin bundler/exe >/dev/null 2>&1 || true
+  # Ensure bin/exe are present for dev_binstub/path resolution in spec support;
+  # tool/bundler provides test_gems.rb, loaded by Bundler's own bootstrap.
+  git -C "$repo_root/.upstream-specs/$rev" sparse-checkout add bundler/bin bundler/exe tool/bundler >/dev/null 2>&1 || true
 fi
 checkout_root="$repo_root/.upstream-specs/$rev"
 init_bundler_submodule
@@ -135,6 +136,16 @@ checkout_missing() {
       _missing="$_missing $_marker"
     fi
   done
+  # `tool/bundler/test_gems.rb` exists only in newer upstream trees (v4.x has
+  # it, v2.7.2 does not): spec/support/path.rb resolves tool_dir to
+  # <checkout>/tool/bundler and loads it during suite bootstrap, so when the
+  # revision declares the file it must be on disk or rspec dies with
+  # Errno::ENOENT before running a single example.
+  if git -C "$checkout_root" ls-tree -r --name-only HEAD -- tool/bundler/test_gems.rb 2>/dev/null | grep -q .; then
+    if [ ! -s "$checkout_root/tool/bundler/test_gems.rb" ]; then
+      _missing="$_missing tool/bundler/test_gems.rb"
+    fi
+  fi
   # bundler/bin and bundler/exe must exist and be non-empty directories.
   for _dir in bundler/bin bundler/exe; do
     if [ ! -d "$checkout_root/$_dir" ] || [ -z "$(find "$checkout_root/$_dir" -mindepth 1 -print -quit 2>/dev/null)" ]; then
@@ -149,7 +160,7 @@ repair_checkout() {
   echo "  missing:$1" >&2
   # 1st attempt: re-apply the sparse-checkout patterns (cheap, no re-clone).
   git -C "$checkout_root" sparse-checkout set \
-    bundler/spec bundler/lib bundler/bin bundler/exe >/dev/null 2>&1 || true
+    bundler/spec bundler/lib bundler/bin bundler/exe tool/bundler >/dev/null 2>&1 || true
   git -C "$checkout_root" checkout -- . >/dev/null 2>&1 || true
   missing_after="$(checkout_missing)"
   if [ -z "$missing_after" ]; then
@@ -170,7 +181,7 @@ repair_checkout() {
   git clone --depth 1 --branch "$rev" --filter=blob:none --sparse \
     https://github.com/rubygems/rubygems.git "$checkout_root" >/dev/null 2>&1 || true
   git -C "$checkout_root" sparse-checkout set \
-    bundler/spec bundler/lib bundler/bin bundler/exe >/dev/null 2>&1 || true
+    bundler/spec bundler/lib bundler/bin bundler/exe tool/bundler >/dev/null 2>&1 || true
   init_bundler_submodule
   missing_after="$(checkout_missing)"
   if [ -z "$missing_after" ]; then
