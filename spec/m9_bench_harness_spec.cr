@@ -875,4 +875,37 @@ describe "M9 L181 benchmark harness" do
     output.to_s.strip.should start_with("ok")
     error.to_s.should eq("")
   end
+
+  # task-729: --evaluate keeps its own exit code separate from the gate's: a
+  # warn-tier wall regression must still exit 0 (and print a ::warning::),
+  # while a hard violation exits 1. The gate needs wall medians on both sides
+  # and a satisfied contract block, which contract_report does not carry by
+  # default, so they are injected here.
+  it "exits zero on gate warnings and non-zero on gate violations under --evaluate (task-729)" do
+    inject = ->(name : String, s1_wall : Float64) do
+      report = JSON.parse(File.read(contract_report(name)))
+      report["scenarios"].as_a.each do |scenario|
+        wall = scenario["id"].as_s == "S1" ? s1_wall : 1.0
+        scenario.as_h["stats"] = JSON.parse(%({"wall_s":{"median":#{wall}}}))
+      end
+      report.as_h["contract"] = JSON.parse(%({"satisfied":true,"violations":[]}))
+      path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
+      File.write(path, report.to_json)
+      path
+    end
+
+    baseline = inject.call("task729-gate-baseline", 1.0)
+    warn_report = inject.call("task729-gate-warn", 1.5)
+    status, output, error = run_benchmark(["--evaluate", warn_report, "--gate", baseline])
+    status.success?.should(be_true, error)
+    output.should contain("evaluate: PASS")
+    output.should contain("::warning::gate S1.wall_s")
+    output.should contain("gate: PASS")
+
+    fail_report = inject.call("task729-gate-fail", 3.0)
+    status, output, error = run_benchmark(["--evaluate", fail_report, "--gate", baseline])
+    status.success?.should(be_false)
+    output.should contain("gate: FAIL")
+    output.should_not contain("::warning::gate S1.wall_s")
+  end
 end

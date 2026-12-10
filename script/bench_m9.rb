@@ -81,6 +81,14 @@ module BenchM9
   DEFAULT_GATE_WALL_TOLERANCE = 1.15
   DEFAULT_GATE_RSS_TOLERANCE = 1.25
   DEFAULT_GATE_IO_TOLERANCE = 1.25
+  # task-729: two-tier absolute regression policy. A ratio above
+  # GATE_ABSOLUTE_HARD_TOLERANCE is a hard violation; a ratio above the
+  # configured warn tolerance but at or below the hard one only records a
+  # warning (structured as metric/ratio/threshold/message) and never changes
+  # the exit code. The 1.15x-2.5x wall band (1.25x-2.5x resources) is a
+  # disclosed deviation from the literal L183④ "no regression" reading, which
+  # hosted-runner variance makes unsatisfiable; see docs/roadmap-evidence/.
+  GATE_ABSOLUTE_HARD_TOLERANCE = 2.5
   GATE_RESOURCE_METRICS = %w[rss_peak_kb read_bytes write_bytes].freeze
   # task-702: no-change paths must never be slower than the reference install
   # they skip. The pair list covers EVERY structural no-change path, not just
@@ -3825,13 +3833,18 @@ module BenchM9
   # GATE_NO_CHANGE_PAIRS carry the gate instead, because absolute values are a
   # function of hosted-runner variance (push run 48305373047 vs 48304622731,
   # zero product-code diff between 5842041 and 5d7a513).
+  # task-729: report-only means the threshold check is FULLY off -- neither
+  # hard violations nor warn-tier warnings are produced. It is reserved for
+  # cross-platform dispatch legs (macOS against the Windows baseline, 2.7.2);
+  # the Ubuntu push leg runs the two-tier comparison.
   GATE_WALL_REPORT_ONLY_DETAIL =
-    "SKIP (report-only: wall absolute comparison vs baseline demoted to report; " \
-    "same-run structural ratios stay enforced via GATE_NO_CHANGE_PAIRS; task-702)"
+    "SKIP (report-only: wall absolute comparison vs baseline demoted to report, " \
+    "including the warn tier; same-run structural ratios stay enforced via " \
+    "GATE_NO_CHANGE_PAIRS; task-702/729)"
   GATE_RESOURCES_REPORT_ONLY_DETAIL =
-    "SKIP (report-only: resources absolute comparison vs baseline demoted to report; " \
-    "collectors have no uniform IO breakdown and Linux /proc sampling is a lower " \
-    "bound; task-702)"
+    "SKIP (report-only: resources absolute comparison vs baseline demoted to report, " \
+    "including the warn tier; collectors have no uniform IO breakdown and Linux " \
+    "/proc sampling is a lower bound; task-702/729)"
 
   # task-666: --gate is a pure comparison between a fresh report and a committed
   # baseline. Keeping the rules as functions over the two JSON documents lets the
@@ -3887,6 +3900,7 @@ module BenchM9
       "skipped" => true,
       "detail" => reason,
       "violations" => [],
+      "warnings" => [],
     }
   end
 
@@ -3900,6 +3914,7 @@ module BenchM9
       "skipped" => true,
       "detail" => "SKIP (cross-platform)",
       "violations" => [],
+      "warnings" => [],
     }
   end
 
@@ -3956,12 +3971,25 @@ module BenchM9
     unique.empty? ? "" : " (#{unique.join(", ")})"
   end
 
-  def self.gate_rule(name, violations, pass_detail)
+  # task-729: a warning is structured evidence, not prose: CI and specs read
+  # metric/ratio/threshold from the same JSON document that carries the
+  # violations. Warnings never affect `pass` or the process exit code.
+  def self.gate_warning(metric, ratio, threshold, message)
+    {
+      "metric" => metric,
+      "ratio" => ratio,
+      "threshold" => threshold,
+      "message" => message,
+    }
+  end
+
+  def self.gate_rule(name, violations, pass_detail, warnings: [])
     {
       "name" => name,
       "pass" => violations.empty?,
       "detail" => violations.empty? ? pass_detail : violations.join("; "),
       "violations" => violations,
+      "warnings" => warnings,
     }
   end
 
@@ -4021,9 +4049,14 @@ module BenchM9
   end
 
   # Rule c: per-scenario wall median within the tolerance of the baseline.
-  def self.gate_wall_rule(report, baseline, tolerance)
+  # task-729: two tiers -- above the hard tolerance (2.5x) is a violation,
+  # above the warn tolerance (default 1.15x) is a warning that leaves `pass`
+  # and the exit code untouched.
+  def self.gate_wall_rule(report, baseline, tolerance,
+                          hard_tolerance: GATE_ABSOLUTE_HARD_TOLERANCE)
     index = gate_scenario_index(report)
     violations = []
+    warnings = []
     ratios = []
     gate_scenario_index(baseline).each do |id, scenario|
       current = index[id]
@@ -4039,24 +4072,34 @@ module BenchM9
       end
       ratio = current_wall / base_wall
       ratios << [id, ratio]
-      if ratio > tolerance
+      if ratio > hard_tolerance
         violations << format("%s %.4fs vs baseline %.4fs (%.3fx > %.2fx)",
-                             id, current_wall, base_wall, ratio, tolerance)
+                             id, current_wall, base_wall, ratio, hard_tolerance)
+      elsif ratio > tolerance
+        warnings << gate_warning(
+          "#{id}.wall_s", ratio, tolerance,
+          format("%s.wall_s %.4fs vs baseline %.4fs (%.3fx > %.2fx warn, hard %.2fx)",
+                 id, current_wall, base_wall, ratio, tolerance, hard_tolerance)
+        )
       end
     end
     worst = ratios.max_by { |_id, ratio| ratio }
     pass = "all #{ratios.size} scenarios within #{format("%.2f", tolerance)}x baseline" \
            "#{worst ? " (max #{worst[0]} #{format("%.3f", worst[1])}x)" : ""}"
-    gate_rule("wall", violations, pass)
+    gate_rule("wall", violations, pass, warnings: warnings)
   end
 
   # Rule d: resource budgets. A nil current metric is accepted only when the
   # current scenario declares it as unmeasured (a platform capability gap); an
   # undeclared nil fails closed. Skips are listed in the detail, not hidden.
-  def self.gate_resource_rule(report, baseline, rss_tolerance, io_tolerance)
+  # task-729: same two tiers as wall -- above the hard tolerance (2.5x) is a
+  # violation, above the per-metric warn tolerance is a warning only.
+  def self.gate_resource_rule(report, baseline, rss_tolerance, io_tolerance,
+                              hard_tolerance: GATE_ABSOLUTE_HARD_TOLERANCE)
     index = gate_scenario_index(report)
     tolerances = { "rss_peak_kb" => rss_tolerance, "read_bytes" => io_tolerance, "write_bytes" => io_tolerance }
     violations = []
+    warnings = []
     skipped = []
     compared = 0
     gate_scenario_index(baseline).each do |id, scenario|
@@ -4079,16 +4122,22 @@ module BenchM9
         end
         compared += 1
         ratio = current_value / base_value
-        if ratio > tolerance
+        if ratio > hard_tolerance
           violations << format("%s.%s %.1f vs baseline %.1f (%.3fx > %.2fx)",
-                               id, metric, current_value, base_value, ratio, tolerance)
+                               id, metric, current_value, base_value, ratio, hard_tolerance)
+        elsif ratio > tolerance
+          warnings << gate_warning(
+            "#{id}.#{metric}", ratio, tolerance,
+            format("%s.%s %.1f vs baseline %.1f (%.3fx > %.2fx warn, hard %.2fx)",
+                   id, metric, current_value, base_value, ratio, tolerance, hard_tolerance)
+          )
         end
       end
     end
     pass = "all #{compared} measurements within rss #{format("%.2f", rss_tolerance)}x / " \
            "io #{format("%.2f", io_tolerance)}x baseline; skipped #{skipped.size} declared-unmeasured" \
            "#{skipped.empty? ? "" : " (#{skipped.join(", ")})"}"
-    gate_rule("resources", violations, pass)
+    gate_rule("resources", violations, pass, warnings: warnings)
   end
 
   # Rule e: a scenario in the baseline but not in the report is a failure; an
@@ -4124,9 +4173,16 @@ module BenchM9
                                                     wall_report_only: wall_report_only,
                                                     resources_report_only: resources_report_only)
     rules.each { |rule| puts gate_line(rule) }
+    # task-729: warnings are printed as GitHub annotations (::warning::) so a
+    # 1.15x-2.5x wall or 1.25x-2.5x resource regression stays visible in CI
+    # without failing the step. They are never counted as violations.
+    warnings = rules.flat_map { |rule| Array(rule["warnings"]) }
+    warnings.each { |warning| puts "::warning::gate #{warning["message"]}" }
     violations = rules.sum { |rule| rule["violations"].size }
     skipped = rules.count { |rule| rule["skipped"] }
-    puts "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations, #{skipped} skipped rules)"
+    summary = "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations, #{skipped} skipped rules"
+    summary += ", #{warnings.size} warning#{warnings.size == 1 ? "" : "s"}" unless warnings.empty?
+    puts "#{summary})"
     violations.zero? ? 0 : 1
   rescue JSON::ParserError, Errno::ENOENT => error
     warn "gate: FAIL #{error.message}"
@@ -4231,10 +4287,12 @@ module BenchM9
             --gate-skip-wall      omit cross-platform wall budgeting explicitly (prints a visible SKIP)
             --gate-cross-platform enforces only platform-invariant gate rules (contract/wall/resources print SKIP)
             --gate-wall-report-only
-                                  demote the absolute wall rule to a visible report-only SKIP (task-702;
+                                  fully disable the absolute wall comparison, violations and
+                                  warn tier alike, as a visible report-only SKIP (task-702/729;
                                   same-run structural ratios stay enforced)
             --gate-resources-report-only
-                                  demote the absolute resource rule to a visible report-only SKIP (task-702)
+                                  fully disable the absolute resource comparison, violations and
+                                  warn tier alike, as a visible report-only SKIP (task-702/729)
             --gate-wall-tolerance R
                                   scenario wall median budget vs baseline (default #{DEFAULT_GATE_WALL_TOLERANCE})
             --gate-rss-tolerance R

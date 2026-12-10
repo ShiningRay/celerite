@@ -204,23 +204,22 @@ jobs:
       # with gate_against=docs/roadmap-evidence/bench/m9-gate-baseline-linux.json).
       # task-684: skipped only in write_baseline mode (see Evaluate step).
       #
-      # task-702: the ubuntu push leg switches back to the same-platform
-      # Linux full gate (m9-gate-baseline-linux.json, the task-685 artifact)
-      # with the gate criterion changed instead of the tolerance loosened
-      # (task-701 ruling, rsrs 84074ced): wall moves from cross-run absolute
-      # comparison to same-run structural ratios (GATE_NO_CHANGE_PAIRS
-      # widened to S5d<=S4, S5l<=S1, S5f<=S4, S5lf<=S1, S5a<=S4, S6d<=S6),
-      # and the absolute wall/resources comparisons are demoted to report-only
-      # via --gate-wall-report-only --gate-resources-report-only (visible
-      # SKIP lines, never silent). The 48305373047 lesson stands: baseline
-      # head 5842041 and report head 5d7a513 differ by zero product code
-      # while wall hit 1.201x-1.978x and S6.write_bytes 1.548x, and run
-      # 48304622731 passed the same config at 1.002x -- absolute values are
-      # a hosted-runner variance function, so they stay report-only on push
-      # while the same-run same-machine ratios enforce. contract/no_change/
-      # coverage stay mandatory. bench-macos and bench-bundler-272 legs are
-      # untouched: macOS keeps --gate-cross-platform against the Windows
-      # baseline, and the 2.7.2 leg has no gate step.
+      # task-702: the ubuntu push leg gates against the same-platform Linux
+      # baseline (m9-gate-baseline-linux.json, the task-685 artifact) with
+      # same-run structural ratios (GATE_NO_CHANGE_PAIRS widened to S5d<=S4,
+      # S5l<=S1, S5f<=S4, S5lf<=S1, S5a<=S4, S6d<=S6) as the primary criterion.
+      # task-729: the absolute wall/resources comparisons are two-tiered, not
+      # demoted: >2.5x is a hard failure, >1.15x wall / >1.25x resources is a
+      # ::warning:: annotation that does not fail the step (the gate prints
+      # them itself). The 1.15x-2.5x band is a disclosed deviation: the
+      # literal L183④ "no regression" reading is unsatisfiable on hosted
+      # runners (baseline head 5842041 vs report head 5d7a513: zero
+      # product-code diff, wall 1.201x-1.978x, S6.write_bytes 1.548x; run
+      # 48304622731 passed the same config at 1.002x). contract/no_change/
+      # coverage stay mandatory. --gate-wall-report-only /
+      # --gate-resources-report-only remain for cross-platform dispatch legs:
+      # bench-macos keeps --gate-cross-platform against the Windows baseline,
+      # and the 2.7.2 leg has no gate step.
       - name: Gate M9 bench report against baseline
         if: ${{ always() && inputs.write_baseline != true }}
         run: |
@@ -233,8 +232,7 @@ jobs:
           echo "gate report=${report}"
           if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline-linux.json \
-              --report "${report}" \
-              --gate-wall-report-only --gate-resources-report-only
+              --report "${report}"
           else
             ruby script/bench_m9.rb --gate docs/roadmap-evidence/bench/m9-gate-baseline.json \
               --report "${report}"

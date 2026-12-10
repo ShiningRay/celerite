@@ -362,3 +362,59 @@ $ echo $?
   ```
 
 - 子树绿：`crystal spec spec/m10_phase_trace_spec.cr` → 4 examples, 0 failures。
+
+## task-729
+
+替代判据（hanlin-t726 裁定）：L183④ 字面「无回归」在共享 runner 上不可满足，故绝对 wall 改为两级：**>2.5× 硬失败；>1.15× 输出 WARN（不失败）**；resources（rss/io）**>2.5× 硬失败；>1.25× WARN**。六对 no_change 结构比值、contract、coverage 仍强制。该替代判据仍属已披露偏差：1.15×–2.5× 的 wall 回归与 1.25×–2.5× 的资源回归不阻止合入。
+
+### 实现
+
+- `script/bench_m9.rb`：新增 `GATE_ABSOLUTE_HARD_TOLERANCE = 2.5`；`gate_wall_rule`/`gate_resource_rule` 两级判定，warn 阈值沿用可配置的 `--gate-wall-tolerance`（默认 1.15）与 `--gate-rss-tolerance`/`--gate-io-tolerance`（默认 1.25）。
+- 每条 gate 规则的 JSON 增加 `warnings` 数组，元素为 `{"metric","ratio","threshold","message"}`；warning 不影响 `pass` 与退出码。`run_gate` 以 `::warning::gate ...` 注解打印，并在汇总后追加 `N warning(s)`。
+- `--gate-wall-report-only`/`--gate-resources-report-only` 语义不变：完全关闭该阈值检查（含 warn 层），保留给 macOS/2.7.2 等跨平台 dispatch 腿；`--gate-skip-wall`/`--gate-cross-platform` 不变。
+- `.github/workflows/m9-bench.yml`：ubuntu push 腿去掉两个 report-only 参数，改为两级硬/软阈值；macOS 腿仍 `--gate-cross-platform`，2.7.2 腿无 gate。
+- 结构六对比值、contract、coverage 的强制逻辑未改动。
+
+### 阈值边界实测（spec 级，`spec/m9_bench_gate_spec.cr`）
+
+| 项 | 不 warn | warn（仍通过） | 硬失败 |
+| --- | --- | --- | --- |
+| wall | 1.14× | 1.16×、2.49× | 2.51× |
+| resources(rss) | 1.24× | 1.26×、2.49× | 2.51× |
+
+- 2.51× wall：`violations=1`、`warnings=[]`；2.49×：`pass=true`、1 条 warning。
+- warning 字段断言：`metric` 为 `S1.wall_s`/`S1.rss_peak_kb`，`ratio`≈1.16/1.26，`threshold`=1.15/1.25，`message` 含实际比值。
+- `--gate --report` 在 1.5× wall 时 exit 0，打印 `::warning::gate S1.wall_s ...` 与 `gate: PASS (0 violations, 0 skipped rules, 1 warning)`。
+- `--evaluate --gate`：1.5× 时 exit 0（evaluate PASS），3.0× 时 exit 1（只对 violations 失败）。
+
+### 真机实测（本机 Windows，`ruby script/bench_m9.rb --runs 1`）
+
+- 18 场景全部 PASS：166 assertions passed / 0 known_gap / 0 failed / 0 unexpected_pass，exit 0；report 在本次运行的 `.tmp-scratch/bench-m9/` 下（时间戳 20261210T013428Z）。
+- 以 `docs/roadmap-evidence/bench/m9-gate-baseline.json` 跑 gate：contract/no_change/coverage PASS，wall 最大 S5 1.325×，resources 48 项均未超 1.25×；输出 3 条 warning（S5 1.325×、S5f 1.259×、S8 1.261×）与 `gate: PASS (0 violations, 0 skipped rules, 3 warnings)`，exit 0。按旧的单一 1.15× 阈值这三条会直接失败。
+
+### 父红 / 子绿
+
+- 父红：在 `464ef61` 干净树上（临时恢复 HEAD 的 `script/bench_m9.rb`，仅新 spec）：
+
+```
+1) M9 bench gate (task-666) fails when a wall median exceeds the 2.5x hard baseline budget
+   Failure/Error: wall["detail"].as_s.should contain("2.50x")
+     Expected:   "S1 2.6000s vs baseline 1.0000s (2.600x > 1.15x)"
+...
+4) M9 bench gate (task-666) tiers wall regressions: warn above 1.15x, pass below, hard-fail above 2.5x (task-729)
+     Missing hash key: "warnings" (KeyError)
+53 examples, 3 failures, 3 errors, 0 pending
+```
+
+- 子绿：`crystal spec spec/m9_bench_gate_spec.cr spec/m9_bench_harness_spec.cr` → 53 examples, 0 failures。
+
+### 门禁
+
+- `crystal tool format --check src spec`：exit 0。
+- `ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`（未改 claims 索引）。
+- `git diff --check`：空。
+
+### 未验证 / 偏差
+
+- 跨平台方差未验证：只在 Windows 宿主实测 18 场景与 gate；Linux/macOS runner 的绝对比值与 warn 触发频率未测。
+- 1.15×–2.5× wall、1.25×–2.5× resources 不阻止合入，是对 L183④ 字面判据的已披露偏差。
