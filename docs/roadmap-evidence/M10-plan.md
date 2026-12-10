@@ -3,7 +3,7 @@
 - 落档日：2026-12-10。方案全文：翰林院编修 task-740（七节）；首辅裁断：task-741 分派书，采纳全部七节。
 - 行号口径：本文所有 `path:line` 引行号一律用 `git show HEAD:<path>` committed blob 口径，基准 HEAD = `a44cef5`。落档提交为 `a44cef5` 之后唯一提交；行号不受影响（`docs/roadmap.md:199` 为行内追加、`docs/roadmap-evidence/M10-decision.md` §7 为末尾追加）。
 - 状态：M10 仍「部分评估」。`docs/roadmap.md:192-195` 四行保持未勾；不宣称「M10 完成」或「评估后否决」。
-- 首辅裁断要点：① 前置处置 (b)+(c)——放宽 `docs/roadmap.md:188`「仅在 M8/M9 后」前置，先做 K4 spike；叠加 K4.0＝installed_specs 内部分解作前置；M8/M9 收口并行不阻塞 K4。② K4 单热点选 `installed_specs`。③ 排期 K4.0→K4.1→K4.2→K4.3→K4.4→(K5∥K6)→K7，关键路径 96–184 h，总 K4–K7 120–224 h（对齐 `docs/roadmap-evidence/M10-decision.md:77`）。④ 本机不可做项（双 ABI、YJIT、跨平台打包）明记→CI 腿，不本机硬做。⑤ `:192-195` 保持未勾。⑥ 重开 task-730「不进入 K4」理由记录（`docs/roadmap.md:199`＋`M10-decision.md` §7 原位追加）。
+- 首辅裁断要点：① 前置处置 (b)+(c)——放宽 `docs/roadmap.md:188`「仅在 M8/M9 后」前置，先做 K4 spike；叠加 K4.0＝installed_specs 内部分解作前置；M8/M9 收口并行不阻塞 K4。② K4 单热点选 `installed_specs`。③ 排期 K4.0→K4.1→K4.2→K4.3→K4.4→(K5∥K6)→K7，关键路径 **100–192 h**，总 K4–K7 **124–232 h**（细化任务表为准，`M10-decision.md:72` 粗估作废；原 96–184 h / 120–224 h（decision:72-77 口径）被细化任务表取代）。④ 本机不可做项（双 ABI、YJIT、跨平台打包）明记→CI 腿，不本机硬做。⑤ `:192-195` 保持未勾。⑥ 重开 task-730「不进入 K4」理由记录（`docs/roadmap.md:199`＋`M10-decision.md` §7 原位追加）。
 
 七问与节对照：①②④→§1；③→§2；⑤→§3；⑥⑦→§4/§5；收益上界重算→§6；未验证清单→§7。
 
@@ -22,10 +22,10 @@ M4 compat（N=5 中位，wall_external 1564.4 ms）分解：
 | install-plan | 0.4 ms | — | 实测 |
 | io-write | 0.1 ms | — | 实测 |
 | finalize | 0.9 ms | — | 实测 |
-| unaccounted | 264.3 ms | 16.9% | 推导 |
+| unaccounted | 264.3 ms | 16.9% | 推导（＝process_boundary 109.5＋其余 154.8） |
 | process_boundary | 109.5 ms | 7.0% | 推导 |
 
-Σ内部段 1299.2 ms、wall_in_process 1454.8 ms。边界归因＝bridge-handshake 27.4%（实测）＋process_boundary 7.0%（推导）＝34.4%；generously 把 unaccounted 16.9% 全归边界则上界≈51%，但 unaccounted 未分解不能坐实。最大单段 candidate-fetch 50.4% 是 Crystal 原生，嵌入 Crystal 进 Ruby 不消除它。
+Σ内部段 1299.2 ms、wall_in_process 1454.8 ms。边界归因＝bridge-handshake 27.4%（实测）＋process_boundary 7.0%（推导）＝34.4%；generously 把 unaccounted 16.9% 全归边界则上界≈44.3%（16.9% 已含 process_boundary 7.0%，不重复计；`M10-measurements.md:288` 口径 unaccounted＝wall−Σ内部段−finalize 已含 process_boundary，`:290`：154.8+109.5=264.3），但 unaccounted 未分解不能坐实。最大单段 candidate-fetch 50.4% 是 Crystal 原生，嵌入 Crystal 进 Ruby 不消除它。
 
 ### Q2（②）M5 上界是否覆盖 candidate-fetch → 不覆盖
 
@@ -61,7 +61,7 @@ M3 per-op（4.0.24 compat，11 RPC Σ888.7 ms）：
 
 落选：`plugin_gemfile_eval` 294.2 ms 次之，但插件/动态 DSL 变异大、对齐弱。
 
-风险（K4.0 前置）：`.gemspec` 是 Ruby-format/Marshal（`assets/bridge/server.rb:1534-1537` 注释），Crystal 重实现 installed_specs 非平凡；476.8 ms 大头可能是 Ruby 侧 Marshal/spec 解析而非传输——若嵌入后仍调 Ruby 解析则无收益。K4.0 须先分解 installed_specs 内部（Marshal 解压 vs spec 对象构造 vs 序列化回传）才能定收益。
+风险（K4.0 前置）：`.gemspec` 是 Ruby-format/Marshal（`assets/bridge/server.rb:1534-1537` Ruby-format 按源码求值＋`:1570`/`:1616` Marshal/stub 口径；`:1616` 言 stub 为 Ruby-format 非 Marshal），Crystal 重实现 installed_specs 非平凡；476.8 ms 大头可能是 Ruby 侧 Marshal/spec 解析而非传输——若嵌入后仍调 Ruby 解析则无收益。K4.0 须先分解 installed_specs 内部（Marshal 解压 vs spec 对象构造 vs 序列化回传）才能定收益。
 
 ## 3. K4 spike 设计（⑤：`:193` 八项判据，拆 VALUE/GC 为八项）
 
@@ -89,11 +89,11 @@ M3 per-op（4.0.24 compat，11 RPC Σ888.7 ms）：
 | K6 | `:195` 三方对比 standalone/内嵌/Bundler+YJIT 端到端 wall/CPU/RSS；YJIT 本机不可用→CI 腿 | 16–24 h | ≤40 | 同上 |
 | K7 | 兼容回归 4.0.24/2.7.2 双 profile＋Rails＋`:183` 全判据（替代判据：wall>2.5× 硬失败/>1.15× WARN、resources 2.5×/1.25×，bench_m9.rb+ m9-bench.yml） | 40–80 h | ≤100 | 同上 |
 
-K4 合计 40–80 h ✓ 对齐 `docs/roadmap-evidence/M10-decision.md:77`。K4–K7 合计 120–224 h ✓ 对齐 `:77`。
+K4 合计 **44–88 h**（细化后略超 `docs/roadmap-evidence/M10-decision.md:72` 粗估 40–80 h，差异 +4–8 h 来自 K4.0 内部分解前置；细化任务表为准，decision:72 粗估作废）。K4–K7 合计 **124–232 h**（44+24+16+40 / 88+40+24+80，decision 求和口径；原 decision:77 口径 120–224 h 被细化合计取代）。
 
 ## 5. 排期（⑥⑦）
 
-依赖顺序（有依赖必串行）：K4.0（内部分解，4–8 h）→定 K4 收益成立性→K4.1（C API+runtime init，12–24 h）→K4.2→K4.3（installed_specs 真实现，12–24 h）→K4.4（ABI+打包，4–12 h）＝K4 40–80 h→K5（24–40 h）∥K6（16–24 h）依赖 K4 产物可并行→K7（40–80 h）gate K4 pass＋K6 收益。关键路径 K4.0→K4.1→K4.2→K4.3→K4.4→K6→K7＝96–184 h。K1–K3 残余（Linux 腿＋`:168` 收口后重测，8–16 h）可并行 CI 切片。
+依赖顺序（有依赖必串行）：K4.0（内部分解，4–8 h）→定 K4 收益成立性→K4.1（C API+runtime init，12–24 h）→K4.2→K4.3（installed_specs 真实现，12–24 h）→K4.4（ABI+打包，4–12 h）＝K4 **44–88 h**→K5（24–40 h）∥K6（16–24 h）依赖 K4 产物可并行→K7（40–80 h）gate K4 pass＋K6 收益。关键路径 K4.0→K4.1→K4.2→K4.3→K4.4→K6→K7＝**100–192 h**（4+12+12+12+4+16+40 / 8+24+20+24+12+24+80）。K1–K3 残余（Linux 腿＋`:168` 收口后重测，8–16 h）可并行 CI 切片。
 
 ## 6. 收益上界重算
 
@@ -107,7 +107,7 @@ K4 合计 40–80 h ✓ 对齐 `docs/roadmap-evidence/M10-decision.md:77`。K4�
 1. M4 unaccounted 264.3 ms/process_boundary 109.5 ms 系推导值（=wall−Σ内部段−finalize），未直接测得。
 2. candidate-fetch 与 resolution 在 solve_batch 路径一次 RPC 不可分，届时并入 resolution。
 3. installed_specs 476.8 ms 内部分解未测（Marshal 解压 vs spec 构造 vs 序列化）→K4.0 前置。
-4. 逐 op 字节未测得（trace 只有 op+elapsed_ms，`src/celerite/bridge/client.cr:159`）；字节是 CELERITE_BRIDGE_STATS 整轮合计。
+4. 逐 op 字节未测得（trace 只有 op+elapsed_ms，`src/celerite/bridge/client.cr:158-160` elapsed_ms 计算＋trace 发射；格式文档 `:128-130`）；字节是 CELERITE_BRIDGE_STATS 整轮合计。
 5. YJIT 本机不可用（`ruby --yjit`→"built without YJIT support, install rustc"）→K6 Bundler+YJIT 腿本机不可做→CI 腿。
 6. 真实双 Ruby ABI 本机不可做（ruby_abi_version 空、单一 x64-mingw-ucrt）。
 7. 跨平台打包本机不可做（Linux/macOS/clang/MSVC）→CI 腿（task-674 windows-latest DevKit make exit 127 教训）。
