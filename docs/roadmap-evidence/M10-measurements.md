@@ -337,3 +337,28 @@ $ echo $?
 - per-op 字节未测得（trace 只有 op 与耗时）。
 - 七段中 unaccounted 的构成未分解（进程启动、退出收尾与未打点路径混在一起）。
 - 未跑全量 `crystal spec`；只跑上述相关套件。
+
+## task-727
+
+更正 task-724 的缺陷（不改写上文已发布数字）：`EvaluationCache::IGNORED_ENVIRONMENT` 漏收 `CELERITE_PHASE_TRACE`，开启它会使 eval-cache 环境签名漂移、命中率下降；`CELERITE_BRIDGE_TRACE` 本已在列。
+
+- 修复：`src/celerite/bridge/client.cr` 在 `IGNORED_ENVIRONMENT` 中紧邻 `CELERITE_BRIDGE_TRACE` 加入 `CELERITE_PHASE_TRACE`。
+- 加强 spec：`spec/m10_phase_trace_spec.cr` 新增「is ignored by the evaluation-cache environment signature」（断言常量集合含该项，且设置/未设置时 `environment_signature` 不变）。
+- 父红：在父 `1088240` 干净树上（仅新增 spec，未含修复）原文：
+
+  ```
+  1) CELERITE_PHASE_TRACE is ignored by the evaluation-cache environment signature
+     Failure/Error: Celerite::Bridge::EvaluationCache::IGNORED_ENVIRONMENT.should contain("CELERITE_PHASE_TRACE")
+
+       Expected:   ["CELERITE_FAST_PATH",
+       ...（中间略）
+        "CELERITE_BRIDGE_SERVER"]
+       to include: "CELERITE_PHASE_TRACE"
+
+     # spec\m10_phase_trace_spec.cr:64
+
+  Finished in 6.75 milliseconds
+  1 examples, 1 failures, 0 errors, 0 pending
+  ```
+
+- 子树绿：`crystal spec spec/m10_phase_trace_spec.cr` → 4 examples, 0 failures。

@@ -60,6 +60,16 @@ describe "CELERITE_PHASE_TRACE" do
     Celerite::PhaseTrace.format("bridge-handshake", 0.0).should eq("celerite-phase: bridge-handshake 0.000")
   end
 
+  it "is ignored by the evaluation-cache environment signature" do
+    Celerite::Bridge::EvaluationCache::IGNORED_ENVIRONMENT.should contain("CELERITE_PHASE_TRACE")
+    with_phase_trace_env("1") do
+      traced = Celerite::Bridge::EvaluationCache.environment_signature
+      with_phase_trace_env(nil) do
+        Celerite::Bridge::EvaluationCache.environment_signature.should eq(traced)
+      end
+    end
+  end
+
   it "keeps stderr silent by default and prints parseable phases when enabled" do
     path = CeleriteSpec.binary_path
     pending!("#{path} is not built") unless File.file?(path)

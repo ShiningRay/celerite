@@ -296,6 +296,7 @@ module Celerite
         # so a traced run must keep answering from an untraced entry (and the
         # other way round).
         CELERITE_BRIDGE_TRACE
+        CELERITE_PHASE_TRACE
         # Plan-cache switches only change celerite's post-evaluation reuse and
         # diagnostics; Bundler cannot observe them.
         CELERITE_PLAN_CACHE
