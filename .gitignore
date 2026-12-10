@@ -13,3 +13,15 @@ pkg/
 # PowerShell 模块分析缓存会在 cwd 下生成 Microsoft/Windows/PowerShell
 Microsoft/
 m9-bench-out/
+
+# task-739 清理：散置临时工件与短路径探针目录（.tmp-* 含 .tmp-t589 等散目录与根级散文件）
+.tmp-*/
+.tmp-*
+.t/
+
+# task-739 保留的本机证据工件（不入库，仅留存磁盘）
+cs383-full.log
+docs/roadmap-gantt.md
+docs/roadmap-gantt.png
+docs/roadmap-gantt.svg
+script/roadmap-gantt.rb
