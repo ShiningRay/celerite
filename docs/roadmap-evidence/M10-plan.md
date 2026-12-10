@@ -1,7 +1,7 @@
 # M10 评估方案与任务排期（task-740/741）
 
 - 落档日：2026-12-10。方案全文：翰林院编修 task-740（七节）；首辅裁断：task-741 分派书，采纳全部七节。
-- 行号口径：本文所有 `path:line` 引行号一律用 `git show HEAD:<path>` committed blob 口径，基准 HEAD = `a44cef5`。落档提交为 `a44cef5` 之后唯一提交；行号不受影响（`docs/roadmap.md:199` 为行内追加、`docs/roadmap-evidence/M10-decision.md` §7 为末尾追加）。
+- 行号口径：本文所有 `path:line` 引行号一律用 `git show HEAD:<path>` committed blob 口径，基准 HEAD = `a44cef5`；落档提交 `786bc0f`（task-741），caveat 修复 `0d56d92`（task-743）；本文件以 `0d56d92` 为准；行号不受影响（`docs/roadmap.md:199` 为行内追加、`docs/roadmap-evidence/M10-decision.md` §7 为末尾追加）。
 - 状态：M10 仍「部分评估」。`docs/roadmap.md:192-195` 四行保持未勾；不宣称「M10 完成」或「评估后否决」。
 - 首辅裁断要点：① 前置处置 (b)+(c)——放宽 `docs/roadmap.md:188`「仅在 M8/M9 后」前置，先做 K4 spike；叠加 K4.0＝installed_specs 内部分解作前置；M8/M9 收口并行不阻塞 K4。② K4 单热点选 `installed_specs`。③ 排期 K4.0→K4.1→K4.2→K4.3→K4.4→(K5∥K6)→K7，关键路径 **100–192 h**，总 K4–K7 **124–232 h**（细化任务表为准，`M10-decision.md:72` 粗估作废；原 96–184 h / 120–224 h（decision:72-77 口径）被细化任务表取代）。④ 本机不可做项（双 ABI、YJIT、跨平台打包）明记→CI 腿，不本机硬做。⑤ `:192-195` 保持未勾。⑥ 重开 task-730「不进入 K4」理由记录（`docs/roadmap.md:199`＋`M10-decision.md` §7 原位追加）。
 
