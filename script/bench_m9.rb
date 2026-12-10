@@ -558,12 +558,31 @@ module BenchM9
       cpu_system = @seen.empty? ? nil : total_system
       read_bytes = @seen.empty? ? nil : read
       write_bytes = @seen.empty? ? nil : write
-      rss_peak_kb = @seen.empty? ? nil : (rss || 0)
+      rss_peak_kb = @seen.empty? ? nil : rss
+      read_bytes, read_reason = BenchM9.normalize_zero_read(read_bytes)
+      # task-728: a nil resource value must carry an explicit reason. Declare it
+      # as a capability gap instead of fabricating 0 or leaving a bare nil.
+      capabilities = []
+      if read_reason
+        capabilities << {
+          "metric" => "read_bytes",
+          "status" => "capability_unavailable",
+          "reason" => "#{read_reason}: a 0 ReadTransferCount is the no-live-sample sentinel, not a zero-byte read",
+        }
+      end
+      if !@seen.empty? && !(rss_peak_kb.is_a?(Numeric) && rss_peak_kb.positive?)
+        rss_peak_kb = nil
+        capabilities << {
+          "metric" => "rss_peak_kb",
+          "status" => "capability_unavailable",
+          "reason" => "the Win32 sampler observed no positive RSS value",
+        }
+      end
 
       missing << "cpu_user_s" if cpu_user.nil?
       missing << "cpu_system_s" if cpu_system.nil?
-      missing << "rss_peak_kb" if rss_peak_kb.nil?
-      missing << "read_bytes" if read_bytes.nil?
+      missing << "rss_peak_kb" if rss_peak_kb.nil? && capabilities.none? { |entry| entry["metric"] == "rss_peak_kb" }
+      missing << "read_bytes" if read_bytes.nil? && read_reason.nil?
       missing << "write_bytes" if write_bytes.nil?
       missing << "ruby_process_count" if @seen.empty?
 
@@ -576,6 +595,7 @@ module BenchM9
         "process_count" => @seen.empty? ? nil : @seen.size,
         "ruby_process_count" => @seen.empty? ? nil : ruby_count,
       }
+      result["capabilities"] = capabilities
       result["unmeasured"] = missing.uniq.map { |metric| { "metric" => metric, "reason" => "no process sample observed" } }
       result
     end
@@ -593,6 +613,10 @@ module BenchM9
     end
 
     def run(command, env:, chdir:, stdout_path:, stderr_path:, timeout_s:)
+      # task-728: the child is reaped inside the inner collector, so the delta
+      # of the reaped-children CPU times is the rusage fallback when /proc
+      # sampling misses the value.
+      before = Process.times
       raw = @inner.run(
         command,
         env: env,
@@ -601,7 +625,9 @@ module BenchM9
         stderr_path: stderr_path,
         timeout_s: timeout_s
       )
-      BenchM9.linux_collector_result(raw, name: @name)
+      after = Process.times
+      rusage = { user: after.cutime - before.cutime, system: after.cstime - before.cstime }
+      BenchM9.linux_collector_result(raw, name: @name, rusage: rusage)
     end
   end
 
@@ -620,16 +646,53 @@ module BenchM9
     end
   end
 
-  def self.linux_collector_result(raw, name: "linux-proc-sampling")
+  # task-728: a 0 read counter is the collector's "no live sample" sentinel, not
+  # a real zero-byte read. Normalize it to nil and carry the reason so the
+  # assertion treats it as unmeasured instead of passing on a fabricated 0.
+  def self.normalize_zero_read(value)
+    return [value, nil] unless value.is_a?(Numeric) && value.zero?
+
+    [nil, "zero-or-unavailable"]
+  end
+
+  # task-728: the ABI tamper edits the record, which also changes the evaluation
+  # fingerprint the record is matched against, so S5abi observes an entry-level
+  # miss. Record the reason the run actually reported instead of asserting the
+  # store-level ABI verdict blindly.
+  def self.abi_tamper_observation(fast_path)
+    reasons = Array(fast_path.is_a?(Hash) ? fast_path["blocking_reasons"] : nil)
+    store_reason = "facts-mismatch:ruby_api_version"
+    reached = reasons.include?(store_reason)
+    {
+      "observed_reasons" => reasons,
+      "store_level_reason" => store_reason,
+      "store_level_reachable" => reached,
+      "note" => reached ? "store-level ABI verdict observed" : "store-level ABI verdict not reached; earlier gate(s): #{reasons.join(", ")}",
+    }
+  end
+
+  def self.linux_collector_result(raw, name: "linux-proc-sampling", rusage: nil)
     io = raw[:tree_io] || raw[:root_io] || {}
     read = io[:read_bytes]
     read = io[:rchar] unless read.is_a?(Numeric)
+    read, read_reason = normalize_zero_read(read)
     write = io[:write_bytes]
     write = io[:wchar] unless write.is_a?(Numeric)
     cpu_user = raw[:tree_cpu_user_s]
     cpu_user = raw[:root_cpu_user_s] unless cpu_user.is_a?(Numeric)
     cpu_system = raw[:tree_cpu_system_s]
     cpu_system = raw[:root_cpu_system_s] unless cpu_system.is_a?(Numeric)
+    rusage_used = false
+    if rusage.is_a?(Hash)
+      if !cpu_user.is_a?(Numeric) && rusage[:user].is_a?(Numeric)
+        cpu_user = rusage[:user]
+        rusage_used = true
+      end
+      if !cpu_system.is_a?(Numeric) && rusage[:system].is_a?(Numeric)
+        cpu_system = rusage[:system]
+        rusage_used = true
+      end
+    end
     rss = raw[:tree_rss_peak_kb]
     rss = raw[:root_rss_peak_kb] unless rss.is_a?(Numeric)
     exit_code = raw.key?(:exit_status) ? raw[:exit_status] : raw[:exit_code]
@@ -647,7 +710,7 @@ module BenchM9
     # task-640: the m8 collector declares sampling-related capability gaps in
     # the sample itself (empty window / incomplete tree). Keep those alongside
     # the byte-level IO gap; never declare a metric that mapped to a number.
-    capabilities = linux_unavailable_io_capabilities(read: read, write: write) +
+    capabilities = linux_unavailable_io_capabilities(read: read, write: write, read_reason: read_reason) +
                    linux_sampling_capabilities(raw, mapped)
     capabilities = capabilities.uniq { |entry| entry["metric"] }
     unmeasured = derive_unmeasured_metrics(mapped, capabilities, reason: "Linux collector missing metric")
@@ -658,6 +721,7 @@ module BenchM9
       "wall_s" => raw[:wall_s],
       "cpu_user_s" => cpu_user,
       "cpu_system_s" => cpu_system,
+      "cpu_source" => rusage_used ? "rusage-fallback" : "sampler",
       "rss_peak_kb" => rss,
       "read_bytes" => read,
       "write_bytes" => write,
@@ -708,7 +772,7 @@ module BenchM9
   # treats a non-positive value as the collector's "no live sample" sentinel:
   # a 0 means the window never read the counter, not that the process read
   # zero bytes.
-  def self.linux_unavailable_io_capabilities(read:, write:)
+  def self.linux_unavailable_io_capabilities(read:, write:, read_reason: nil)
     {
       "read_bytes" => read,
       "write_bytes" => write,
@@ -719,7 +783,9 @@ module BenchM9
       next if value.is_a?(Numeric) && (metric == "write_bytes" || value.positive?)
 
       reason =
-        if value.is_a?(Numeric)
+        if metric == "read_bytes" && read_reason
+          "#{read_reason}: 0 is not a real zero-byte count; the sampling window saw no live process sample"
+        elsif value.is_a?(Numeric)
           "#{metric} is 0 because the sampling window saw no live process sample; 0 is not a real zero-byte count"
         else
           "no reliable byte-level counter without ptrace/eBPF; /proc/<pid>/io is only readable while the process lives"
@@ -1867,13 +1933,32 @@ module BenchM9
     # the scenario has no bridge measurement (no "0" fabrication).
     def bridge_metric_values(samples)
       samples.map do |sample|
-        source = if sample["bridge"].is_a?(Hash) && (!sample["bridge"]["rpc"].nil? || !sample["bridge"]["procs"].nil?)
-                   sample["bridge"]
-                 elsif sample["fast_path"].is_a?(Hash) && (!sample["fast_path"]["rpc"].nil? || !sample["fast_path"]["procs"].nil?)
-                   sample["fast_path"]
+        source = [sample["bridge"], sample["fast_path"]].find do |candidate|
+          candidate.is_a?(Hash) && (!candidate["rpc"].nil? || !candidate["procs"].nil? || !candidate["reason"].nil?)
+        end
+        rpc = source && source["rpc"]
+        procs = source && source["procs"]
+        reason = if source && source.key?("rpc") && source.key?("procs") && source["reason"]
+                   source["reason"]
+                 elsif rpc.nil? && procs.nil?
+                   "not-sampled"
                  end
-        source ? { "rpc" => source["rpc"], "procs" => source["procs"] } : { "rpc" => nil, "procs" => nil }
+        { "rpc" => rpc, "procs" => procs, "reason" => reason }
       end
+    end
+
+    def metric_reason(sample, metric)
+      return nil if sample[metric].is_a?(Numeric)
+
+      capabilities = Array(sample["capabilities"])
+      entry = capabilities.find { |capability| capability.is_a?(Hash) && capability["metric"] == metric }
+      if entry.nil? && metric.start_with?("cpu_")
+        entry = capabilities.find { |capability| capability.is_a?(Hash) && capability["metric"] == "cpu_total_s" }
+      end
+      return entry["reason"] if entry
+
+      unmeasured = Array(sample["unmeasured"]).find { |item| item.is_a?(Hash) && item["metric"] == metric }
+      unmeasured && unmeasured["reason"]
     end
 
     def resource_values(samples)
@@ -1888,6 +1973,12 @@ module BenchM9
         "write_bytes" => samples.map { |sample| sample["write_bytes"] },
         "bridge_rpc" => bridge.map { |entry| entry["rpc"] },
         "bridge_procs" => bridge.map { |entry| entry["procs"] },
+        "bridge_rpc_reason" => bridge.map { |entry| entry["rpc"].nil? ? entry["reason"] : nil },
+        "bridge_procs_reason" => bridge.map { |entry| entry["procs"].nil? ? entry["reason"] : nil },
+        "cpu_user_reason" => samples.map { |sample| metric_reason(sample, "cpu_user_s") },
+        "cpu_system_reason" => samples.map { |sample| metric_reason(sample, "cpu_system_s") },
+        "rss_reason" => samples.map { |sample| metric_reason(sample, "rss_peak_kb") },
+        "read_reason" => samples.map { |sample| metric_reason(sample, "read_bytes") },
       }
       # S5l records the first lock's bridge separately; expose it so the
       # first-vs-second lock shape is visible without guessing.
@@ -1920,7 +2011,7 @@ module BenchM9
 
     def bridge_stats(stderr)
       match = stderr.match(/bridge: procs=(\d+) rpc=(\d+)/)
-      return { "procs" => nil, "rpc" => nil } unless match
+      return { "procs" => nil, "rpc" => nil, "reason" => "not-sampled" } unless match
 
       { "procs" => match[1].to_i, "rpc" => match[2].to_i }
     end
@@ -2153,6 +2244,7 @@ module BenchM9
         sample["abi_before"] = abi_before
         sample["abi_after"] = tampered_record["abi"]["ruby_api_version"]
         sample["fast_path"] = fast_path_report(miss["stderr"])
+        sample["store_level_abi"] = BenchM9.abi_tamper_observation(sample["fast_path"])
         sample["restored_fast_path"] = fast_path_report(restored["stderr"]).merge(bridge_stats(restored["stderr"]))
         sample["miss_exit_code"] = miss["exit_code"]
         sample["compat_exit_code"] = compat["exit_code"]
@@ -2226,7 +2318,9 @@ module BenchM9
                   samples.map { |sample| sample["compat_exit_code"] }.inspect),
       ]
       assertions.concat(resource_assertions("S5abi", samples))
-      scenario_result(scenario, samples: samples, assertions: assertions, values: resource_values(samples))
+      values = resource_values(samples)
+      values["store_level_abi_reachable"] = samples.map { |sample| sample.dig("store_level_abi", "store_level_reachable") }
+      scenario_result(scenario, samples: samples, assertions: assertions, values: values)
     end
 
     def scenario_result(scenario, samples:, assertions:, values: {}, unmeasured: [], notes: [])
