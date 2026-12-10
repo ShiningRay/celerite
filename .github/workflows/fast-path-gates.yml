@@ -37,7 +37,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -187,7 +187,7 @@ jobs:
             git worktree remove --force "$CELERITE_OLD_WORKTREE"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: fast-path-${{ matrix.os }}-ruby-${{ matrix.ruby }}-bundler-${{ matrix.bundler_ref }}

@@ -12,7 +12,7 @@ jobs:
       matrix:
         crystal: ["1.21.1", "1.22.1"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: ${{ matrix.crystal }}
@@ -36,7 +36,7 @@ jobs:
       matrix:
         bundler_ref: ["4.0.24", "2.7.2"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -55,7 +55,7 @@ jobs:
   upstream-specs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -68,7 +68,7 @@ jobs:
         run: shards build
       - name: Upstream lockfile spec family
         run: script/upstream-specs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: upstream-spec-report
           path: docs/compat-matrix/generated/upstream-lockfile-*.md
@@ -86,7 +86,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -98,7 +98,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Build platform gem (includes install smoke)
         run: script/gem
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: celerite-gem-${{ matrix.os }}
           path: pkg/*.gem
