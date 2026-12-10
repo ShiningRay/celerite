@@ -14,8 +14,8 @@ or re-declared.
 
 `docs/roadmap.md:184` records a known gap: under the 2.7.2 profile,
 `S5d.zero_rpc` / `S5d.zero_ruby_processes` still measure `procs=1 rpc=9`, while
-the 4.0.24 profile measures `procs=0 rpc=0`. Which input makes the fast path
-miss, and can it be supplied under 2.7.2?
+the 4.0.24 profile measures `procs=0 rpc=0` (未验证 here). Which input makes
+the fast path miss, and can it be supplied under 2.7.2?
 
 ## Reproduction
 
@@ -26,7 +26,7 @@ ruby script/bench_m9.rb --runs 1 --bundler-ref 2.7.2
 ```
 
 `CELERITE_FAST_PATH_DEBUG=1` was exported for the whole harness so the child
-installs inherit it. `run_s5d` (`script/bench_m9.rb:2513-2530`) does not attach
+installs inherit it. `run_s5d` (`script/bench_m9.rb:2518-2535`) does not attach
 `fast_path` to its sample (unlike S5f/S6d), so the trace below is read from the
 per-run stderr logs, not from the report's `fast_path` field.
 
@@ -67,6 +67,13 @@ is 15 lines: `PLATFORMS x64-mingw-ucrt`, `BUNDLED WITH 2.7.2`, and **no
 `CHECKSUMS` section**. `vendor/cache/hello-1.0.0.gem` and
 `vendor/cache/hello_dep-1.0.0.gem` exist (4096 bytes each).
 
+Note on the `digest=` values: the fast-path record identity is derived from the
+project root (`src/celerite/fast_path_store.cr:243-245`,
+`project_digest = SHA256(File.expand_path(project_root))`), so digests differ
+between export directories (S5d, S6d, S5a and S5l each ran in their own scratch
+tree). Different digest values across this document are path-dependent, not a
+contradiction.
+
 ## Root cause
 
 The miss is the app-cache checksum gate, reached only after every shared trust
@@ -78,7 +85,7 @@ gate has passed:
    (`fast-path: lock hit (digest=396e6304bc11)`, `procs=0 rpc=0`).
 2. `InstallFastPath.attempt` (`src/celerite/install_fast_path.cr:224-228`)
    calls `app_cache_incomplete_reason` whenever `vendor/cache` exists.
-   `build_hello_app` always creates it (`script/bench_m9.rb:1586,1614-1615`)
+   `build_hello_app` always creates it (`script/bench_m9.rb:1591,1619-1620`)
    and S5d never drops it (unlike S5p/S5s/S6d/S5a).
 3. `app_cache_incomplete_reason` (`src/celerite/install_fast_path.cr:571-605`)
    requires a lockfile checksum entry for every GEM spec:
@@ -113,10 +120,14 @@ record machinery hit the install fast path:
 The gate's stated invariant (`src/celerite/install_fast_path.cr:562-570`) is
 that every GEM spec's `.gem` is present and its SHA-256 matches the lockfile
 `CHECKSUMS`, so "a tampered or missing package can never be masked by a hit";
-on the 4.0.24 path the installer still raises exit 37 for a tampered archive.
-A 2.7 lock contains no such digests, and no other authoritative digest of the
-`.gem` archive is available: installed gemspecs do not record the archive
-digest, and Bundler 2.7.2 never writes a `CHECKSUMS` section.
+on the 4.0.24 path the installer still raises exit 37 for a tampered archive
+(未验证: not re-measured in this evidence run). A 2.7 lock contains no such
+digests, and no other authoritative digest of the `.gem` archive is available:
+installed gemspecs do not record the archive digest, and Bundler 2.7.2 does not
+write a `CHECKSUMS` section under its default settings (its lockfile generator
+only adds one when `definition.locked_checksums` is set; the
+`lockfile_checksums` feature flag is off by default in 2.x, and a lock that
+already has `CHECKSUMS` is still parsed).
 
 Relaxing the gate when the section is absent would let a hit mask a tampered
 cache - a silent downgrade of the guarantee, which the task boundary forbids.
@@ -138,8 +149,9 @@ format change), not a repair of a defect; it is out of scope here.
 - S5 under 2.7.2 also misses for the same reason (its assertions do not require
   zero processes), and S7.checksum_rejected is the checksum-axis twin.
 - S5l/S5lf (lock), S5a and S6d (vendor/cache dropped) are unaffected.
-- The 4.0.24 default profile still measures `procs=0 rpc=0`; install output and
-  the installed tree are unchanged in every case - only the fallback Ruby
+- The 4.0.24 default profile still measures `procs=0 rpc=0` (未验证: not
+  re-measured in this evidence run); install output and the installed tree are
+  unchanged in every case - only the fallback Ruby
   process/RPC counter differs.
 
 ## Verification
