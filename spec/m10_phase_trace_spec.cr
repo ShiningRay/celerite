@@ -70,6 +70,24 @@ describe "CELERITE_PHASE_TRACE" do
     end
   end
 
+  # task-734: the list used to be a %w[...] literal with inline comments, and
+  # %w has no comment syntax -- "#", "the", "switch" and every other prose word
+  # became an element. Only switch names belong here.
+  it "contains switch names only, never words from its comments" do
+    ignored = Celerite::Bridge::EvaluationCache::IGNORED_ENVIRONMENT
+    ignored.each do |name|
+      name.should match(/\ACELERITE_[A-Z0-9_]+\z/)
+    end
+    %w[
+      CELERITE_FAST_PATH CELERITE_FAST_PATH_DEBUG CELERITE_EVAL_DEBUG
+      CELERITE_EVAL_CACHE CELERITE_BRIDGE_STATS CELERITE_BRIDGE_TRACE
+      CELERITE_PHASE_TRACE CELERITE_PLAN_CACHE CELERITE_PLAN_CACHE_DEBUG
+      CELERITE_BRIDGE_SERVER
+    ].each { |name| ignored.should contain(name) }
+    ignored.should_not contain("#")
+    ignored.should_not contain("the")
+  end
+
   it "keeps stderr silent by default and prints parseable phases when enabled" do
     path = CeleriteSpec.binary_path
     pending!("#{path} is not built") unless File.file?(path)

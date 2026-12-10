@@ -282,29 +282,31 @@ module Celerite
       # setting must keep answering with another: `CELERITE_FAST_PATH` is
       # turned on *after* the run that records the entry (S8c), and a
       # diagnostics switch must not invalidate a cache it only decorates.
-      IGNORED_ENVIRONMENT = %w[
-        CELERITE_FAST_PATH
-        CELERITE_FAST_PATH_DEBUG
-        CELERITE_EVAL_DEBUG
+      IGNORED_ENVIRONMENT = [
+        # Fast-path switches are turned on *after* the run that records the
+        # entry (S8c): they must not invalidate a cache they only gate.
+        "CELERITE_FAST_PATH",
+        "CELERITE_FAST_PATH_DEBUG",
+        "CELERITE_EVAL_DEBUG",
         # Default-on (task-622): the switch only gates celerite's own
         # persistence. Unset, `1`, `true` and the empty string all mean the
         # same thing to the evaluator, so a writer/reader pair that spells it
         # differently must still agree on the fingerprint.
-        CELERITE_EVAL_CACHE
-        CELERITE_BRIDGE_STATS
-        # M10 measurement switch: it only adds per-RPC timing lines on stderr,
-        # so a traced run must keep answering from an untraced entry (and the
-        # other way round).
-        CELERITE_BRIDGE_TRACE
-        CELERITE_PHASE_TRACE
+        "CELERITE_EVAL_CACHE",
+        "CELERITE_BRIDGE_STATS",
+        # M10 measurement switches: they only add per-RPC timing lines on
+        # stderr, so a traced run must keep answering from an untraced entry
+        # (and the other way round).
+        "CELERITE_BRIDGE_TRACE",
+        "CELERITE_PHASE_TRACE",
         # Plan-cache switches only change celerite's post-evaluation reuse and
         # diagnostics; Bundler cannot observe them.
-        CELERITE_PLAN_CACHE
-        CELERITE_PLAN_CACHE_DEBUG
+        "CELERITE_PLAN_CACHE",
+        "CELERITE_PLAN_CACHE_DEBUG",
         # Transport selection only: changing the server script cannot change
         # the Gemfile evaluation or RuntimeFacts. Ignoring it also lets a
         # verified no-Ruby hit succeed when the server is unreachable.
-        CELERITE_BRIDGE_SERVER
+        "CELERITE_BRIDGE_SERVER",
       ]
 
       # Public for the S8c fast path: it reads a persisted entry without going
