@@ -184,7 +184,7 @@ describe "M7 doctor subcommand surface" do
       begin
         File.symlink("missing-target", link)
       rescue ex
-        pending "host cannot create symlinks: #{ex.message}"
+        pending! "host cannot create symlinks: #{ex.message}"
       end
       code, stdout, stderr = run_cli(["doctor"])
       code.should eq(0)

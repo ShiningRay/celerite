@@ -227,7 +227,7 @@ describe Celerite::LegacyIndex do
   it "streams the full rubygems.org specs.4.8.gz (1,777,227 entries)" do
     path = real_legacy_index_path
     if path.nil?
-      pending "real specs.4.8.gz not found; set CELERITE_REAL_LEGACY_INDEX to run this check"
+      pending! "real specs.4.8.gz not found; set CELERITE_REAL_LEGACY_INDEX to run this check"
     else
       started = Time.instant
       count = 0
