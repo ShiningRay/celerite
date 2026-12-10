@@ -126,6 +126,6 @@ task-740 评估方案（七节）已落档为 `docs/roadmap-evidence/M10-plan.md
 - 前置处置 (b)+(c)：放宽 `docs/roadmap.md:188`「仅在 M8/M9 后」前置，先做 K4 spike；叠加 K4.0＝`installed_specs` 内部分解作前置。M8/M9 收口并行、不阻塞 K4。
 - 重开本节「不进入 K4」裁定（上列三条理由保留：上界≠可得收益、compat 0.282<0.3、M8/M9 未完成）。重开理由：① M5 上界不覆盖 candidate-fetch（最大段 50.4% 为 Crystal 原生，嵌入不消除）；② 同会话上界重算 (429.0+788.3)/1564.4≈77.8%（实测）/84.8%（含推导），远超 0.282，推翻「上界不足」依据；③ `:193` 机理未评估是 task-730 自认缺口，spike 正是补此缺口。
 - K4 单热点：`installed_specs`（476.8 ms、最大 Ruby 侧 op、已批量、映射 `docs/roadmap.md:192`「安装计划」）。落选 `plugin_gemfile_eval`（294.2 ms、插件/动态 DSL 变异大、对齐弱）。
-- 排期：K4.0→K4.1→K4.2→K4.3→K4.4→(K5∥K6)→K7；关键路径 96–184 h；总 K4–K7 120–224 h（对齐 §5 `:77`）。
+- 排期：K4.0→K4.1→K4.2→K4.3→K4.4→(K5∥K6)→K7；关键路径 100–192 h；总 K4–K7 124–232 h（细化任务表为准，§5 `:72` 粗估 K4 40–80 h 已作废；原 §5 `:77` 口径 120–224 h 被取代）。
 - 本机不可做项：真实双 ABI（仅 Ruby 4.0.6 一套 ABI）、YJIT（built without YJIT support）、跨平台打包（Linux/macOS/clang/MSVC）→CI 腿，不本机硬做。
 - `docs/roadmap.md:192-195` 保持未勾；M10 仍「部分评估」，不写「完成」或「评估后否决」。
