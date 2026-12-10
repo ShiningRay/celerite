@@ -18,6 +18,7 @@ m9-bench-out/
 .tmp-*/
 .tmp-*
 .t/
+.rsrs-bak/
 
 # task-739 保留的本机证据工件（不入库，仅留存磁盘）
 cs383-full.log
