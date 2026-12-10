@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 ShiningRay
+# SPDX-License-Identifier: MIT
+
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Security vulnerability
+    url: https://github.com/ShiningRay/celerite/security/advisories/new
+    about: Report vulnerabilities privately — never in a public issue. / 漏洞请走私密公告。
+  - name: 💬 Questions & ideas
+    url: https://github.com/ShiningRay/celerite/discussions
+    about: Ask usage questions or discuss designs here. / 使用问题与设计讨论。
+  - name: 📖 Documentation
+    url: https://github.com/ShiningRay/celerite/blob/main/docs/architecture.md
+    about: Read the architecture and compatibility docs before proposing changes. / 改动前请先读架构与兼容性文档。

@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 ShiningRay
+# SPDX-License-Identifier: MIT
+
+name: Bug report
+description: Something behaves differently from the reference Bundler or crashes.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For behavior differences, please include the reference
+        Bundler version so we can reproduce both sides.
+  - type: input
+    id: version
+    attributes:
+      label: Celerite version / commit
+      placeholder: "0.1.0 (or `celerite --version` output / commit sha)"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: "Windows 11 x64 / Ubuntu 24.04 x86_64 / macOS 15 arm64"
+    validations:
+      required: true
+  - type: input
+    id: ruby
+    attributes:
+      label: Ruby and reference Bundler version (if the compatibility boundary is involved)
+      placeholder: "Ruby 4.0.6, Bundler 4.0.24"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands from a clean directory.
+      placeholder: |
+        1. `cd $(mktemp -d)`
+        2. write Gemfile ...
+        3. run `celerite install`
+    validations:
+      required: true
+  - type: textarea
+    id: manifests
+    attributes:
+      label: Gemfile / Gemfile.lock (or a minimal excerpt)
+      render: ruby
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual
+      description: Include the full output and the exit code for both Celerite and the reference Bundler when comparing.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / backtrace
+      render: text
