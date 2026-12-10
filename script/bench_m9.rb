@@ -1209,6 +1209,11 @@ module BenchM9
   # Windows --runs 1) showed the native no-change install hitting the fast
   # path (hit=true, procs=0, rpc=0, digest=73c6c8891162) instead of failing
   # closed; the declaration now follows that measurement.
+  # task-732: the S5d/S5f install miss is the app-cache checksum gate
+  # (src/celerite/install_fast_path.cr:588): a 2.7 lock has no CHECKSUMS, so
+  # the vendor/cache archives cannot be verified and the gate fails closed.
+  # S6d/S5a hit only because they drop vendor/cache first. Root cause and
+  # impact: docs/roadmap-evidence/M8-l168-bundler-272-fast-path.md.
   TWO_SEVEN_FAST_PATH_REASON = "2.7 lock has no CHECKSUMS: fast path fails closed by design"
   TWO_SEVEN_CHECKSUM_REASON = "2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected"
   TWO_SEVEN_KNOWN_GAPS = %w[
