@@ -64,7 +64,9 @@ shim="$smoke/bin/celerite"
 [ -f "$shim" ] || shim="$shim.bat" # Windows gem wrappers
 [ -f "$shim" ] || { echo "gem install produced no executable" >&2; exit 2; }
 
-out="$(env GEM_HOME="$smoke" GEM_PATH="$smoke" "$shim" version)"
+# The shim prefers a caller-exported CELERITE_PROFILE_BUNDLER_VERSION over the
+# installed Bundler it detects, so pin it to the gem version for the smoke.
+out="$(env GEM_HOME="$smoke" GEM_PATH="$smoke" CELERITE_PROFILE_BUNDLER_VERSION="$version" "$shim" version)"
 echo "$out" | grep -q "$version" || {
   echo "gem smoke failed: installed shim reported: $out" >&2
   exit 2

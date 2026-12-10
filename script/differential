@@ -303,7 +303,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   # product difference. Any stub that yields no commit now aborts the run.
   if [ -f "$fixture_dir/git-init" ]; then
     staging="$(mktemp -d "$work/gitstage.XXXXXX")"
-    staging_win="$(cygpath -w "$staging")"
+    staging_win="$(cygpath -w "$staging" 2>/dev/null || echo "$staging")"
     # `|| [ -n "$rel" ]` also processes a final manifest line that lacks a
     # trailing newline; without it that entry is silently skipped and the
     # stub never reaches the validation below.
@@ -628,7 +628,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
     if command -v sha256sum >/dev/null 2>&1; then
       sha256sum "$1" | awk '{print $1}'
     else
-      ruby -rdigest -e 'print Digest::SHA256.file(ARGV[0]).hexdigest' "$(cygpath -w "$1")"
+      ruby -rdigest -e 'print Digest::SHA256.file(ARGV[0]).hexdigest' "$(cygpath -w "$1" 2>/dev/null || echo "$1")"
     fi
   }
   if [ -f "$fixture_dir/file-same-bytes" ]; then
