@@ -257,3 +257,83 @@ $ echo $?
 - M3 的 per-op request/response 字节未测得（trace 不输出），只有整轮合计。
 - 2.7.2 profile 只测了 no-change compat 形态，未覆盖它的 6 项 known_gap 断言。
 - 未做 M4/M5；不判 M5 阈值，不判 K4–K7，不代表 M10 完成。
+
+## task-724
+
+任务：task-724（工部尚书 gongbu-t724），M10 的 T4「M4 阶段分解 + M5 上界计算」。本机 Windows x64-mingw-ucrt，Ruby 4.0.6；测量时工作树基于 HEAD `d201348`，未提交改动为本任务的 `src/celerite/phase_trace.cr`、若干插桩文件与 `script/spike_m10.rb`（JSON conditions 记 `git_dirty=true`）。本节不是 M10 验收，不启动 K4–K7。
+
+### 定义出处与口径
+
+- M4 定义原文 [`M10-decision.md:60`](M10-decision.md)：把 wall 拆成装具与进程启动、Gemfile 求值/指纹、候选获取、解析、安装计划、bridge 握手、I/O 写入七段，给出绝对值与占比。
+- M5 定义原文 [`M10-decision.md:61`](M10-decision.md)：`(spawn + handshake) / wall`，是嵌入收益的上界；只有它能证明「边界是主瓶颈」，且须与 M1–M4 同条件。本节不据 M5 写结论，只出数字与判定表。
+- M4 开关：`CELERITE_PHASE_TRACE`，语义与 `CELERITE_BRIDGE_TRACE` 一致（未设/空串/`"0"` 关，其余开）；默认关且零输出。每段打印一行 `celerite-phase: <name> <elapsed_ms>`（毫秒三位小数）到 stderr 并 flush。
+- M4 命令：`ruby script/spike_m10.rb --mode m4 --runs 5 --output .tmp-scratch/m4.json`；形态为 no-change install 的 compat 形态（`CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0`）加 `CELERITE_PHASE_TRACE=1`；每次都是独立新种子目录（seeded hello app），N=5 取中位。
+- `wall_external`：spike 侧用 `Process.clock_gettime` 包住整条命令；`wall_in_process`：PhaseTrace 内部 Σ段 + finalize + unaccounted；`process_boundary` = 二者差（推导值，含进程启动与退出收尾）。
+- `unaccounted` = wall_external − Σ内部段 − finalize。它是推导值非实测值，含进程启动（PhaseTrace 加载前）与收尾。
+- M5 命令：`ruby script/spike_m10.rb --mode m5 --runs 5 --output .tmp-scratch/m5.json`；分子 = 首 RPC 返回时延（`first_rpc_ms`，spawn 前 t0 到首行到达），它含 Ruby 启动、setup 加载与握手，不等于纯 spawn；wall 取同条件同轮次样本中位。
+- 判定口径（已定）：`ratio >= 0.3` 且绝对值 `>= 100 ms`，两条件缺一不可；敏感性同时给 0.2/0.3/0.5 三档。仅 compat 与 exec-bridge 形态适用；hit 形态 0 RPC，不适用。
+
+### M4 实测（N=5 中位，compat 形态，5/5 有效 exit 0）
+
+| 阶段 | ms | 占 external wall | 来源 / 说明 |
+| --- | ---: | ---: | --- |
+| 装具与进程启动 | — | — | 无法在进程内自测（PhaseTrace 加载前）；只能从 process_boundary 推导 |
+| gemfile-eval | 80.0 | 5.1% | PhaseTrace（首 RPC 归入 bridge-handshake） |
+| candidate-fetch | 788.3 | 50.4% | PhaseTrace（index 取候选） |
+| resolution | 1.4 | 0.1% | PhaseTrace（除 candidate-fetch 外的求解时间） |
+| install-plan | 0.4 | 0.0% | PhaseTrace |
+| bridge-handshake | 429.0 | 27.4% | PhaseTrace（bridge spawn + 首 RPC 返回） |
+| io-write | 0.1 | 0.0% | PhaseTrace（本轮无变更写入） |
+| finalize | 0.9 | — | PhaseTrace 收尾 |
+| unaccounted（推导） | 264.3 | — | wall_external − Σ内部段 − finalize |
+
+- wall_external = 1564.4 ms；wall_in_process = 1454.8 ms；process_boundary = 109.5 ms（推导）；Σ内部段 = 1299.2 ms；unaccounted_in_process = 154.8 ms。
+- 合并段说明：本轮 candidate-fetch 与 resolution 实测可分离（788.3 / 1.4）；但在 solve_batch 路径上二者由一次 RPC 完成、不可分，届时并入 resolution。没有拆假数字。
+- 七段中第一段无法进程内自测，不伪造；process_boundary 只是上界性的推导值，不能把它全归于启动。
+
+### M5 实测（N=5 中位）
+
+| 形态 | 有效 | 分子 ms | wall ms | ratio | 绝对值 ms | ratio>=0.3 | 绝对>=100ms | 两条件 |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| exec-bridge | 5/5 | 341.7 | 710.8 | 0.481 | 341.7 | 是 | 是 | 通过 |
+| compat | 5/5 | 368.1 | 1303.8 | 0.282 | 368.1 | 否 | 是 | 不通过（ratio 不足） |
+| hit | 5/5 | — | 234.1 | — | — | — | — | 不适用（0 RPC） |
+
+敏感性（绝对值固定 100 ms，两条件）：
+
+| 形态 | ratio>=0.2 | ratio>=0.3 | ratio>=0.5 |
+| --- | --- | --- | --- |
+| exec-bridge | 通过 | 通过 | 不通过 |
+| compat | 通过 | 不通过 | 不通过 |
+| hit | 不适用 | 不适用 | 不适用 |
+
+- 分子含 Ruby 启动 + setup 加载 + 握手，不等于纯 spawn；不据 M5 写「独立进程边界是主要瓶颈」类结论，结论留给裁定。
+
+### 能支撑
+
+- M4：本机 compat 形态下，可归因的内部段以 candidate-fetch（约 50%）与 bridge-handshake（约 27%）为主，gemfile-eval 约 5%。
+- M5：exec-bridge 形态两条件皆满足（0.481 / 341.7 ms）；compat 形态绝对值满足（368.1 ms）但比值 0.282 < 0.3，按两条件口径不通过。
+
+### 不能支撑
+
+- 不能说明七段完整（第一段未进程内实测，unaccounted 未分解）。
+- 不能说明 M5 比值在 Linux/macOS 或其他轮次同样成立。
+- 不能据此判 K4–K7 或 M10 完成。
+
+### 实现与门禁
+
+- 新增 opt-in `CELERITE_PHASE_TRACE`（`src/celerite/phase_trace.cr`）：默认关；未设时 stdout/stderr/退出码不变（spec 覆盖）；无新增依赖。
+- 新增 `spec/m10_phase_trace_spec.cr`（3 examples）：开关语义（未设/空串/`"0"` 关，其余开）与默认零影响。父 `d201348` 干净导出树上原文红：
+  `In spec\m10_phase_trace_spec.cr:52:33 ... Error: undefined constant Celerite::PhaseTrace`（exit 1）；子树绿：3 examples, 0 failures。
+- 相关套件：`crystal spec spec/m10_phase_trace_spec.cr spec/m10_bridge_trace_spec.cr` → 6 examples, 0 failures。
+- `crystal tool format --check src spec`：exit 0。
+- `ruby script/compat-claims-index --check`：`compat-claims: 320 claims, index up to date`（未改 claims 索引）。
+- `git diff --check`：空。
+
+### 未验证 / 未做
+
+- 只测 Windows 宿主；未测 Linux、macOS。
+- 每形态 N=5 单会话，未隔离后台负载，未做统计检验。
+- per-op 字节未测得（trace 只有 op 与耗时）。
+- 七段中 unaccounted 的构成未分解（进程启动、退出收尾与未打点路径混在一起）。
+- 未跑全量 `crystal spec`；只跑上述相关套件。

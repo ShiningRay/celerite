@@ -1144,6 +1144,10 @@ module Celerite
     end
 
     private def index_specs_for(name : String) : Array(Resolver::IndexSpec)
+      PhaseTrace.measure("candidate-fetch") { index_specs_for_impl(name) }
+    end
+
+    private def index_specs_for_impl(name : String) : Array(Resolver::IndexSpec)
       local = local_index_specs(name)
       if @local_only
         # `local_only!` sources know nothing beyond the gems installed for this
@@ -2093,6 +2097,10 @@ module Celerite
     # ------------------------------------------------------------------
 
     def resolve!(reuse : Bool = false, verify_locked_compat : Bool = false) : Array(ResolvedSpec)
+      PhaseTrace.measure("resolution") { resolve_impl!(reuse, verify_locked_compat) }
+    end
+
+    private def resolve_impl!(reuse : Bool = false, verify_locked_compat : Bool = false) : Array(ResolvedSpec)
       @resolved = true
       deps = top_level_deps
       # `definition.rb:190-203`: `--local` never enables remote sources, so a

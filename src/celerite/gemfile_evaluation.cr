@@ -44,7 +44,9 @@ module Celerite
       # is what turns "one command, one evaluation" into "one command, one
       # request" even when the call sites need different slices.
       bridge = client || Bridge::Client.shared
-      bridge.evaluate_batch(path, ["fingerprint", "gemspecs"])
+      PhaseTrace.measure("gemfile-eval") do
+        bridge.evaluate_batch(path, ["fingerprint", "gemspecs"])
+      end
     end
 
     # The evaluation every command consumes.

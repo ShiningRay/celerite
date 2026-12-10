@@ -8,9 +8,10 @@
 # them. M1 runs the four-layer Ruby startup baseline. M2/M3 consume the
 # opt-in bridge trace in src/celerite/bridge/client.cr
 # (`CELERITE_BRIDGE_TRACE=1` writes one `celerite-trace: <op> <elapsed_ms>`
-# line per RPC to stderr). M4/M5 stay declared with their documented inputs,
-# metrics and owners so later slices fill in the measurement instead of
-# redefining it.
+# line per RPC to stderr). M4 consumes the opt-in phase trace
+# (`CELERITE_PHASE_TRACE=1` writes `celerite-phase: <name> <elapsed_ms>`
+# lines to stderr) and M5 divides the first-RPC latency by the same-round
+# wall.
 #
 # The collector and the hello-app fixture are reused from
 # script/bench_m9.rb (its CLI entry is guarded by
@@ -19,8 +20,8 @@
 # elsewhere. A metric the host cannot sample stays nil ("unmeasured"); zero
 # is never fabricated.
 #
-# M2/M3 are measurement only: this script does not decide M10/K4-K7 and does
-# not apply a threshold to M5.
+# M2-M5 are measurement only: this script does not decide M10/K4-K7 and
+# does not conclude which phase is the main bottleneck.
 
 require "fileutils"
 require "json"
@@ -42,6 +43,14 @@ module SpikeM10
   MEDIAN_METRICS = %w[wall_s cpu_user_s cpu_system_s rss_peak_kb read_bytes write_bytes].freeze
   M2_METRICS = %w[wall_ms spawn_ms first_rpc_ms handshake_ms first_rpc_elapsed_ms rpc_count].freeze
   M3_METRICS = %w[op count_per_run median_ms min_ms max_ms share].freeze
+  M4_SEGMENTS = %w[gemfile-eval candidate-fetch resolution install-plan bridge-handshake io-write].freeze
+  M4_DERIVED = %w[finalize unaccounted].freeze
+  M5_FORMS = %w[exec-bridge compat hit].freeze
+  M5_RATIO_THRESHOLD = 0.3
+  M5_ABSOLUTE_THRESHOLD_MS = 100.0
+  M5_SENSITIVITY = [0.2, 0.3, 0.5].freeze
+  PHASE_LINE_PATTERN = /\Acelerite-phase: (\S+) (-?[0-9.]+)\z/
+  PHASE_NOTE_PREFIX = "celerite-phase-note:"
   BRIDGE_TRACE_PATTERN = /\Acelerite-trace: (\S+) ([0-9.]+)\z/
   BRIDGE_STATS_PATTERN = /bridge: procs=(\d+) rpc=(\d+) req_bytes=(\d+) resp_bytes=(\d+)/
 
@@ -112,8 +121,10 @@ module SpikeM10
       "formula" => "(spawn + handshake) / wall",
       "inputs" => ["M1", "M2", "M4"],
       "threshold" => {
-        "status" => "pending adjudication",
-        "note" => "M10-decision.md:77 states no threshold; task-704 proposed ratio >= 0.3 and absolute >= 100 ms, which needs the lead's decision before a pass/fail can be emitted.",
+        "status" => "decided (task-724)",
+        "criteria" => "ratio >= 0.3 AND absolute >= 100 ms; both are required",
+        "sensitivity" => [0.2, 0.3, 0.5],
+        "note" => "M10-decision.md:77 states no threshold; the lead fixed the two-condition criterion for task-724. The ratio alone is not a pass.",
       },
     },
   }.freeze
@@ -202,8 +213,10 @@ module SpikeM10
           when "m2" then ["M2"]
           when "m3" then ["M3"]
           when "m2m3", "m2+m3", "m3m2", "m3+m2" then ["M2", "M3"]
+          when "m4" then ["M4"]
+          when "m5" then ["M5"]
           else
-            raise ArgumentError, "--mode must be m1, m2, m3 or m2m3"
+            raise ArgumentError, "--mode must be m1, m2, m3, m4, m5 or m2m3"
           end
       when "--dry-run"
         options[:dry_run] = true
@@ -244,11 +257,12 @@ module SpikeM10
     <<~TEXT
       Usage: ruby script/spike_m10.rb [options]
 
-      M10 M1-M5 measurement spike. M1, M2 and M3 are runnable; M4/M5 are declared.
+      M10 M1-M5 measurement spike. M1-M5 are runnable; M4 needs the binary
+      built with the CELERITE_PHASE_TRACE instrumentation.
       Layer definitions are quoted from docs/roadmap-evidence/M10-decision.md:57-61.
 
         --layer LIST      layers to run or select: M1,M2,M3,M4,M5 (default M1)
-        --mode MODE       alias for --layer: m1, m2, m3 or m2m3
+        --mode MODE       alias for --layer: m1, m2, m3, m4, m5 or m2m3
         --dry-run         print the plan/schema for the selected layers, run nothing
         --runs N          measured samples per layer (default #{DEFAULT_RUNS}; minimum #{MIN_RUNS}, median)
         --warmup N        discarded warmup samples per M1 layer (default #{DEFAULT_WARMUP}; M2/M3 use fresh dirs)
@@ -268,11 +282,14 @@ module SpikeM10
 
       M2 forms (M10-decision.md:58; task-704 correction): exec-bridge, compat
       (FAST_PATH=0 EVAL_CACHE=0), hit (default, 0 RPC). M3 profiles: 4.0.24
-      (default) and 2.7.2 when its reference Bundler lib resolves.
+      (default) and 2.7.2 when its reference Bundler lib resolves. M4 runs the
+      compat form with CELERITE_PHASE_TRACE=1 (the phase trace is off and
+      silent by default). M5 = first-RPC latency / same-round wall for the
+      compat and exec-bridge forms; the hit form performs 0 RPC and is not
+      applicable. The pass criterion is ratio >= 0.3 AND absolute >= 100 ms.
 
-      Exit codes: 0 all selected layers measured and valid; 1 an M1/M2/M3
-      sample invalid; 2 argument error; 3 a selected M4/M5 layer is not
-      implemented yet.
+      Exit codes: 0 all selected layers measured and valid; 1 a sample
+      invalid; 2 argument error; 3 a selected layer is not implemented.
     TEXT
   end
 
@@ -297,17 +314,22 @@ module SpikeM10
     layers = {}
     m2 = nil
     m3 = nil
-    if (options[:layers] & %w[M2 M3]).any?
-      m2, m3 = measure_m2_m3(options,
-                            want_m2: options[:layers].include?("M2"),
-                            want_m3: options[:layers].include?("M3"))
+    m5 = nil
+    if (options[:layers] & %w[M2 M3 M5]).any?
+      m2, m3, m5 = measure_m2_m3_m5(options,
+                                   want_m2: options[:layers].include?("M2"),
+                                   want_m3: options[:layers].include?("M3"),
+                                   want_m5: options[:layers].include?("M5"))
     end
+    m4 = options[:layers].include?("M4") ? measure_m4(options) : nil
     options[:layers].each do |id|
       layers[id] =
         case id
         when "M1" then measure_m1(options, collector)
         when "M2" then m2
         when "M3" then m3
+        when "M4" then m4
+        when "M5" then m5
         else plan_of(id)
         end
     end
@@ -347,6 +369,8 @@ module SpikeM10
           }
         when "M2" then m2_plan
         when "M3" then m3_plan
+        when "M4" then m4_plan
+        when "M5" then m5_plan
         else plan_of(id)
         end
     end
@@ -393,6 +417,35 @@ module SpikeM10
       "form" => "compat (CELERITE_FAST_PATH=0 CELERITE_EVAL_CACHE=0)",
       "op_schema" => M3_METRICS,
       "sources" => ["CELERITE_BRIDGE_TRACE stderr lines (op + elapsed_ms)", "CELERITE_BRIDGE_STATS totals (request/response bytes)"],
+    }
+  end
+
+  def self.m4_plan
+    {
+      "id" => "M4",
+      "name" => "phase decomposition",
+      "status" => "planned",
+      "definition" => LAYER_PLANS["M4"]["definition"],
+      "stages" => LAYER_PLANS["M4"]["stages"],
+      "switch" => "CELERITE_PHASE_TRACE=1 (off and silent when unset, empty or \"0\")",
+      "form" => "no-change install, compat form (FAST_PATH=0 EVAL_CACHE=0)",
+      "metrics" => M4_SEGMENTS + M4_DERIVED,
+      "sample_schema" => %w[index exit_code timed_out wall_ms spawn_ms phases notes],
+    }
+  end
+
+  def self.m5_plan
+    {
+      "id" => "M5",
+      "name" => "upper-bound computation",
+      "status" => "planned",
+      "definition" => LAYER_PLANS["M5"]["definition"],
+      "formula" => LAYER_PLANS["M5"]["formula"],
+      "forms" => M5_FORMS,
+      "applicable_forms" => %w[exec-bridge compat],
+      "not_applicable_forms" => %w[hit],
+      "threshold" => LAYER_PLANS["M5"]["threshold"],
+      "metrics" => %w[first_rpc_ms wall_ms ratio absolute_ms],
     }
   end
 
@@ -699,7 +752,7 @@ module SpikeM10
     )
   end
 
-  def self.measure_m2_m3(options, want_m2:, want_m3:)
+  def self.measure_m2_m3_m5(options, want_m2:, want_m3:, want_m5:)
     root = File.join(options[:artifact_dir], "m2m3")
     FileUtils.rm_rf(root)
     FileUtils.mkdir_p(root)
@@ -709,13 +762,17 @@ module SpikeM10
     # observable (the default form hits before the bridge spawns), so M2 and
     # M3 share its samples.
     compat_4024 =
-      if want_m2 || want_m3
+      if want_m2 || want_m3 || want_m5
         measure_install_samples(runner, app_base, root, "compat-4024", options)
       end
 
-    m2 = want_m2 ? m2_report(runner, app_base, root, options, compat_4024) : nil
+    # M2 and M5 share one sampling pass so wall and first-RPC latency
+    # come from the same round under the same conditions.
+    forms = (want_m2 || want_m5) ? sample_m2_forms(runner, app_base, root, options, compat_4024) : nil
+    m2 = want_m2 ? m2_report(forms) : nil
     m3 = want_m3 ? m3_report(app_base, root, options, compat_4024) : nil
-    [m2, m3]
+    m5 = want_m5 ? m5_report(forms) : nil
+    [m2, m3, m5]
   end
 
   def self.measure_install_samples(runner, app_base, root, label, options)
@@ -771,7 +828,7 @@ module SpikeM10
     }
   end
 
-  def self.m2_report(runner, app_base, root, options, compat_samples)
+  def self.sample_m2_forms(runner, app_base, root, options, compat_samples)
     forms = {}
     exec_samples = options[:runs].times.map do |index|
       dir = seeded_sample!(runner, app_base, root, "m2-exec-#{index}")
@@ -783,10 +840,8 @@ module SpikeM10
                           stderr_path: File.join(root, "m2-exec-#{index}.stderr"))
       trace_sample(index, result)
     end
-    forms["exec-bridge"] = m2_form("exec-bridge", exec_samples,
-                                   exec_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"].to_i >= 1 })
-    forms["compat"] = m2_form("compat", compat_samples,
-                              compat_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"].to_i >= 1 })
+    forms["exec-bridge"] = exec_samples
+    forms["compat"] = compat_samples
     hit_samples = options[:runs].times.map do |index|
       dir = seeded_sample!(runner, app_base, root, "m2-hit-#{index}")
       result = run_traced(M2_FORMS.fetch("hit")["argv"].call(runner, dir),
@@ -797,8 +852,22 @@ module SpikeM10
                           stderr_path: File.join(root, "m2-hit-#{index}.stderr"))
       trace_sample(index, result)
     end
-    forms["hit"] = m2_form("hit", hit_samples,
-                          hit_samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"] == 0 })
+    forms["hit"] = hit_samples
+    forms
+  end
+
+  def self.m2_report(samples_by_form)
+    forms = {}
+    M2_FORMS.each_key do |id|
+      samples = samples_by_form.fetch(id)
+      valid =
+        if id == "hit"
+          samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"] == 0 }
+        else
+          samples.all? { |sample| sample["exit_code"] == 0 && !sample["timed_out"] && sample["rpc_count"].to_i >= 1 }
+        end
+      forms[id] = m2_form(id, samples, valid)
+    end
     forms["hit"]["m5_input"] = "degenerate: 0 RPC, so there is no handshake term; an upper bound would be spawn only"
 
     {
@@ -900,6 +969,180 @@ module SpikeM10
     }
   end
 
+  # ---------------------------------------------------------------------------
+  # M4: phase decomposition (CELERITE_PHASE_TRACE)
+  # ---------------------------------------------------------------------------
+
+  def self.parse_phase_report(stderr)
+    phases = {}
+    notes = []
+    stderr.to_s.each_line do |line|
+      text = line.strip
+      if (match = text.match(PHASE_LINE_PATTERN))
+        phases[match[1]] = match[2].to_f
+      elsif text.start_with?(PHASE_NOTE_PREFIX)
+        notes << text
+      end
+    end
+    phases.empty? ? nil : {"phases" => phases, "notes" => notes}
+  end
+
+  def self.m4_valid?(sample)
+    return false unless sample["exit_code"] == 0 && !sample["timed_out"] && sample["phases"]
+
+    (M4_SEGMENTS + M4_DERIVED).all? { |name| sample["phases"].key?(name) }
+  end
+
+  def self.measure_m4(options)
+    root = File.join(options[:artifact_dir], "m4")
+    FileUtils.rm_rf(root)
+    FileUtils.mkdir_p(root)
+    runner, app_base = fixture_runner(File.join(root, "fixture"), options[:sample_ms])
+    samples = options[:runs].times.map do |index|
+      dir = seeded_sample!(runner, app_base, root, "m4-#{index}")
+      env = compat_env(runner, dir).merge("CELERITE_PHASE_TRACE" => "1")
+      stderr_path = File.join(root, "m4-#{index}.stderr")
+      result = run_traced(runner.send(:install_command), chdir: dir, env: env,
+                          timeout_s: options[:timeout_s],
+                          stdout_path: File.join(root, "m4-#{index}.stdout"),
+                          stderr_path: stderr_path)
+      parsed = parse_phase_report(File.file?(stderr_path) ? File.read(stderr_path) : result["stderr_tail"])
+      {
+        "index" => index,
+        "exit_code" => result["exit_code"],
+        "timed_out" => result["timed_out"],
+        "wall_ms" => round3(result["wall_ms"]),
+        "spawn_ms" => round3(result["spawn_ms"]),
+        "phases" => parsed && parsed["phases"].transform_values { |value| round3(value) },
+        "notes" => parsed ? parsed["notes"] : [],
+        "stderr_tail" => result["stderr_tail"],
+      }
+    end
+    m4_report(samples, options)
+  end
+
+  def self.m4_median(samples)
+    usable = samples.select { |sample| sample["phases"] }
+    return nil if usable.empty?
+
+    wall = median_of(usable, "wall_ms")
+    segments = M4_SEGMENTS.to_h do |name|
+      value = median(usable.map { |sample| sample["phases"][name] }.compact.sort)
+      [name, {
+        "ms" => round3(value),
+        "share_of_external_wall" => wall && wall.positive? && value ? round3(value / wall) : nil,
+      }]
+    end
+    finalize = median(usable.map { |sample| sample["phases"]["finalize"] }.compact.sort)
+    unaccounted_in_process = median(usable.map { |sample| sample["phases"]["unaccounted"] }.compact.sort)
+    internal = segments.values.sum { |entry| entry["ms"].to_f }
+    in_process_wall = internal + finalize.to_f + unaccounted_in_process.to_f
+    {
+      "wall_external_ms" => round3(wall),
+      "wall_in_process_ms" => round3(in_process_wall),
+      "process_boundary_ms" => wall ? round3(wall - in_process_wall) : nil,
+      "internal_sum_ms" => round3(internal),
+      "finalize_ms" => round3(finalize),
+      "unaccounted_in_process_ms" => round3(unaccounted_in_process),
+      "unaccounted_external_ms" => wall ? round3(wall - internal - finalize.to_f) : nil,
+      "segments" => segments,
+    }
+  end
+
+  def self.m4_report(samples, options)
+    {
+      "id" => "M4",
+      "name" => "phase decomposition",
+      "status" => "measured",
+      "definition" => LAYER_PLANS["M4"]["definition"],
+      "stages" => LAYER_PLANS["M4"]["stages"],
+      "switch" => "CELERITE_PHASE_TRACE: unset, empty or \"0\" is off; anything else is on. Off is the default and adds no output.",
+      "form" => "no-change install, compat form (FAST_PATH=0 EVAL_CACHE=0) with CELERITE_PHASE_TRACE=1",
+      "runs" => options[:runs],
+      "valid" => samples.all? { |sample| m4_valid?(sample) },
+      "samples" => samples,
+      "median" => m4_median(samples),
+      "stage_sources" => {
+        "harness and process start" => "not measured in-process: it runs before PhaseTrace loads. It is inside wall_external and is reported through process_boundary_ms / unaccounted_external_ms, both derived.",
+        "Gemfile evaluation / fingerprint" => "PhaseTrace gemfile-eval (the first RPC is attributed to bridge-handshake instead)",
+        "candidate fetch" => "PhaseTrace candidate-fetch on the legacy index path only; the solve_batch path fetches and resolves in one RPC, so it is merged into resolution",
+        "resolution" => "PhaseTrace resolution (includes candidate fetch on the solve_batch path)",
+        "install plan" => "PhaseTrace install-plan",
+        "bridge handshake" => "PhaseTrace bridge-handshake (bridge spawn + first RPC return)",
+        "I/O writes" => "PhaseTrace io-write (staging, publishing, lockfile write)",
+      },
+      "merged_segments" => [
+        {
+          "stages" => ["candidate fetch", "resolution"],
+          "reason" => "In this run they are separable: the index fetch is attributed to candidate fetch and the remaining solve time to resolution. On the solve_batch path one RPC performs both in Ruby, so the two would merge; the report does not assume which path ran.",
+        },
+      ],
+      "unaccounted_note" => "unaccounted_external = wall_external - internal segments - finalize. It is derived, not measured, and contains process start (before PhaseTrace loads) and teardown. unaccounted_in_process is the trace's own remainder; process_boundary_ms = wall_external - wall_in_process is the derived process-start-plus-teardown gap.",
+      "rpc_note" => "The bridge-handshake segment is the first RPC return latency, so it includes Ruby startup, setup load and the handshake; it is not pure spawn.",
+    }
+  end
+
+  # ---------------------------------------------------------------------------
+  # M5: embedding upper bound
+  # ---------------------------------------------------------------------------
+
+  def self.m5_form(id, samples)
+    wall = median_of(samples, "wall_ms")
+    first = median_of(samples, "first_rpc_ms")
+    ratio = wall && wall.positive? && first ? first / wall : nil
+    absolute_ok = first ? first >= M5_ABSOLUTE_THRESHOLD_MS : false
+    ratio_ok = ratio ? ratio >= M5_RATIO_THRESHOLD : false
+    {
+      "id" => id,
+      "applicable" => !first.nil?,
+      "runs" => samples.size,
+      "numerator_ms" => round3(first),
+      "numerator_definition" => "(spawn + handshake) = first-RPC return latency; it includes Ruby startup, setup load and the handshake, so it is not pure spawn",
+      "spawn_ms" => round3(median_of(samples, "spawn_ms")),
+      "handshake_ms" => round3(median_of(samples, "handshake_ms")),
+      "wall_ms" => round3(wall),
+      "ratio" => ratio ? round3(ratio) : nil,
+      "absolute_ms" => round3(first),
+      "threshold" => {
+        "ratio" => M5_RATIO_THRESHOLD,
+        "absolute_ms" => M5_ABSOLUTE_THRESHOLD_MS,
+        "requires" => "both",
+        "ratio_met" => ratio_ok,
+        "absolute_met" => absolute_ok,
+        "pass" => ratio_ok && absolute_ok,
+      },
+      "sensitivity" => M5_SENSITIVITY.to_h do |level|
+        [format("%.1f", level), {
+          "ratio_met" => ratio ? ratio >= level : false,
+          "absolute_met" => absolute_ok,
+          "both" => (ratio ? ratio >= level : false) && absolute_ok,
+        }]
+      end,
+    }
+  end
+
+  def self.m5_report(samples_by_form)
+    forms = M5_FORMS.to_h do |id|
+      form = m5_form(id, samples_by_form.fetch(id))
+      unless form["applicable"]
+        form["not_applicable_reason"] = "0 RPC in the hit form: there is no handshake term, so the ratio is not applicable"
+      end
+      [id, form]
+    end
+    {
+      "id" => "M5",
+      "name" => "upper-bound computation",
+      "status" => "measured",
+      "definition" => LAYER_PLANS["M5"]["definition"],
+      "formula" => LAYER_PLANS["M5"]["formula"],
+      "threshold" => LAYER_PLANS["M5"]["threshold"],
+      "scope" => "The ratio applies to the compat and exec-bridge forms only; the hit form performs 0 RPC.",
+      "caveat" => "The numerator is the first-RPC return latency: it includes Ruby startup, setup load and the handshake, so it is not pure spawn. No conclusion about the main bottleneck is drawn here.",
+      "runs" => samples_by_form.values.first.size,
+      "forms" => forms,
+    }
+  end
+
   def self.emit(report, options)
     payload = JSON.pretty_generate(report)
     if options[:output]
@@ -977,6 +1220,60 @@ module SpikeM10
                         entry["share"].nil? ? "-" : format("%.2f", entry["share"]))
           end
         end
+      when "M4"
+        puts
+        puts "M4 phase decomposition (M10-decision.md:60) form=compat N=#{options["runs"]} median"
+        if layer["status"] == "planned"
+          puts "    stages: #{layer["stages"].join("; ")}"
+          puts "    switch: #{layer["switch"]}"
+          next
+        end
+        median = layer["median"]
+        if median.nil?
+          puts "    invalid: #{layer["invalid_reason"] || "no valid sample"}"
+          next
+        end
+        puts "  wall_external=#{fmt_ms(median["wall_external_ms"])} wall_in_process=#{fmt_ms(median["wall_in_process_ms"])} " \
+             "process_boundary=#{fmt_ms(median["process_boundary_ms"])} (derived)"
+        puts format("    %-30s %12s %10s  %s", "stage", "ms", "share", "source")
+        puts format("    %-30s %12s %10s  %s", "harness and process start", "-", "-", "not measured in-process (before PhaseTrace loads)")
+        M4_SEGMENTS.each do |name|
+          entry = median["segments"][name]
+          share = entry["share_of_external_wall"]
+          puts format("    %-30s %12s %10s  %s", name, fmt_ms(entry["ms"]),
+                      share.nil? ? "-" : format("%.1f%%", share * 100), "PhaseTrace")
+        end
+        puts format("    %-30s %12s %10s  %s", "finalize", fmt_ms(median["finalize_ms"]), "-", "PhaseTrace finalize")
+        puts format("    %-30s %12s %10s  %s", "unaccounted (derived)", fmt_ms(median["unaccounted_external_ms"]), "-", "wall_external - internal - finalize")
+        puts "    note: Unaccounted includes process start and teardown; it is derived, not measured."
+      when "M5"
+        puts
+        puts "M5 embedding upper bound (M10-decision.md:61) = (spawn + handshake) / wall"
+        if layer["status"] == "planned"
+          puts "    forms: #{layer["forms"].join(", ")}; threshold: #{layer["threshold"]["status"]}"
+          next
+        end
+        puts format("%-12s %-6s %12s %12s %8s %10s %-9s %-9s",
+                    "form", "valid?", "numerator_ms", "wall_ms", "ratio", "abs_ms", "ratio>=.3", "abs>=100")
+        layer["forms"].each do |id, form|
+          threshold = form["threshold"]
+          puts format("%-12s %-6s %12s %12s %8s %10s %-9s %-9s",
+                      id, form["applicable"] ? "yes" : "n/a",
+                      fmt_ms(form["numerator_ms"]), fmt_ms(form["wall_ms"]),
+                      form["ratio"].nil? ? "-" : format("%.3f", form["ratio"]),
+                      fmt_ms(form["absolute_ms"]),
+                      threshold["ratio_met"] ? "yes" : "no",
+                      threshold["absolute_met"] ? "yes" : "no")
+        end
+        puts "    numerator = first-RPC return latency: includes Ruby startup, setup load and handshake; not pure spawn."
+        puts "    hit form: #{layer["forms"]["hit"]["not_applicable_reason"]}" if layer["forms"]["hit"] && !layer["forms"]["hit"]["applicable"]
+        puts "    sensitivity (both conditions; absolute fixed at 100 ms):"
+        M5_SENSITIVITY.each do |level|
+          cells = layer["forms"].reject { |_id, form| !form["applicable"] }.map do |id, form|
+            "#{id}=#{form["sensitivity"][format("%.1f", level)]["both"] ? "yes" : "no"}"
+          end
+          puts "      ratio >= #{format("%.1f", level)}: #{cells.join("  ")}"
+        end
       else
         puts
         puts "#{id} #{layer["name"]}: not implemented (owner #{layer["owner"]})"
@@ -1010,6 +1307,15 @@ module SpikeM10
       measured = m3["profiles"].values.select { |profile| profile["status"] == "measured" }
       return 1 if measured.empty?
       return 1 if measured.any? { |profile| profile["samples"].any? { |sample| sample["exit_code"] != 0 || sample["timed_out"] } }
+    end
+
+    m4 = report["layers"]["M4"]
+    return 1 if m4 && !m4["valid"]
+
+    m5 = report["layers"]["M5"]
+    if m5
+      applicable = m5["forms"].reject { |_id, form| !form["applicable"] }
+      return 1 if applicable.empty? || applicable.any? { |_id, form| form["ratio"].nil? || form["wall_ms"].nil? }
     end
 
     0

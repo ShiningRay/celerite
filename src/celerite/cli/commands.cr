@@ -2983,19 +2983,23 @@ module Celerite
     # (`Definition.find_gemfile`/`resolve_lockfile` already prefer the ENV
     # vars); scope the override to this command and restore afterwards.
     def self.lock(stdout : IO, stderr : IO, rest : Array(String)) : Int32
-      if code = reject_unknown_switches(stderr, rest, LOCK_SWITCH_FLAGS, LOCK_SWITCH_VALUES)
-        return code
-      end
-      if code = reject_positional_arguments(stderr, "lock", rest, LOCK_SWITCH_FLAGS, LOCK_SWITCH_VALUES)
-        return code
-      end
-      # `--gemfile` validation lives in `with_gemfile_overrides` so every
-      # command that accepts the switch reports the same GemfileNotFound.
-      # `--lockfile` is *not* promoted to `BUNDLE_LOCKFILE` here: the reference
-      # reads `Bundler.default_lockfile` and only redirects the write target
-      # (`cli.rb:69-77`, `cli/lock.rb:81-93`).
-      with_gemfile_overrides(rest, lockfile_env: false) do
-        run_lock(stdout, stderr, rest)
+      begin
+        if code = reject_unknown_switches(stderr, rest, LOCK_SWITCH_FLAGS, LOCK_SWITCH_VALUES)
+          return code
+        end
+        if code = reject_positional_arguments(stderr, "lock", rest, LOCK_SWITCH_FLAGS, LOCK_SWITCH_VALUES)
+          return code
+        end
+        # `--gemfile` validation lives in `with_gemfile_overrides` so every
+        # command that accepts the switch reports the same GemfileNotFound.
+        # `--lockfile` is *not* promoted to `BUNDLE_LOCKFILE` here: the reference
+        # reads `Bundler.default_lockfile` and only redirects the write target
+        # (`cli.rb:69-77`, `cli/lock.rb:81-93`).
+        with_gemfile_overrides(rest, lockfile_env: false) do
+          run_lock(stdout, stderr, rest)
+        end
+      ensure
+        PhaseTrace.finish
       end
     end
 
@@ -3397,8 +3401,10 @@ module Celerite
     # 2.7.2). Crystal's own `celerite internal error:` line is not that shape,
     # so this helper reproduces the report and returns the exit code.
     private def self.lockfile_write_result(path : String, text : String, stderr : IO) : Int32
-      Lockfile.write(path, text, preserve_crlf: preserve_lockfile_crlf?)
-      0
+      PhaseTrace.measure("io-write") do
+        Lockfile.write(path, text, preserve_crlf: preserve_lockfile_crlf?)
+        0
+      end
     rescue ex : File::Error
       stderr.puts "--- ERROR REPORT TEMPLATE -------------------------------------------------------"
       stderr.puts ""

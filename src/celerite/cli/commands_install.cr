@@ -199,23 +199,27 @@ module Celerite
     # `--gemfile`/`--lockfile` really take effect for install in the reference;
     # scope the ENV override to this command and restore on every exit path.
     def self.install(stdout : IO, stderr : IO, rest : Array(String), summary : Bool = true, show_resolving : Bool = true, no_reuse : Bool = false, no_install : Bool = false, cli_arguments : Bool = true, refresh_cache : Bool = true) : Int32
-      # Thor parses `--jobs`/`--retry` as numeric values and rejects positional
-      # arguments before `install` runs; internal callers (add/remove/cache/clean)
-      # pass gem names through this entry, so they opt out of that check.
       begin
-        with_gemfile_overrides(rest) do
-          code = run_install(stdout, stderr, rest, summary, show_resolving, no_reuse, no_install, cli_arguments, refresh_cache)
-          code
+        # Thor parses `--jobs`/`--retry` as numeric values and rejects positional
+        # arguments before `install` runs; internal callers (add/remove/cache/clean)
+        # pass gem names through this entry, so they opt out of that check.
+        begin
+          with_gemfile_overrides(rest) do
+            code = run_install(stdout, stderr, rest, summary, show_resolving, no_reuse, no_install, cli_arguments, refresh_cache)
+            code
+          end
+        rescue ex : GemfileNotFound
+          # `cli.rb:290-313`: `bundle install` rescues a missing Gemfile, renders
+          # `cli_help` and re-raises so the exit status still reports the missing
+          # Gemfile (measured: exit 10, the table on stdout, `Could not locate
+          # Gemfile` on stderr). 2.7.2 has no such rescue, so it stays silent.
+          unless (Celerite::Profile.bundler_version).starts_with?("2.")
+            Commands.cli_help(stdout, stderr, [] of String)
+          end
+          raise ex
         end
-      rescue ex : GemfileNotFound
-        # `cli.rb:290-313`: `bundle install` rescues a missing Gemfile, renders
-        # `cli_help` and re-raises so the exit status still reports the missing
-        # Gemfile (measured: exit 10, the table on stdout, `Could not locate
-        # Gemfile` on stderr). 2.7.2 has no such rescue, so it stays silent.
-        unless (Celerite::Profile.bundler_version).starts_with?("2.")
-          Commands.cli_help(stdout, stderr, [] of String)
-        end
-        raise ex
+      ensure
+        PhaseTrace.finish
       end
     end
 
@@ -703,6 +707,7 @@ module Celerite
         # (`dependency.rb` `should_include?`), so an excluded group's specs sit
         # in the lockfile but are never installed. The lock stays complete.
         without_groups = without_group_names(definition)
+        plan_token = PhaseTrace.start("install-plan")
         installable = installable_specs(resolution, specs, requested_groups, closure_from_all_dependencies: true)
         pending = installable.sort_by(&.full_name).select(&.source_type.==("GEM"))
         if force_reinstall
@@ -846,7 +851,9 @@ module Celerite
             end
             work_items << {spec: spec, downloader: spec_downloader, vendor_path: nil, installer: spec_installer, plan_seed: nil}
           end
+          PhaseTrace.stop(plan_token)
 
+          io_token = PhaseTrace.start("io-write")
           outcome = InstallWorker.new(jobs).run(work_items) do |item|
             spec = item[:spec]
             package_file = item[:vendor_path]
@@ -890,12 +897,14 @@ module Celerite
           end
 
           prepared = outcome.produced
+          PhaseTrace.stop(io_token)
           pure, ext = prepared.partition { |prepared_gem| !prepared_gem[:native] }
           # Staged halves still owed a publish. A publish that raises cleans up
           # its own work directory, but the later ones have not run yet, so the
           # `ensure` below disposes of whatever is left (task-411).
           staged_left = prepared.map { |prepared_gem| prepared_gem[:staged] }.compact
           begin
+            io_token = PhaseTrace.start("io-write")
             (pure + ext).each do |prepared_gem|
               spec = prepared_gem[:spec]
               cached = prepared_gem[:package_file]
@@ -1034,6 +1043,7 @@ module Celerite
             end
           end
 
+          PhaseTrace.stop(io_token)
           # Locked-path repair (reference `spec_set.rb#materialize`): the lockfile
           # records each locked spec's dependency edges, and a lockfile written
           # without them (Bundler's locked specs never carry edges,
@@ -1250,6 +1260,7 @@ module Celerite
           print_fund_summary(definition, resolution.evaluation, resolution.generated_lockfile, bridge, stdout)
         end
 
+        io_token = PhaseTrace.start("io-write")
         unless rest.includes?("--no-lock") || config.frozen? || locked_reuse_noop
           text = resolution.generated_lockfile.to_lock
           existing = File.file?(definition.lockfile_path) ? File.read(definition.lockfile_path) : nil
@@ -1274,6 +1285,7 @@ module Celerite
             Lockfile.write(definition.lockfile_path, text, preserve_crlf: preserve_lockfile_crlf?)
           end
         end
+        PhaseTrace.stop(io_token)
 
         # task-440: record the SHA-256 of the lockfile bytes this install ended
         # with (`null` when there is none), so `celerite exec` can hand the S2
@@ -1282,6 +1294,7 @@ module Celerite
         # `Installer#write_runtime_manifest`: the per-gem manifest writes happen
         # before the lockfile write above. Same algorithm as the plan-cache
         # comparison below (`Digest::SHA256.hexdigest(File.read(...))`).
+        finalize_token = PhaseTrace.start("finalize")
         Celerite::RuntimeManifest.record_lockfile_digest(
           install_root,
           Celerite::RuntimeManifest.digest_file(definition.lockfile_path)
@@ -1320,6 +1333,7 @@ module Celerite
           reason = !evaluation ? "no-evaluation" : "no-fingerprint"
           stderr.puts "fast-path: install record miss (#{reason})"
         end
+        PhaseTrace.stop(finalize_token)
 
         0
       ensure

@@ -150,14 +150,16 @@ module Celerite
       end
 
       def self.measure(op : String, &)
-        return yield unless enabled?
+        return yield unless enabled? || PhaseTrace.enabled?
         started = Time.instant
         begin
-          yield
+          PhaseTrace.handshake { yield }
         ensure
           elapsed_ms = (Time.instant - started).total_milliseconds
-          @@io.puts "celerite-trace: #{op} #{"%.3f" % elapsed_ms}"
-          @@io.flush
+          if enabled?
+            @@io.puts "celerite-trace: #{op} #{"%.3f" % elapsed_ms}"
+            @@io.flush
+          end
         end
       end
     end
@@ -1055,12 +1057,14 @@ module Celerite
         if bundler_lib = reference_bundler_lib
           env["CELERITE_REFERENCE_BUNDLER_LIB"] = bundler_lib
         end
-        @process = Process.new(
-          ruby,
-          [server],
-          input: :pipe, output: :pipe, error: :inherit,
-          env: env,
-        )
+        @process = PhaseTrace.measure("bridge-handshake") do
+          Process.new(
+            ruby,
+            [server],
+            input: :pipe, output: :pipe, error: :inherit,
+            env: env,
+          )
+        end
         @stdin = @process.input
         @stdout = @process.output
         @ruby_version = "unknown"
