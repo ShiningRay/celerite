@@ -55,6 +55,10 @@ jobs:
       RUBY_YJIT_ENABLE: "1"
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Same reason as the specs job: solve_batch's UnknownOp control and
+          # the adapter baselines ask git for pinned pre-change revisions.
+          fetch-depth: 0
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -64,15 +68,27 @@ jobs:
       - name: Verify YJIT is enabled (fail closed if the build lacks it)
         run: ruby -e 'abort "YJIT not enabled in this Ruby build" unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?'
       - name: Install reference Bundler
-        run: gem install bundler -v 4.0.24
+        run: |
+          gem install bundler -v 4.0.24
+          # The suite drives the legacy 2.7.2 profile directly, and Ruby 4.0
+          # no longer bundles rubygems/indexer; the synthetic-index fixture
+          # still uses Gem::Indexer. Provisioning matches the specs job.
+          gem install bundler -v 2.7.2
+          gem install rubygems-generate_index
       - name: Expose bridge env
         run: |
           echo "CELERITE_BRIDGE_SERVER=${{ github.workspace }}/assets/bridge/server.rb" >> "$GITHUB_ENV"
           echo "CELERITE_REFERENCE_BUNDLER_LIB=$(gem contents bundler -v 4.0.24 --show-install-dir)/lib" >> "$GITHUB_ENV"
           echo "CELERITE_PROFILE_BUNDLER_VERSION=4.0.24" >> "$GITHUB_ENV"
+          # Same documented skip hatch as the specs job: without the untracked
+          # pre-adapter baseline build the adapter spec fails closed; the hatch
+          # keeps the skip visible as pending with its stderr diagnostic.
+          echo "CELERITE_SKIP_ADAPTER_PREREQ_CHECK=1" >> "$GITHUB_ENV"
       - run: shards build
       - run: crystal spec
       - run: crystal tool format --check src spec
+      - name: K6 Bundler + YJIT timing (with/without RUBY_YJIT_ENABLE)
+        run: ruby script/k6_yjit_bench.rb
 
   differential:
     # The differential harness and its golden lockfiles were recorded on Windows
