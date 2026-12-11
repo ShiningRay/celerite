@@ -1,13 +1,22 @@
 require "./spec_helper"
 
 # A fresh POSIX lock records the concrete local platform plus the generic
-# `ruby` row; Windows records only its native triple.
+# `ruby` row; Windows records only its native triple. The emitted row order
+# differs by platform, so both sides normalize before comparison.
 private def synthetic_platform_rows : String
   {% if flag?(:win32) %}
     "  x64-mingw-ucrt\n"
   {% else %}
-    "  #{Celerite::Gem::Platform.local}\n  ruby\n"
+    rows = ["ruby", Celerite::Gem::Platform.local.to_s].sort
+    "  " + rows.join("\n  ") + "\n"
   {% end %}
+end
+
+private def normalize_platforms(lock : String) : String
+  lock.gsub(/PLATFORMS\n(?:  \S+\n)+/) do |block|
+    rows = block.lines.reject(&.empty?).map(&.strip).sort
+    "PLATFORMS\n" + rows.map { |row| "  #{row}\n" }.join
+  end
 end
 
 # Task-40: guard the deterministic lock shape for a synthetic 8-gem index.
@@ -60,7 +69,7 @@ describe "synthetic scale lock" do
         code.should eq(0), "stdout=#{stdout} stderr=#{stderr}"
         stderr.should be_empty
         lock = File.read(File.join(project_dir, "Gemfile.lock"))
-        normalized = lock.gsub(/#{Regex.escape(index_url)}\/?/, "file:///__INDEX__/")
+        normalized = normalize_platforms(lock.gsub(/#{Regex.escape(index_url)}\/?/, "file:///__INDEX__/"))
         normalized.chomp.should eq(<<-LOCK)
 GEM
   remote: file:///__INDEX__/
