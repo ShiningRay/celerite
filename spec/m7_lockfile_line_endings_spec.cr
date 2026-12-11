@@ -81,7 +81,11 @@ describe "lockfile line endings" do
         normalized = without_checksums_block(text)
         File.delete(path)
         run_cli(["lock"])[0].should eq(0)
-        without_checksums_block(File.read(path)).should eq(normalized)
+        regenerated = without_checksums_block(File.read(path))
+        # A fresh POSIX lock also records the generic `ruby` platform row; the
+        # existing-lock rewrite keeps the original list. Compare the rest.
+        strip_ruby = ->(body : String) { body.sub("  ruby\n", "") }
+        strip_ruby.call(regenerated).should eq(strip_ruby.call(normalized))
       end
     end
   end

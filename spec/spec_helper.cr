@@ -6,6 +6,24 @@ require "../src/celerite/cli"
 # Without a configured `path` the install target is the RubyGems directory
 # (`Gem.dir`), so the suite must never inherit the developer machine's gem
 # home: point GEM_HOME at a suite-local directory unless a spec chose one.
+# Keep the host paths so helper scripts can still see tooling gems such as
+# rubygems-generate_index.
+SPEC_HOST_GEM_HOME = ENV["GEM_HOME"]?
+# With no GEM_PATH the interpreter still has a default gem path; ask Ruby so
+# helper scripts can load tooling gems installed by CI setup (for example
+# rubygems-generate_index on Ruby 4).
+SPEC_HOST_GEM_PATH = if configured = ENV["GEM_PATH"]?
+                       configured unless configured.empty?
+                     else
+                       output = IO::Memory.new
+                       begin
+                         Process.run("ruby", ["-e", "print Gem.path.join(File::PATH_SEPARATOR)"],
+                           output: output, error: Process::Redirect::Close)
+                       rescue
+                       end
+                       captured = output.to_s
+                       captured.empty? ? nil : captured
+                     end
 SPEC_GEM_HOME_ROOT = File.expand_path(File.join(Dir.tempdir, "celerite-spec-gem-home-#{Process.pid}"))
 gem_home = ENV["GEM_HOME"]?
 if gem_home.nil? || gem_home.empty?

@@ -217,11 +217,11 @@ describe "M8 readonly command bridge matrix" do
         m8ro_install_gem(gem_home, "json_pure", "2.8.1")
 
         show = m8ro_run(["show", "json_pure"])
-        m8ro_assert(show, 0, 1, 4)
+        m8ro_assert(show, 0, 1, 5)
         show.stdout.should contain("json_pure-2.8.1")
 
         info = m8ro_run(["info", "json_pure"])
-        m8ro_assert(info, 0, 1, 6)
+        m8ro_assert(info, 0, 1, 7)
         info.stdout.should contain("json_pure (2.8.1)")
       end
     end

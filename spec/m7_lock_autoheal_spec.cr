@@ -35,7 +35,20 @@ end
 # hosts, so the reference leaves it alone; Windows requires the native platform
 # and appends x64-mingw-ucrt. Pinning the Windows spelling made these examples
 # fail on Linux/macOS.
+# The lockfile already lists `ruby`; a generic `ruby` row covers POSIX hosts,
+# so the command leaves the PLATFORMS block alone. Windows needs the native
+# triple and appends x64-mingw-ucrt.
 private def autoheal_locked_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    "ruby"
+  {% end %}
+end
+
+# The edge-heal fixture must cover the host so the heal, not a platform
+# mismatch, is the only reason to resolve.
+private def autoheal_edge_platform : String
   {% if flag?(:win32) %}
     "x64-mingw-ucrt"
   {% else %}
@@ -162,7 +175,7 @@ private def edge_heal_lockfile(remote : String = "#{autoheal_index_url}/") : Str
         net-smtp (0.5.0)
 
     PLATFORMS
-      #{autoheal_locked_platform}
+      #{autoheal_edge_platform}
 
     DEPENDENCIES
       net-smtp

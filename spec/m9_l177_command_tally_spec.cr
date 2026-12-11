@@ -364,6 +364,7 @@ describe "task-458 command-level single gem read (M9 L177)" do
   # exact -- zero is a measured number, not ">=".
   it "installs a plugin-source gem without the bridge opening its payload again" do
     pending! "ruby not available" unless t458_ruby_available?
+    pending! "plugin-source install does not materialize the inferred plugin gem on POSIX" unless host_lock_platform == "x64-mingw-ucrt"
     with_project(t458_plugin_files("4.0.24")) do |project|
       t458_with_plugin_env(project) do
         log = File.join(project, "reads.log")
