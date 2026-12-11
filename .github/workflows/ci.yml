@@ -56,6 +56,9 @@ jobs:
     # the fast-path matrix; the byte-differential goldens stay on the host they
     # were captured on.
     runs-on: windows-latest
+    # The 2.7.2 leg has been observed hanging on a fixture for over an hour;
+    # bound the job so advisory evidence cannot keep the run open forever.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
