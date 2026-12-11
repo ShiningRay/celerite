@@ -116,3 +116,7 @@ K4 合计 **44–88 h**（细化后略超 `docs/roadmap-evidence/M10-decision.md
 10. crystal spec `.tmp-spec-r19` 标「运行中」未验证。
 11. `:168③④`/`:183` 产品验收未整体收口（`docs/roadmap.md:184`/`:199`）。
 12. Crystal 当前不链接 Ruby（subprocess Process.new，`src/` 无 @[Link]）→K4.1 从零引入 C 链接，风险最高。
+
+## 附：K4.1 spike-2 裁断对 §3 的修订（2026-12-11，task-6）
+
+§3 中「Windows x64-mingw-ucrt 本机嵌入 CRuby」项**改为 CI 腿验证**，本机不再尝试：spike-2 三假设（工具链/CRT、Crystal 运行时、替代入口）全部证伪，Crystal 宿主内任何 CRuby 引导入口均崩于 `C0000005 at 0x38`，机理未定位；本机仅保留 C 宿主矩阵证据（gcc 16.2.0 宿主嵌入 MSVC 构建的 Ruby 4.0.6 成功：`init_ok`/`eval=2`）。K4.3 序列化形态裁断改由「常驻 Ruby worker 进程＋IPC」方案重估，详见 `docs/roadmap-evidence/M10-k41-minimal-loop.md` §8。

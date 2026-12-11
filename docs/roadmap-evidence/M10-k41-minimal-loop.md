@@ -102,3 +102,47 @@ gcc -O1 -I C:/Ruby40-x64/include/ruby-4.0.0 -I C:/Ruby40-x64/include/ruby-4.0.0/
 - **未验证**：Crystal 侧崩溃的精确机理；`rb_w32_sysinit` 在 Crystal 中为何失败；判据 B（Ruby 通过 Fiddle 驱动 Crystal DLL）完全未测。
 - **已排除**：Boehm GC（`-Dgc_none` 复现同崩）；DLL 加载/DllMain（空宿主正常）；`PROGRAM_NAME` 临时对象生命周期（固定后同崩）。
 - 影响：在根因定位前，K4「Crystal 进程内嵌 CRuby」路线在本机**不可用**；K4.3 的序列化形态裁断缺少 Crystal 侧数据，不应据 C 侧数据外推。
+
+## 8. spike-2（首辅裁断 ≤20 deltas）：三假设按序证伪，全部未过
+
+按序执行 H1→H2→H3，每条一验即止。
+
+### H1 工具链/CRT 差异 —— 推翻
+C 宿主矩阵**本来就是 mingw-ucrt gcc 16.2.0 构建**（`gcc.exe (Rev6, Built by MSYS2 project) 16.2.0`）。用同编译器新建干净宿主 `embed7.c`（`rb_w32_sysinit`＋`RUBY_INIT_STACK`＋`ruby_init`＋`rb_eval_string("1+1")`）重跑：
+
+```
+gcc_host init_ok
+gcc_host eval=2
+h1_gcc_host_exit=0
+```
+
+即 **mingw-ucrt gcc 宿主可以嵌入 MSVC 构建的 RubyInstaller 4.0.6 DLL**，CRT/工具链差异不是原因。
+
+### H2 Crystal 运行时差异 —— 确认故障点，但不构成可绕过理由
+倒序探针（先 `ruby_init_stack`，后 `rb_w32_sysinit`）：
+
+```
+q1: start
+q2: ruby_init_stack ok (Crystal->libruby chain works)
+```
+
+→ **Crystal 调用 libruby 的链路本身正常**（`ruby_init_stack` 成功返回）；随后在 `rb_w32_sysinit` 处崩（`q3` 未打印），仍为 `C0000005 at 0x38`，栈顶 `Sleep +64 in x64-ucrt-ruby400.dll`。缺陷边界由此收敛为：**任何触及解释器/线程/控制台初始化的 CRuby 入口，在 Crystal 宿主内均在 0x38 处崩**。
+
+### H3 替代入口 —— 无进展
+导出表核对：DLL 同时导出 `ruby_sysinit`、`ruby_sysinit_real`、`ruby_setup`、`ruby_options`、`ruby_executable_node`。两种替代入口实测：
+
+| 入口 | 序列 | 结果 |
+|------|------|------|
+| wrapper | `ruby_init_stack` → `ruby_sysinit` → `ruby_init` | 崩于 `ruby_sysinit`（`e2` 未打印），exit 1 |
+| setup | `ruby_init_stack` → `ruby_setup` → `ruby_init_loadpath` → `rb_require` | 崩于 `ruby_setup`（`e2` 未打印），exit -1 |
+
+`ruby_options` 依赖已初始化的 VM（Ruby 自身 `main` 顺序为 sysinit→stack→init→options），在 init 已崩的前提下不构成独立入口。
+
+### 裁断
+三假设全败 → **K4.1 判据 A 在本机不可行**（非"暂未调通"）：Crystal 宿主无法完成 CRuby 引导，与本项目其余部分无关。按首辅决策树 ② 执行：Windows 嵌入项移 CI 腿；K4.3 改常驻 Ruby worker 方案重估；K4.2 以 C 宿主矩阵收口。
+
+### 未入库文件（留工作树，供接手）
+- `spec/ruby_vm_spec.cr` —— 判据 A/B 与边界成本基线用例；因 A 未过必红，**未入库**。
+- `spec/fixtures/k41_spike_client.rb` —— Fiddle 侧客户端（判据 B：Ruby 加载 Crystal DLL）。
+- `spec/k41_fiddle_probe.rb` —— Fiddle 可用性探针。
+- `script/k41_debug.cr`、`script/k41_probe_gcnone.cr`、`script/k41_probe_steps.cr`、`script/k41_probe_rev.cr`、`script/k41_probe_entry.cr` —— 诊断脚本（已入库，可按 §6 复现全部现象）。
