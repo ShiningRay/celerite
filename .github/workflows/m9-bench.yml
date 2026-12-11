@@ -81,7 +81,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -260,7 +260,7 @@ jobs:
 
       - name: Upload M9 bench artifacts
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           # task-684: in write_baseline mode the artifact carries the fresh
           # baseline instead of enforcement output, so it gets its own name;
@@ -290,7 +290,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -369,7 +369,7 @@ jobs:
 
       - name: Upload M9 bench artifacts
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: m9-bench-macos-15-ruby-4.0
           path: |
@@ -423,7 +423,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -500,7 +500,7 @@ jobs:
 
       - name: Upload M9 bench artifacts (2.7.2 profile)
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: m9-bench-272-ubuntu-latest-ruby-4.0
           path: |

@@ -12,7 +12,7 @@ jobs:
       matrix:
         crystal: ["1.21.1", "1.22.1"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Several compatibility specs ask the git history for a pinned
           # pre-change revision (solve_batch's UnknownOp control, adapter
@@ -78,7 +78,7 @@ jobs:
           - bundler_ref: "4.0.24"
             ruby: "4.0.6"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -102,7 +102,7 @@ jobs:
   upstream-specs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -128,7 +128,7 @@ jobs:
             exit 0
           fi
           exit "$status"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: upstream-spec-report
           path: docs/compat-matrix/generated/upstream-lockfile-*.md
@@ -146,7 +146,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: "latest"
@@ -158,7 +158,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Build platform gem (includes install smoke)
         run: script/gem
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: celerite-gem-${{ matrix.os }}
           path: pkg/*.gem
