@@ -75,7 +75,7 @@ jobs:
         # evidence (docs/roadmap-evidence/M9-l183-ci-bench.md).
         os: [ubuntu-latest]
         # Same Ruby series as ci.yml and the 4.0 legs of fast-path-gates.yml.
-        ruby: ["4.0"]
+        ruby: ["4.0.6"]
     defaults:
       run:
         shell: bash
@@ -302,7 +302,7 @@ jobs:
       - name: Install Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
 
       - name: Prepare reference Bundlers
         run: |
@@ -435,7 +435,7 @@ jobs:
       - name: Install Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
 
       - name: Prepare reference Bundlers
         run: |

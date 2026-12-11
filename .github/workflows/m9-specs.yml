@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        ruby: ["4.0"]
+        ruby: ["4.0.6"]
     defaults:
       run:
         # Same shell choice as the windows leg of ci.yml; Git Bash is present

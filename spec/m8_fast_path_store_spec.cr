@@ -385,6 +385,31 @@ describe Celerite::FastPathStore do
     end
   end
 
+  it "records all three RbConfig-derived ABI facts and rejects an arch change" do
+    # K4.4: the fast-path record must carry the three facts a native extension
+    # is built against — ruby_api_version, RUBY_VERSION (rbconfig) and the
+    # platform-arch — and an arch change must be a platform mismatch, never a
+    # wildcard.
+    m8_fp_with do |project, _cache|
+      record = m8_fp_record(project, platform: "x64-mingw-ucrt",
+        abi: m8_fp_abi("4.0.0", "4.0.0", "4.0.0"))
+      json = record.to_json
+      json.should contain(%("ruby_api_version":"4.0.0"))
+      json.should contain(%("rbconfig_ruby_version":"4.0.0"))
+      json.should contain(%("platform":"x64-mingw-ucrt"))
+
+      restored = Celerite::FastPathStore::RuntimeRecord.from_json(json)
+      restored.abi.ruby_api_version.should eq("4.0.0")
+      restored.abi.rbconfig_ruby_version.should eq("4.0.0")
+      restored.platform.should eq("x64-mingw-ucrt")
+
+      m8_fp_bind(project, record)
+      m8_fp_decision(project, m8_fp_digest(project),
+        m8_fp_facts(platform: "aarch64-mingw-ucrt"), record, m8_fp_deterministic)
+        .reason.should eq("facts-mismatch:platform")
+    end
+  end
+
   it "rejects an empty or malformed credential namespace instead of treating it as a wildcard" do
     m8_fp_with do |project, _cache|
       digest = m8_fp_digest(project)
