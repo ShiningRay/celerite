@@ -179,7 +179,7 @@ end
 private def profile_272_known_gaps : Hash(String, String)
   fast_path = "2.7 lock has no CHECKSUMS: fast path fails closed by design"
   checksum = "2.7 lock has no CHECKSUMS: the tampered archive cannot be rejected"
-  {
+  gaps = {
     "S5d.zero_rpc"            => fast_path,
     "S5d.zero_ruby_processes" => fast_path,
     "S5f.fast_path_hit"       => fast_path,
@@ -187,6 +187,18 @@ private def profile_272_known_gaps : Hash(String, String)
     "S5f.zero_ruby_processes" => fast_path,
     "S7.checksum_rejected"    => checksum,
   }
+  # `--bundler-ref` changes the lockfile profile, not the host's IO-counter
+  # capability: on macOS/Linux the 2.7 matrix carries the same
+  # `io_read_measured` gaps as the default matrix (`known_gap_id?`). Omitting
+  # them made this expectation match only Windows.
+  if io_read_known_gap?
+    scenario_assertions.each do |_sid, ids|
+      ids.each do |id|
+        gaps[id] = "byte-level IO counters are unavailable on this host" if id.ends_with?(".io_read_measured")
+      end
+    end
+  end
+  gaps
 end
 
 # Builds a full eighteen-scenario report for the 2.7 profile: the six gap

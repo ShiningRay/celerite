@@ -31,7 +31,12 @@ private def spec_environment_name(name : String) : String
 end
 
 private def spec_environment_key?(name : String) : Bool
-  key = spec_environment_name(name)
+  # Fold case on every platform for *matching*: POSIX stores these variables
+  # in upper case (`BUNDLE_*`, `GEM_*`, `CELERITE_*`, `HOME`, `PATH`) while the
+  # prefixes below are lower case. Folding only on Windows left every such
+  # variable unrestored after an example on Linux/macOS, so one example's
+  # environment leaked into all later examples.
+  key = name.downcase
   key == "home" || key == "userprofile" || key == "path" ||
     key == "tmpdir" || key == "tmp" || key == "temp" ||
     key.starts_with?("bundle_") || key.starts_with?("gem_") ||
