@@ -49,6 +49,31 @@ jobs:
       - run: crystal spec
       - run: crystal tool format --check src spec
 
+  yjit:
+    runs-on: ubuntu-latest
+    env:
+      RUBY_YJIT_ENABLE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: "latest"
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+      - name: Verify YJIT is enabled (fail closed if the build lacks it)
+        run: ruby -e 'abort "YJIT not enabled in this Ruby build" unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?'
+      - name: Install reference Bundler
+        run: gem install bundler -v 4.0.24
+      - name: Expose bridge env
+        run: |
+          echo "CELERITE_BRIDGE_SERVER=${{ github.workspace }}/assets/bridge/server.rb" >> "$GITHUB_ENV"
+          echo "CELERITE_REFERENCE_BUNDLER_LIB=$(gem contents bundler -v 4.0.24 --show-install-dir)/lib" >> "$GITHUB_ENV"
+          echo "CELERITE_PROFILE_BUNDLER_VERSION=4.0.24" >> "$GITHUB_ENV"
+      - run: shards build
+      - run: crystal spec
+      - run: crystal tool format --check src spec
+
   differential:
     # The differential harness and its golden lockfiles were recorded on Windows
     # (`script/differential` carries the MSYS path/normalisation contract, and
@@ -158,6 +183,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - name: Build platform gem (includes install smoke)
         run: script/gem
+      # `gem spec FILE platform` prints the Gem::Platform as YAML
+      # (cpu/os/version lines), so assert the three fields instead of one string.
+      - name: Assert Windows package platform (x64-mingw-ucrt)
+        if: runner.os == 'Windows'
+        run: |
+          platform="$(gem spec pkg/*.gem platform)"
+          echo "$platform"
+          echo "$platform" | grep -q "cpu: x64"
+          echo "$platform" | grep -q "os: mingw"
+          echo "$platform" | grep -q "version: ucrt"
       - uses: actions/upload-artifact@v7
         with:
           name: celerite-gem-${{ matrix.os }}
