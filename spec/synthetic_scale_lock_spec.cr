@@ -14,7 +14,7 @@ end
 
 private def normalize_platforms(lock : String) : String
   lock.gsub(/PLATFORMS\n(?:  \S+\n)+/) do |block|
-    rows = block.lines.reject(&.empty?).map(&.strip).sort
+    rows = block.lines.map(&.strip).reject { |line| line.empty? || line == "PLATFORMS" }.sort
     "PLATFORMS\n" + rows.map { |row| "  #{row}\n" }.join
   end
 end
