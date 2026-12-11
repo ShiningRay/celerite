@@ -85,7 +85,9 @@ private def m8ro_with_environment(& : String ->) : Nil
     Dir.mkdir_p(home)
     Dir.mkdir_p(tmp)
     ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
-    ENV.delete("CELERITE_REFERENCE_BUNDLER_LIB")
+    # Keep the pinned reference visible even with an isolated GEM_HOME; without
+    # it the bridge cannot activate 4.0.24 and the RPC matrix gains a fallback.
+    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = reference_bundler_lib_path("4.0.24") || ""
     ENV.delete("CELERITE_PROFILE_BUNDLER_VERSION")
     ENV.delete("RUBYOPT")
     ENV.delete("RUBYLIB")
@@ -215,11 +217,11 @@ describe "M8 readonly command bridge matrix" do
         m8ro_install_gem(gem_home, "json_pure", "2.8.1")
 
         show = m8ro_run(["show", "json_pure"])
-        m8ro_assert(show, 0, 1, 4)
+        m8ro_assert(show, 0, 1, 5)
         show.stdout.should contain("json_pure-2.8.1")
 
         info = m8ro_run(["info", "json_pure"])
-        m8ro_assert(info, 0, 1, 6)
+        m8ro_assert(info, 0, 1, 7)
         info.stdout.should contain("json_pure (2.8.1)")
       end
     end

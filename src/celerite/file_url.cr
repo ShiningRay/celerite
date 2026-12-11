@@ -21,6 +21,12 @@ module Celerite
       path = URI.parse(remote).path || ""
       path = path.gsub('\\', '/')
       path = path.sub(/^\/([A-Za-z]:)/) { |match| match[1..] }
+      # POSIX collapses `//home` to `/home`; RubyGems' file fetcher reports the
+      # single-slash spelling in ENOENT messages. Windows keeps `//server/share`
+      # as UNC.
+      {% unless flag?(:win32) %}
+        path = path.sub(/\A\/\/+/, "/")
+      {% end %}
       path
     end
 

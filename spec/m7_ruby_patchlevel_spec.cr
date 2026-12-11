@@ -7,17 +7,28 @@ require "./spec_helper"
 # `cli/outdated.rb` all call `validate_runtime!`).
 private PATCHLEVEL_INDEX_URL = file_source_url(File.expand_path("../fixtures/gem-index", __DIR__))
 
+private def patchlevel_host : {String, String}
+  output = IO::Memory.new
+  Process.run("ruby", ["-e", "print RUBY_VERSION, \"\\0\", RUBY_PATCHLEVEL"], output: output)
+  version, _, patchlevel = output.to_s.partition('\0')
+  {version, patchlevel}
+end
+
 private def patchlevel_gemfile(patchlevel : String = "999") : String
+  version, _ = patchlevel_host
   <<-GEMFILE
   source "#{PATCHLEVEL_INDEX_URL}"
 
-  ruby "4.0.6", patchlevel: "#{patchlevel}"
+  ruby "#{version}", patchlevel: "#{patchlevel}"
 
   gem "json_pure"
   GEMFILE
 end
 
-private EXPECTED_PATCHLEVEL_MESSAGE = "Your Ruby patchlevel is 0, but your Gemfile specified 999"
+private def expected_patchlevel_message : String
+  _, actual = patchlevel_host
+  "Your Ruby patchlevel is #{actual}, but your Gemfile specified 999"
+end
 
 describe "Gemfile patchlevel validation" do
   it "refuses to install when the declared patchlevel differs" do
@@ -25,7 +36,7 @@ describe "Gemfile patchlevel validation" do
       with_patchlevel_env(dir, bundle_path: File.join(dir, "bundle")) do
         code, out, err = run_cli(["install"])
         code.should eq(18)
-        err.should contain(EXPECTED_PATCHLEVEL_MESSAGE)
+        err.should contain(expected_patchlevel_message)
         out.should_not contain("Bundle complete!")
       end
     end
@@ -36,7 +47,7 @@ describe "Gemfile patchlevel validation" do
       with_patchlevel_env(dir, bundle_path: File.join(dir, "bundle")) do
         code, _, err = run_cli(["clean"])
         code.should eq(18)
-        err.should contain(EXPECTED_PATCHLEVEL_MESSAGE)
+        err.should contain(expected_patchlevel_message)
       end
     end
   end
@@ -46,7 +57,7 @@ describe "Gemfile patchlevel validation" do
       with_patchlevel_env(dir, bundle_path: File.join(dir, "bundle")) do
         code, out, err = run_cli(["exec", "ruby", "-e", "puts :ran"])
         code.should eq(18)
-        err.should contain(EXPECTED_PATCHLEVEL_MESSAGE)
+        err.should contain(expected_patchlevel_message)
         out.should_not contain("ran")
       end
     end
@@ -57,7 +68,7 @@ describe "Gemfile patchlevel validation" do
       with_patchlevel_env(dir, bundle_path: File.join(dir, "bundle")) do
         code, _, err = run_cli(["outdated"])
         code.should eq(18)
-        err.should contain(EXPECTED_PATCHLEVEL_MESSAGE)
+        err.should contain(expected_patchlevel_message)
       end
     end
   end

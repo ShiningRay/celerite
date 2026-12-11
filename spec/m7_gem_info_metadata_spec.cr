@@ -28,7 +28,7 @@ GEM
     meta_gem (1.0.0)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   meta_gem

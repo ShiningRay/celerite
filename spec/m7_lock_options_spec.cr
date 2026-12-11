@@ -57,7 +57,7 @@ describe "bundle lock options" do
       code, out, err = run_cli(["lock", "--normalize-platforms"])
       code.should eq(0)
       lock = File.read(File.join(dir, "Gemfile.lock"))
-      platforms_block(lock).should eq("  ruby\n  x64-mingw-ucrt")
+      platforms_block(lock).should eq("  ruby\n  #{host_lock_platform}")
     end
   end
 

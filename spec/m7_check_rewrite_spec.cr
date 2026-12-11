@@ -51,7 +51,7 @@ describe "M7(8) check lock persistence" do
       err.should eq("")
       out.should contain("The Gemfile's dependencies are satisfied")
       lock = File.read("Gemfile.lock")
-      lock.should contain("  java\n  x64-mingw-ucrt\n")
+      lock.should contain("  java\n  #{host_lock_platform}\n")
       lock.should contain("BUNDLED WITH\n  4.0.24\n")
       lock.should_not contain("4.0.20")
     end

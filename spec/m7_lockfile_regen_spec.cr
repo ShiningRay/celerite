@@ -92,8 +92,7 @@ describe "lockfile regeneration" do
   # while the same tree with `x64-mingw-ucrt` locked exits 0.
   it "re-resolves when the lockfile only covers `ruby` on a non-ruby host" do
     pending! "ruby not available" unless ruby_available?
-    skip = Celerite::Gem::Platform.new("ruby").match?(Celerite::Gem::Platform.local)
-    pending! "generic local platform is ruby" if skip
+    pending! "only a non-generic (Windows) host needs the native platform row" unless host_lock_platform == "x64-mingw-ucrt"
     remote = regen_index_remote
     with_regen_bridge do
       with_project({

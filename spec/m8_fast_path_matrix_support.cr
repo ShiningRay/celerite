@@ -41,8 +41,16 @@ def m8_matrix_copy_tree(source : String, destination : String) : Nil
 end
 
 def m8_matrix_restore(project : String, archive : String) : Nil
+  # POSIX cannot resolve the current directory after it is deleted, and every
+  # `Dir.glob`/relative path afterwards fails with "Error getting current
+  # directory". Step out while the tree is replaced, then step back in.
+  # Compare real paths: macOS `/var/...` is a symlink to `/private/var/...`.
+  original = Dir.current
+  inside = File.realpath(original) == File.realpath(project)
+  Dir.cd(Dir.tempdir) if inside
   FileUtils.rm_rf(project)
   m8_matrix_copy_tree(archive, project)
+  Dir.cd(original) if inside
 end
 
 def m8_matrix_snapshot(project : String, archive : String) : Nil
@@ -58,6 +66,9 @@ def m8_matrix_tree(project : String) : Hash(String, String)
       path = File.join(current, name)
       relative = Path[path].relative_to(Path[project]).to_s.gsub('\\', "/")
       next if relative == ".celerite/cache" || relative.starts_with?(".celerite/cache/")
+      # Internal fast-path bookkeeping, like the cache: the reference never
+      # writes it, and it must not turn a rejected hit into a tree diff.
+      next if relative.ends_with?("/.celerite-runtime-manifest.json") || relative == ".celerite-runtime-manifest.json"
       if File.directory?(path)
         tree[relative] = "dir"
         pending << path

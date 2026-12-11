@@ -132,7 +132,7 @@ GEM
     net-smtp (0.5.0)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   net-smtp
@@ -168,7 +168,7 @@ GEM
     net-smtp (0.5.0)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   net-smtp

@@ -37,7 +37,9 @@ private EXIT_CODE_MATRIX = [
   {"code-17", ["--code", "17"], 17},
   {"raise", ["--raise"], 1},
   {"exit-bang", ["--exit-bang"], 3},
-  {"signal", ["--signal"], 3},
+  # A signal-terminated child is 128+signal on POSIX; Windows reports its own
+  # status mapping for the same probe.
+  {"signal", ["--signal"], {% if flag?(:win32) %} 3 {% else %} 143 {% end %}},
 ] of Tuple(String, Array(String), Int32)
 
 record ExitCodeRun, code : Int32, stdout : String, stderr : String, root : String
@@ -113,7 +115,10 @@ private def exit_code_run(command : String, args : Array(String), app : String) 
   stdout = IO::Memory.new
   stderr = IO::Memory.new
   status = Process.run(command, args, chdir: app, output: stdout, error: stderr)
-  {status.exit_code, stdout.to_s, stderr.to_s}
+  # A signal-terminated reference (timeout, crash) has no exit code; report the
+  # shell convention instead of raising inside the comparison.
+  code = status.exit_code? || 128 + (status.exit_signal?.try(&.value) || 0)
+  {code, stdout.to_s, stderr.to_s}
 end
 
 private def exit_code_side_run(side : String, args : Array(String), reference : Bool) : ExitCodeRun

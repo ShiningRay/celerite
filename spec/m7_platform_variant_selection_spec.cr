@@ -79,7 +79,7 @@ describe "platform variant selection (ResolutionSource.select_variant)" do
     index = ResolverIndex{
       "myrack" => [
         kv_index_spec("myrack", "1.0.0", "ruby"),
-        kv_index_spec("myrack", "1.0.0", "x86_64-linux"),
+        kv_index_spec("myrack", "1.0.0", foreign_lock_platform),
       ],
     }
     spec = Celerite::Resolver::ResolutionSource.select_variant(index, "myrack", Celerite::Gem::Version.new("1.0.0"))

@@ -27,8 +27,7 @@ private def missing_spec_row_lockfile(remote : String = "#{spec_row_index_url}/"
           net-protocol
 
     PLATFORMS
-      ruby
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       net-smtp
@@ -49,8 +48,7 @@ private def complete_spec_row_lockfile(remote : String = "#{spec_row_index_url}/
           net-protocol
 
     PLATFORMS
-      ruby
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       net-smtp

@@ -36,7 +36,7 @@ private def fund_group_lockfile : String
     specs:
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     alpha!

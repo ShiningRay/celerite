@@ -181,16 +181,18 @@ private def with_solve_batch_server(responses : Array(JSON::Any), & : Celerite::
   FileUtils.mkdir_p(dir)
   marker = File.join(dir, "received")
   server = File.join(dir, "server.rb")
-  encoded = responses.map { |response| Base64.strict_encode(response.to_json) }
+  responses_file = File.join(dir, "responses.json")
+  # Ruby 4.0 no longer ships the `base64` bundled gem; ship the payloads as a
+  # JSON array instead of Base64-encoded strings.
+  File.write(responses_file, "[#{responses.map(&.to_json).join(",")}]")
   File.write(server, <<-RUBY)
     require "json"
-    require "base64"
-    responses = #{encoded.inspect}
+    responses = JSON.parse(File.read(#{responses_file.inspect}))
     index = 0
     STDIN.each_line do |line|
       envelope = JSON.parse(line)
       File.open(#{marker.inspect}, "a") { |io| io.puts envelope["op"] }
-      result = JSON.parse(Base64.decode64(responses.fetch(index)))
+      result = responses.fetch(index)
       index += 1
       STDOUT.puts JSON.generate({"proto" => envelope["proto"], "id" => envelope["id"], "ok" => true, "result" => result})
       STDOUT.flush

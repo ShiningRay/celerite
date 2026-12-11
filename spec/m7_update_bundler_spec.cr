@@ -6,7 +6,7 @@ require "./spec_helper"
 # `BUNDLED WITH`. A target that cannot be found fails with location 15 and
 # `The `bundle update --bundler` target version (<target>) does not exist`.
 private def with_update_bundler_env(project : String, profile : String = "4.0.24", &)
-  names = ["HOME", "USERPROFILE", "BUNDLE_PATH", "BUNDLE_APP_CONFIG", "CELERITE_BRIDGE_SERVER", "CELERITE_PROFILE_BUNDLER_VERSION"]
+  names = ["HOME", "USERPROFILE", "BUNDLE_PATH", "BUNDLE_APP_CONFIG", "CELERITE_BRIDGE_SERVER", "CELERITE_PROFILE_BUNDLER_VERSION", "CELERITE_REFERENCE_BUNDLER_LIB"]
   previous = names.to_h { |name| {name, ENV[name]?} }
   ENV["HOME"] = project
   ENV["USERPROFILE"] = project
@@ -14,6 +14,7 @@ private def with_update_bundler_env(project : String, profile : String = "4.0.24
   ENV["BUNDLE_APP_CONFIG"] = File.join(project, ".bundle")
   ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
   ENV["CELERITE_PROFILE_BUNDLER_VERSION"] = profile
+  ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = reference_bundler_lib_path(profile) || ""
   begin
     yield
   ensure

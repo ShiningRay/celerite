@@ -19,6 +19,7 @@ end
 describe "bench-m8 driver arguments" do
   it "prints help without starting a benchmark" do
     pending! "bash not available" unless Process.find_executable("bash")
+    pending! "on Linux the shell driver delegates to script/bench_m8.rb" if {{ flag?(:linux) }}
     code, out, err = run_bench_m8(["--help"])
     code.should eq(0)
     out.should contain("--yjit")
@@ -38,6 +39,7 @@ describe "bench-m8 driver arguments" do
 
   it "rejects empty, zero, nonnumeric and unknown arguments" do
     pending! "bash not available" unless Process.find_executable("bash")
+    pending! "on Linux the shell driver delegates to script/bench_m8.rb" if {{ flag?(:linux) }}
     {
       ["--runs=0"]              => "--runs must be at least 1",
       ["--runs=abc"]            => "--runs must be a positive integer",

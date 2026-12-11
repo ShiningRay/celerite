@@ -91,6 +91,11 @@ private def locked_typed_source_files(include_plugin : Bool, version : String) :
   lock = File.read(File.join(root, "Gemfile.lock"))
     .gsub("file:///@INDEX_DIR@/", "#{index_remote}/")
     .gsub("@BUNDLER_VERSION@", version)
+  # The differential fixture locks the Windows host; use this host's platform
+  # so the existing lock covers it and `lock` stays on the reuse path.
+  lock = lock.sub(/PLATFORMS\n(?:[ \t]+\S+\n)+/) do
+    "PLATFORMS\n  #{host_lock_platform}\n"
+  end
   files["Gemfile.lock"] = lock
   unless include_plugin
     files.each_key.select(&.starts_with?(".bundle/")).each { |key| files.delete(key) }
