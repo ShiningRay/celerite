@@ -37,7 +37,9 @@ private EXIT_CODE_MATRIX = [
   {"code-17", ["--code", "17"], 17},
   {"raise", ["--raise"], 1},
   {"exit-bang", ["--exit-bang"], 3},
-  {"signal", ["--signal"], 3},
+  # A signal-terminated child is 128+signal on POSIX; Windows reports its own
+  # status mapping for the same probe.
+  {"signal", ["--signal"], {% if flag?(:win32) %} 3 {% else %} 143 {% end %}},
 ] of Tuple(String, Array(String), Int32)
 
 record ExitCodeRun, code : Int32, stdout : String, stderr : String, root : String
