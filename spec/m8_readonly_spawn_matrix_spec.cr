@@ -85,7 +85,9 @@ private def m8ro_with_environment(& : String ->) : Nil
     Dir.mkdir_p(home)
     Dir.mkdir_p(tmp)
     ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
-    ENV.delete("CELERITE_REFERENCE_BUNDLER_LIB")
+    # Keep the pinned reference visible even with an isolated GEM_HOME; without
+    # it the bridge cannot activate 4.0.24 and the RPC matrix gains a fallback.
+    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = reference_bundler_lib_path("4.0.24") || ""
     ENV.delete("CELERITE_PROFILE_BUNDLER_VERSION")
     ENV.delete("RUBYOPT")
     ENV.delete("RUBYLIB")

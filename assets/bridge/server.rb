@@ -1383,9 +1383,12 @@ def load_fiddle!
     require "fiddle"
   rescue LoadError
     bundled = Dir.glob(File.join(RbConfig::CONFIG["rubylibprefix"], "gems", "*", "gems", "fiddle-*", "lib"))
-    raise if bundled.empty?
+    # A bundled gem's native extension lives under the shared extensions tree,
+    # not in the gem's lib dir; `fiddle.rb` requires `fiddle.so` from there.
+    extensions = Dir.glob(File.join(Gem.default_dir, "extensions", "*", "*", "fiddle-*"))
+    raise if bundled.empty? && extensions.empty?
 
-    $LOAD_PATH.unshift(*bundled)
+    $LOAD_PATH.unshift(*(bundled + extensions))
     require "fiddle"
   end
 end

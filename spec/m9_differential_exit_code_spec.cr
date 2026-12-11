@@ -113,7 +113,10 @@ private def exit_code_run(command : String, args : Array(String), app : String) 
   stdout = IO::Memory.new
   stderr = IO::Memory.new
   status = Process.run(command, args, chdir: app, output: stdout, error: stderr)
-  {status.exit_code, stdout.to_s, stderr.to_s}
+  # A signal-terminated reference (timeout, crash) has no exit code; report the
+  # shell convention instead of raising inside the comparison.
+  code = status.exit_code? || 128 + (status.exit_signal?.try(&.value) || 0)
+  {code, stdout.to_s, stderr.to_s}
 end
 
 private def exit_code_side_run(side : String, args : Array(String), reference : Bool) : ExitCodeRun

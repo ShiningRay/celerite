@@ -36,7 +36,7 @@ describe "celerite runtime manifest native extension load (task-478)" do
   it "loads the compiled extension and keeps RubyGems' require-path order" do
     root = File.expand_path("..", __DIR__)
     if reason = t478_skip_reason(root)
-      pending reason
+      pending! reason
     end
 
     app = File.join(root, "tmp-t478-spec-#{Process.pid}-#{Random.rand(1_000_000)}")

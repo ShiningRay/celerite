@@ -94,6 +94,7 @@ describe "binstubs template rendering" do
   end
 
   it "keeps the Windows .cmd wrapper on the rendered body" do
+    pending! "the .cmd wrapper is a Windows-only artifact" unless host_lock_platform == "x64-mingw-ucrt"
     with_project({"Gemfile" => binstub_gemfile}) do |dir|
       with_binstub_env(dir) do
         binstub_install(dir)
