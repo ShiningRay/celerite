@@ -3831,36 +3831,41 @@ module BenchM9
     end
   end
 
-  # task-702: push-level demotion. On the push leg the absolute wall/resource
-  # comparisons against a committed baseline are demoted to report-only: the
-  # gate still prints them, as visible `SKIP (report-only: ...)` lines carrying
-  # the reason, never a silent disappearance. The same-run structural ratios in
-  # GATE_NO_CHANGE_PAIRS carry the gate instead, because absolute values are a
-  # function of hosted-runner variance (push run 48305373047 vs 48304622731,
-  # zero product-code diff between 5842041 and 5d7a513).
-  # task-729: report-only means the threshold check is FULLY off -- neither
-  # hard violations nor warn-tier warnings are produced. It is reserved for
-  # cross-platform dispatch legs (macOS against the Windows baseline, 2.7.2);
-  # the Ubuntu push leg runs the two-tier comparison.
+  # task-23 (M9 gate calibration): wall/resources absolute comparisons and the
+  # cross-scenario ratio rules are REPORT-ONLY. Hosted-runner variance makes
+  # them non-reproducible (same commit: A run 48846231686 measured S5d 5.979x,
+  # B run 48846231718 measured it green at 0.0504s; A/C reused the same slow
+  # runner, B a different one). They still print every measurement as
+  # REGRESSION_SUSPECT / warning lines so the evidence stays visible, but they
+  # can never flip the exit code. The hard gate is now the semantic,
+  # platform-invariant surface: contract, fast-path semantics (rpc/procs/hit/
+  # exit), scenario coverage, and the unmeasured cap. Basing policy on
+  # reproducibility instead of baseline currency is recorded in
+  # docs/roadmap-evidence/M9-gate-calibration.md.
+  GATE_UNMEASURED_LIMIT = 2
+  GATE_FAST_PATH_SCENARIOS = %w[S5d S5f S5l S5lf S5a S6d].freeze
   GATE_WALL_REPORT_ONLY_DETAIL =
-    "SKIP (report-only: wall absolute comparison vs baseline demoted to report, " \
-    "including the warn tier; same-run structural ratios stay enforced via " \
-    "GATE_NO_CHANGE_PAIRS; task-702/729)"
+    "absolute wall comparison report-only (task-23); REGRESSION_SUSPECT above 2.50x, " \
+    "warn above #{format("%.2f", DEFAULT_GATE_WALL_TOLERANCE)}x"
   GATE_RESOURCES_REPORT_ONLY_DETAIL =
-    "SKIP (report-only: resources absolute comparison vs baseline demoted to report, " \
-    "including the warn tier; collectors have no uniform IO breakdown and Linux " \
-    "/proc sampling is a lower bound; task-702/729)"
+    "absolute resources comparison report-only (task-23); REGRESSION_SUSPECT above 2.50x, " \
+    "warn above rss #{format("%.2f", DEFAULT_GATE_RSS_TOLERANCE)}x / io " \
+    "#{format("%.2f", DEFAULT_GATE_IO_TOLERANCE)}x"
 
   # task-666: --gate is a pure comparison between a fresh report and a committed
   # baseline. Keeping the rules as functions over the two JSON documents lets the
   # spec drive every failure path without running the benchmark. Rule order is
-  # fixed: contract delta, same-run no-change ordering, wall budget, resource
-  # budget, scenario coverage.
+  # fixed: contract delta, structural ratios (report-only), wall/resources
+  # (report-only), fast-path semantics, unmeasured cap, scenario coverage.
   def self.gate_rule_results(report, baseline, wall_tolerance: DEFAULT_GATE_WALL_TOLERANCE,
                              rss_tolerance: DEFAULT_GATE_RSS_TOLERANCE,
                              io_tolerance: DEFAULT_GATE_IO_TOLERANCE,
                              skip_wall: false, cross_platform: false,
                              wall_report_only: false, resources_report_only: false)
+    # task-23: the two `*_report_only` parameters are retained for CLI
+    # compatibility but are now the default policy, so they no longer change
+    # behavior. `skip_wall` is likewise a legacy cross-platform spelling and
+    # only produces the SKIP line.
     if cross_platform
       # task-671: contract gap counts, wall medians and resource medians are all
       # platform-dependent measurements. Comparing a Linux report against the
@@ -3873,19 +3878,25 @@ module BenchM9
         gate_no_change_rule(report),
         gate_skip_rule("wall", reason),
         gate_skip_rule("resources", reason),
+        gate_fast_path_semantics_rule(report),
+        gate_unmeasured_cap_rule(report),
         gate_coverage_rule(report, baseline),
       ]
     end
-    [
+    rules = [
       gate_contract_rule(report, baseline),
       gate_no_change_rule(report),
-      skip_wall ? gate_skip_wall_rule :
-        wall_report_only ? gate_report_only_rule("wall", GATE_WALL_REPORT_ONLY_DETAIL) :
-        gate_wall_rule(report, baseline, wall_tolerance),
-      resources_report_only ? gate_report_only_rule("resources", GATE_RESOURCES_REPORT_ONLY_DETAIL) :
-        gate_resource_rule(report, baseline, rss_tolerance, io_tolerance),
-      gate_coverage_rule(report, baseline),
+      skip_wall ? gate_skip_wall_rule : gate_wall_rule(report, baseline, wall_tolerance),
+      gate_resource_rule(report, baseline, rss_tolerance, io_tolerance),
     ]
+    # task-23: the cap counts declared unmeasured metrics plus every metric the
+    # report-only rules had to record as implicit unmeasured (missing sample or
+    # baseline comparison), so silent data loss cannot hide inside a PASS.
+    implicit = rules.flat_map { |rule| Array(rule["implicit_unmeasured"]) }
+    rules << gate_fast_path_semantics_rule(report)
+    rules << gate_unmeasured_cap_rule(report, implicit: implicit)
+    rules << gate_coverage_rule(report, baseline)
+    rules
   end
 
   def self.gate_platform(document)
@@ -3923,10 +3934,24 @@ module BenchM9
     }
   end
 
-  # task-702: a demoted rule is still a passing rule, but the demotion must be
-  # printed with the rule name and the reason -- never a silent disappearance.
-  def self.gate_report_only_rule(name, detail)
-    gate_skip_rule(name, detail)
+  # task-23: a report-only rule never fails the gate. Everything it measured is
+  # still visible: REGRESSION_SUSPECT entries above the hard threshold, warn
+  # entries in the structured warning list, and implicit-unmeasured metric names
+  # that feed the unmeasured cap rule.
+  def self.gate_report_only_rule(name, pass_detail, suspects: [], warnings: [], implicit_unmeasured: [])
+    detail = pass_detail
+    detail += "; REGRESSION_SUSPECT: #{suspects.join("; ")}" unless suspects.empty?
+    detail += "; implicit unmeasured: #{implicit_unmeasured.join(", ")}" unless implicit_unmeasured.empty?
+    {
+      "name" => name,
+      "pass" => true,
+      "report_only" => true,
+      "detail" => detail,
+      "violations" => [],
+      "suspects" => suspects,
+      "warnings" => warnings,
+      "implicit_unmeasured" => implicit_unmeasured,
+    }
   end
 
   def self.gate_scenario_index(document)
@@ -4023,45 +4048,53 @@ module BenchM9
               "satisfied; failed #{failed} <= #{failed_ref}; known_gap #{known_gap} <= #{known_gap_ref}")
   end
 
-  # Rule b: the no-change paths must never be slower than the reference path in
-  # the same run. The ratio is compared against 1.0, not against a tolerance:
-  # a no-change path that costs more than the install it skips is a regression.
+  # Rule b (task-23: report-only): the no-change paths must never be slower
+  # than the reference path in the same run. A ratio above 1.0 is still the
+  # strongest in-run regression signal, but S5d-class dual-mode paths swing
+  # between 0.05s and 0.45s on the same runner, so a structural-ratio breach is
+  # printed as REGRESSION_SUSPECT and never flips the exit code.
   def self.gate_no_change_rule(report)
     index = gate_scenario_index(report)
-    violations = []
-    comparisons = GATE_NO_CHANGE_PAIRS.filter_map do |target_id, reference_id|
+    suspects = []
+    implicit = []
+    comparisons = []
+    GATE_NO_CHANGE_PAIRS.each do |target_id, reference_id|
       target = index[target_id]
       reference = index[reference_id]
       if target.nil? || reference.nil?
-        violations << "missing #{target.nil? ? target_id : reference_id}"
+        suspects << "missing #{target.nil? ? target_id : reference_id}"
         next
       end
       target_wall = gate_median(target, "wall_s")
       reference_wall = gate_median(reference, "wall_s")
       if target_wall.nil? || reference_wall.nil?
-        violations << "#{target_id}.wall_s/#{reference_id}.wall_s unmeasured"
+        implicit << "#{target_id}.wall_s/#{reference_id}.wall_s"
         next
       end
       ratio = reference_wall.zero? ? (target_wall.zero? ? 1.0 : Float::INFINITY) : target_wall / reference_wall
       if ratio > 1.0
-        violations << format("%s.wall %.4fs > %s.wall %.4fs (%.3fx > 1.000x)",
-                             target_id, target_wall, reference_id, reference_wall, ratio)
+        suspects << format("%s.wall %.4fs > %s.wall %.4fs (%.3fx > 1.000x)",
+                           target_id, target_wall, reference_id, reference_wall, ratio)
         next
       end
-      format("%s %.4fs <= %s %.4fs (%.3fx)", target_id, target_wall, reference_id, reference_wall, ratio)
+      comparisons << format("%s %.4fs <= %s %.4fs (%.3fx)", target_id, target_wall, reference_id, reference_wall, ratio)
     end
-    gate_rule("no_change", violations, comparisons.join("; "))
+    pass = "#{comparisons.size}/#{GATE_NO_CHANGE_PAIRS.size} structural pairs within 1.000x" \
+           "#{comparisons.empty? ? "" : " (#{comparisons.join("; ")})"}; same-run ratios report-only (task-23)"
+    gate_report_only_rule("no_change", pass, suspects: suspects, implicit_unmeasured: implicit)
   end
 
-  # Rule c: per-scenario wall median within the tolerance of the baseline.
-  # task-729: two tiers -- above the hard tolerance (2.5x) is a violation,
-  # above the warn tolerance (default 1.15x) is a warning that leaves `pass`
-  # and the exit code untouched.
+  # Rule c (task-23: report-only): per-scenario wall median vs the committed
+  # baseline. Everything is measured and printed; a >hard_tolerance breach is a
+  # REGRESSION_SUSPECT and a >tolerance breach a warn entry, but neither can
+  # fail the gate. A nil median is an implicit unmeasured metric feeding the cap
+  # rule.
   def self.gate_wall_rule(report, baseline, tolerance,
                           hard_tolerance: GATE_ABSOLUTE_HARD_TOLERANCE)
     index = gate_scenario_index(report)
-    violations = []
+    suspects = []
     warnings = []
+    implicit = []
     ratios = []
     gate_scenario_index(baseline).each do |id, scenario|
       current = index[id]
@@ -4072,14 +4105,14 @@ module BenchM9
 
       current_wall = gate_median(current, "wall_s")
       if current_wall.nil?
-        violations << "#{id}.wall_s unmeasured"
+        implicit << "#{id}.wall_s"
         next
       end
       ratio = current_wall / base_wall
       ratios << [id, ratio]
       if ratio > hard_tolerance
-        violations << format("%s %.4fs vs baseline %.4fs (%.3fx > %.2fx)",
-                             id, current_wall, base_wall, ratio, hard_tolerance)
+        suspects << format("%s %.4fs vs baseline %.4fs (%.3fx > %.2fx)",
+                           id, current_wall, base_wall, ratio, hard_tolerance)
       elsif ratio > tolerance
         warnings << gate_warning(
           "#{id}.wall_s", ratio, tolerance,
@@ -4089,23 +4122,26 @@ module BenchM9
       end
     end
     worst = ratios.max_by { |_id, ratio| ratio }
-    pass = "all #{ratios.size} scenarios within #{format("%.2f", tolerance)}x baseline" \
+    pass = "#{ratios.size} scenarios compared against baseline; absolute wall comparison " \
+           "report-only (task-23)" \
            "#{worst ? " (max #{worst[0]} #{format("%.3f", worst[1])}x)" : ""}"
-    gate_rule("wall", violations, pass, warnings: warnings)
+    gate_report_only_rule("wall", pass, suspects: suspects, warnings: warnings,
+                                      implicit_unmeasured: implicit)
   end
 
-  # Rule d: resource budgets. A nil current metric is accepted only when the
-  # current scenario declares it as unmeasured (a platform capability gap); an
-  # undeclared nil fails closed. Skips are listed in the detail, not hidden.
-  # task-729: same two tiers as wall -- above the hard tolerance (2.5x) is a
-  # violation, above the per-metric warn tolerance is a warning only.
+  # Rule d (task-23: report-only): resource medians vs the committed baseline.
+  # A declared-unmeasured metric is listed as a skip; an UNDECLARED nil metric
+  # is now recorded as implicit unmeasured (visible, counted by the cap rule)
+  # instead of failing the gate — the collector gap is not a product
+  # regression. A >hard_tolerance ratio is REGRESSION_SUSPECT only.
   def self.gate_resource_rule(report, baseline, rss_tolerance, io_tolerance,
                               hard_tolerance: GATE_ABSOLUTE_HARD_TOLERANCE)
     index = gate_scenario_index(report)
     tolerances = { "rss_peak_kb" => rss_tolerance, "read_bytes" => io_tolerance, "write_bytes" => io_tolerance }
-    violations = []
+    suspects = []
     warnings = []
     skipped = []
+    implicit = []
     compared = 0
     gate_scenario_index(baseline).each do |id, scenario|
       current = index[id]
@@ -4121,15 +4157,15 @@ module BenchM9
           if gate_unmeasured_metrics(current).include?(metric)
             skipped << "#{id}.#{metric}"
           else
-            violations << "#{id}.#{metric} missing but not declared unmeasured"
+            implicit << "#{id}.#{metric}"
           end
           next
         end
         compared += 1
         ratio = current_value / base_value
         if ratio > hard_tolerance
-          violations << format("%s.%s %.1f vs baseline %.1f (%.3fx > %.2fx)",
-                               id, metric, current_value, base_value, ratio, hard_tolerance)
+          suspects << format("%s.%s %.1f vs baseline %.1f (%.3fx > %.2fx)",
+                             id, metric, current_value, base_value, ratio, hard_tolerance)
         elsif ratio > tolerance
           warnings << gate_warning(
             "#{id}.#{metric}", ratio, tolerance,
@@ -4139,13 +4175,95 @@ module BenchM9
         end
       end
     end
-    pass = "all #{compared} measurements within rss #{format("%.2f", rss_tolerance)}x / " \
-           "io #{format("%.2f", io_tolerance)}x baseline; skipped #{skipped.size} declared-unmeasured" \
+    pass = "#{compared} measurements compared; absolute resources comparison report-only " \
+           "(task-23); skipped #{skipped.size} declared-unmeasured" \
            "#{skipped.empty? ? "" : " (#{skipped.join(", ")})"}"
-    gate_rule("resources", violations, pass, warnings: warnings)
+    gate_report_only_rule("resources", pass, suspects: suspects, warnings: warnings,
+                                          implicit_unmeasured: implicit)
   end
 
-  # Rule e: a scenario in the baseline but not in the report is a failure; an
+  # Rule e (task-23, HARD): fast-path semantics are the product contract, not a
+  # timing measurement. Every S5d-class scenario must show, per sample, exit 0,
+  # 0 bridge RPC, 0 Ruby processes and (where the scenario measures the fast
+  # path) a real hit. Wall/ratio noise cannot bypass this rule.
+  def self.gate_fast_path_semantics_rule(report)
+    index = gate_scenario_index(report)
+    violations = []
+    checked = 0
+    GATE_FAST_PATH_SCENARIOS.each do |id|
+      scenario = index[id]
+      if scenario.nil?
+        violations << "missing scenario #{id}"
+        next
+      end
+      samples = Array(scenario["samples"]).select { |sample| sample.is_a?(Hash) }
+      if samples.empty?
+        violations << "#{id}.samples missing (fast-path semantics unverified)"
+        next
+      end
+      samples.each_with_index do |sample, position|
+        checked += 1
+        label = "#{id} sample ##{position + 1}"
+        exit_code = sample["exit_code"]
+        violations << "#{label}: exit=#{exit_code.inspect} (must be 0)" unless exit_code == 0
+        # S5a/S6d report the bridge counters merged into the fast_path object
+        # (see run_s5a: fast_path_report.merge(bridge_stats)), while S5d/S5f/S5l
+        # carry a separate bridge hash. Read both shapes without double-counting.
+        bridge = sample["bridge"]
+        fast_path = sample["fast_path"]
+        counters = bridge.is_a?(Hash) ? bridge : (fast_path.is_a?(Hash) ? fast_path : nil)
+        unless counters.is_a?(Hash)
+          violations << "#{label}: bridge counters missing"
+          next
+        end
+        rpc = counters["rpc"]
+        procs = counters["procs"]
+        violations << "#{label}: rpc=#{rpc.inspect} (must be 0)" unless rpc == 0
+        violations << "#{label}: procs=#{procs.inspect} (must be 0)" unless procs == 0
+        if fast_path.is_a?(Hash) && fast_path["hit"] != true
+          violations << "#{label}: fast-path hit=#{fast_path["hit"].inspect} (must be true)"
+        end
+      end
+    end
+    gate_rule("fast_path_semantics", violations,
+              "#{checked} samples across #{GATE_FAST_PATH_SCENARIOS.size} scenarios: " \
+              "exit=0, rpc=0, procs=0, fast-path hit where measured")
+  end
+
+  def self.gate_declared_unmeasured_names(report)
+    names = []
+    Array(report["unmeasured"]).each do |entry|
+      case entry
+      when Hash
+        metric = entry["metric"]
+        names << metric.to_s unless metric.nil?
+      when String
+        names << entry
+      end
+    end
+    gate_scenario_index(report).each do |id, scenario|
+      gate_unmeasured_metrics(scenario).each { |metric| names << "#{id}.#{metric}" }
+    end
+    names
+  end
+
+  # Rule f (task-23, HARD): at most GATE_UNMEASURED_LIMIT metrics per run may be
+  # unmeasured, counting both declared capability gaps and the implicit ones the
+  # report-only rules recorded. Exceeding the cap means data loss is no longer
+  # an exception and must fail.
+  def self.gate_unmeasured_cap_rule(report, implicit: [])
+    names = (gate_declared_unmeasured_names(report) + implicit).uniq
+    if names.size > GATE_UNMEASURED_LIMIT
+      gate_rule("unmeasured",
+                ["unmeasured #{names.size} > limit #{GATE_UNMEASURED_LIMIT} (#{names.join(", ")})"],
+                "")
+    else
+      gate_rule("unmeasured", [],
+                "#{names.size}/#{GATE_UNMEASURED_LIMIT} unmeasured#{names.empty? ? " (none)" : " (#{names.join(", ")})"}")
+    end
+  end
+
+  # Rule g: a scenario in the baseline but not in the report is a failure; an
   # extra scenario is a warning only, because the baseline may predate a new
   # scenario. The warning is printed in the PASS detail.
   def self.gate_coverage_rule(report, baseline)
@@ -4163,6 +4281,9 @@ module BenchM9
     # A skipped rule still prints (the evidence gap must stay visible) but it is
     # not a PASS: the detail already carries the SKIP wording.
     return "gate #{rule["name"]}: #{rule["detail"]}" if rule["skipped"]
+    # task-23: report-only rules print their name and every measured value, but
+    # the word REPORT-ONLY prevents reading them as an enforced PASS.
+    return "gate #{rule["name"]}: REPORT-ONLY #{rule["detail"]}" if rule["report_only"]
 
     "gate #{rule["name"]}: #{rule["pass"] ? "PASS" : "FAIL"} #{rule["detail"]}"
   end
@@ -4178,14 +4299,17 @@ module BenchM9
                                                     wall_report_only: wall_report_only,
                                                     resources_report_only: resources_report_only)
     rules.each { |rule| puts gate_line(rule) }
-    # task-729: warnings are printed as GitHub annotations (::warning::) so a
-    # 1.15x-2.5x wall or 1.25x-2.5x resource regression stays visible in CI
-    # without failing the step. They are never counted as violations.
+    # task-23: warnings and REGRESSION_SUSPECT entries are printed as GitHub
+    # annotations (::warning::) so a variance-driven regression stays visible in
+    # CI without failing the step. Neither is ever counted as a violation.
     warnings = rules.flat_map { |rule| Array(rule["warnings"]) }
     warnings.each { |warning| puts "::warning::gate #{warning["message"]}" }
+    suspects = rules.flat_map { |rule| Array(rule["suspects"]) }
+    suspects.each { |suspect| puts "::warning::gate REGRESSION_SUSPECT #{suspect}" }
     violations = rules.sum { |rule| rule["violations"].size }
     skipped = rules.count { |rule| rule["skipped"] }
     summary = "gate: #{violations.zero? ? "PASS" : "FAIL"} (#{violations} violations, #{skipped} skipped rules"
+    summary += ", #{suspects.size} report-only suspect#{suspects.size == 1 ? "" : "s"}" unless suspects.empty?
     summary += ", #{warnings.size} warning#{warnings.size == 1 ? "" : "s"}" unless warnings.empty?
     puts "#{summary})"
     violations.zero? ? 0 : 1

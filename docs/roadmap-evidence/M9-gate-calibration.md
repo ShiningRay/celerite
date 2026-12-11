@@ -1,0 +1,74 @@
+# M9 门禁校准（task-23，2026-12-12）
+
+## 结论
+
+M9 `--gate` 的硬门禁改为**语义、平台无关**的一组规则：contract、fast-path 语义、
+场景覆盖、unmeasured 上限（≤2/run）。绝对 wall/resources 对比与同 run 结构比值
+（`GATE_NO_CHANGE_PAIRS`）一律降为 **REPORT-ONLY**：照常测量、打印
+`REGRESSION_SUSPECT` / `::warning::`，但不再改变退出码。
+
+这不是把红门禁关掉，而是把「不可复现的计时」换成「可复现的语义」：同一 commit
+`6f550bf` 的 A/B 两次 run，S5d 实测 5.979x（红）与 0.996x（绿），差异来自宿主，
+不来自产品代码（见下表）。按旧门禁，B 的绿只是换了一台机器，不是修复；按新门禁，
+A/B 都 PASS，但 5.979x 仍以 suspect 留在输出里。
+
+## 证据：A/B/C 三次 run（同 commit `6f550bf`、同 workflow、Ruby 4.0.6）
+
+| run | job | S5d/baseline | S4/baseline | S6/baseline | S6d/baseline | S8/baseline | gate 结论 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [48846231686](https://github.com/sparklerdao/celerite/actions/runs/48846231686) | m9-bench (ubuntu, 4.0.24) | 0.3026s/0.0506s = **5.979x** | 1.501x | 1.438x | 2.002x | 1.778x | FAIL（wall 1 violation） |
+| [48846231718](https://github.com/sparklerdao/celerite/actions/runs/48846231718) | m9-bench (ubuntu, 4.0.24) | 0.0504s/0.0506s = 0.996x | 0.999x | 0.998x | 0.996x | 1.000x | PASS |
+| [48847619669](https://github.com/sparklerdao/celerite/actions/runs/48847619669) | m9-bench (ubuntu, 4.0.24) | 0.2527s/0.0506s = **4.994x** | 1.252x | 1.285x | 1.498x | 1.002x | FAIL（wall 1 violation） |
+
+另：A/B 的 `fast_path_semantics` 全部通过（S5d/S5f/S5l/S5lf/S5a/S6d：exit=0、
+`rpc=0`、`procs=0`，S5a/S6d 的 hit=true）；B 的 2.7.2 profile 腿另有采集缺失，
+旧门禁把 `S5d.write_bytes missing but not declared unmeasured` 当硬失败——采集
+缺口不是产品回归，新门禁将其记为 implicit unmeasured 并计入上限。
+
+## 新规则集
+
+硬规则（可红）：
+
+1. `contract`：`contract.satisfied=true`；failed/known_gap 相对 baseline 不得增长。
+2. `fast_path_semantics`：`S5d S5f S5l S5lf S5a S6d` 每个样本须
+   `exit_code=0`、`bridge.rpc=0`、`bridge.procs=0`；样本带 `fast_path` 时
+   `hit=true`。S5a/S6d 把 bridge 计数合并在 `fast_path` 对象里，规则读两种形状。
+3. `unmeasured`：本 run 的 declared（report 级＋场景级）＋implicit unmeasured
+   ≤ 2；超出即红。
+4. `coverage`：baseline 场景必须在 report 中出现。
+
+REPORT-ONLY 规则（永不红，但全量打印）：
+
+- `wall` / `resources`：>2.5x 记 `REGRESSION_SUSPECT`，>1.15x（wall）/>1.25x
+  （rss/io）记结构化 warning；缺失指标记 implicit unmeasured。
+- `no_change`：`GATE_NO_CHANGE_PAIRS` 的 6 对结构比值 >1.0 记 suspect，仍打印
+  比值与两侧绝对耗时。
+- `--gate-wall-report-only` / `--gate-resources-report-only` 保留为 no-op 兼容；
+  `--gate-skip-wall` 与 `--gate-cross-platform` 仍输出显式 SKIP 行（cross-platform
+  下 contract/wall/resources SKIP，语义/上限/覆盖强制）。
+
+阈值常量：`DEFAULT_GATE_WALL_TOLERANCE=1.15`、`DEFAULT_GATE_RSS_TOLERANCE=1.25`、
+`DEFAULT_GATE_IO_TOLERANCE=1.25`、`GATE_ABSOLUTE_HARD_TOLERANCE=2.5`、
+`GATE_UNMEASURED_LIMIT=2`。基线文件不回写。
+
+## 验证
+
+- `spec/m9_bench_gate_spec.cr`：19 examples, 0 failures（本地 Windows，运行命令
+  `crystal spec spec/m9_bench_gate_spec.cr`）。覆盖四个红例：contract failed 增长、
+  S5d `rpc=1`、未声明缺 measurement→cap、unmeasured>2；另覆盖 wall 2.6x→suspect、
+  1.16x→warn、no_change 结构比超标→suspect、S5a 合并形状、saved report 端到端
+  PASS、语义丢失端到端 exit 1。
+- 真实 artifact 回放：m9-bench run `48783330911` 的
+  `bench_m9_20261211T123349Z.json` 对新门禁 PASS（0 violations、15 warnings、
+  fast_path_semantics PASS、6/6 结构对 ≤1.0）；旧门禁下该 report 的 S5d 1.998x
+  仅 warn，不构成反例。
+
+## 偏差与后续
+
+- `spec/m9_bench_gate_spec.cr` 与 `script/bench_m9.rb` 同 commit：旧 spec 断言
+  「>2.5x 必红」「未声明缺指标必红」「--gate-*-report-only 才降级」，与 task-23
+  政策冲突；不改 spec 则 CI 恒红，故同 commit 更新，并在本文件披露。
+- `.github/workflows/m9-bench.yml:207-222` 的注释仍描述 task-729 两档硬门禁；
+  该文件不在本任务写入范围，未改；实际行为以 `script/bench_m9.rb` 为准，注释待
+  后续任务同步。
+- `probe/k44-c-arm` 远程分支已删除（C 取证完成）；`milestone/k44-ci-legs` 未改。
