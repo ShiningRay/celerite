@@ -52,6 +52,12 @@ set -uo pipefail
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 bundler_version="${BUNDLER_REF_VERSION:-4.0.24}"
+# The host platform whose row belongs in a fixture's PLATFORMS section. The
+# fixtures and golden files were recorded on Windows; on Linux/macOS a literal
+# x64-mingw-ucrt makes both sides re-resolve (or writes a foreign platform),
+# so a line that is exactly the platform entry is rewritten to this host.
+host_platform="$(ruby -e 'require "rubygems"; print Gem::Platform.local')"
+platform_rewrite="s|^\([[:space:]]*\)x64-mingw-ucrt\([[:space:]]*\)\$|\1${host_platform}\2|"
 # CELERITE_BIN overrides the engine under test (e.g. a gem-installed shim:
 # CELERITE_BIN="$gem_home/bin/celerite" script/differential <fixture>).
 # When CELERITE_BIN is explicitly provided, require the file to exist and
@@ -219,7 +225,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   copy_fixture_text() {
     local src="$1" dst="$2" tmp
     tmp="$(dirname "$dst")/.celerite-copy.$$"
-    sed -e "s|@INDEX_DIR@|$index_dir|" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|" -e "s|@BUNDLER_VERSION@|$bundler_version|" "$src" > "$tmp"
+    sed -e "s|@INDEX_DIR@|$index_dir|" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|" -e "s|@BUNDLER_VERSION@|$bundler_version|" -e "/^[[:space:]]*x64-mingw-ucrt[[:space:]]*$/s/x64-mingw-ucrt/$host_platform/" "$src" > "$tmp"
     # MSYS grep auto-strips CRLF before matching, so `grep -q $'\r'` cannot
     # see it; inspect the hex dump instead (0d0a = CRLF byte pair).
     if od -An -tx1 "$src" | tr -d ' \n' | grep -q '0d0a'; then
@@ -389,7 +395,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
       [ -z "$line" ] && continue
       # Environment values may point at fixture indexes
       # (`BUNDLE_MIRROR__HTTPS://RUBYGEMS.ORG=file:///@INDEX_DIR@`).
-      line="$(printf '%s' "$line" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g")"
+      line="$(printf '%s' "$line" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite")"
       case "$line" in
         unset:*)
           fixture_unset+=(-u "${line#unset:}")
@@ -493,7 +499,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   : > "$work/ref.out"; : > "$work/ref.err"; ref_code=0; ref_n=0
   while IFS= read -r cmd <&3; do
     [ -z "$cmd" ] && continue
-    cmd="$(printf '%s' "$cmd" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g")"
+    cmd="$(printf '%s' "$cmd" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite")"
     ref_n=$((ref_n + 1))
     (
       cd "$ref_sandbox/project" || exit 99
@@ -524,7 +530,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   done
   while IFS= read -r cmd <&4; do
     [ -z "$cmd" ] && continue
-    cmd="$(printf '%s' "$cmd" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g")"
+    cmd="$(printf '%s' "$cmd" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite")"
     cel_n=$((cel_n + 1))
     (
       cd "$cel_sandbox/project" || exit 99
@@ -589,7 +595,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   local -a stderr_needles=()
   if [ -f "$fixture_dir/stderr-contains" ]; then
     while IFS= read -r needle; do
-      needle="$(printf '%s' "$needle" | tr -d '\r' | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g")"
+      needle="$(printf '%s' "$needle" | tr -d '\r' | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite")"
       [ -z "$needle" ] && continue
       stderr_needles+=("$needle")
     done < "$fixture_dir/stderr-contains"
@@ -698,7 +704,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
     local rel expected_file side actual_file
     rel="$(head -1 "$equals_marker" | tr -d '\r')"
     expected_file="$work/file-equals.expected"
-    tail -n +2 "$equals_marker" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" > "$expected_file"
+    tail -n +2 "$equals_marker" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite" > "$expected_file"
     for side in ref cel; do
       if [ "$side" = "ref" ]; then actual_file="$ref_sandbox/project/$rel"; else actual_file="$cel_sandbox/project/$rel"; fi
       if ! diff -q "$expected_file" "$actual_file" >/dev/null 2>&1; then
@@ -717,7 +723,7 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   if [ -f "$contains_marker" ]; then
     while IFS=$'\t' read -r rel needle; do
       [ -z "$rel" ] && continue
-      needle="$(printf '%s' "$needle" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g")"
+      needle="$(printf '%s' "$needle" | sed -e "s|@INDEX_DIR@|$index_dir|g" -e "s|@SCOPED_INDEX_DIR@|$scoped_index_dir|g" -e "s|@LOCKED_DEPS_INDEX_DIR@|$locked_deps_index_dir|g" -e "s|@RUBY_CONSTRAINTS_INDEX_DIR@|$ruby_constraints_index_dir|g" -e "s|@PLATFORM_INDEX_DIR@|$platform_index_dir|g" -e "s|@PLUGIN_INDEX_DIR@|$plugin_index_dir|g" -e "s|@LOCKED_RUBY_INDEX_DIR@|$locked_ruby_index_dir|g" -e "s|@PLUGIN_SOURCE_INDEX_DIR@|$plugin_source_index_dir|g" -e "s|@PLUGIN_GEM_INDEX_DIR@|$plugin_gem_index_dir|g" -e "s|@LEGACY_INDEX_DIR@|$legacy_index_dir|g" -e "s|@LEGACY_ONLY_INDEX_DIR@|$legacy_only_index_dir|g" -e "s|@RUBY_VERSIONS_INDEX_DIR@|$ruby_versions_index_dir|g" -e "s|@BUNDLER_VERSION@|$bundler_version|g" -e "$platform_rewrite")"
       if ! grep -Fq -- "$needle" "$ref_sandbox/project/$rel" 2>/dev/null || \
          ! grep -Fq -- "$needle" "$cel_sandbox/project/$rel" 2>/dev/null; then
         ok=0; detail+="  file-contains differs ($rel): needle=$needle"$'\n'

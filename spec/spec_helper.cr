@@ -6,11 +6,11 @@ require "../src/celerite/cli"
 # Without a configured `path` the install target is the RubyGems directory
 # (`Gem.dir`), so the suite must never inherit the developer machine's gem
 # home: point GEM_HOME at a suite-local directory unless a spec chose one.
+SPEC_GEM_HOME_ROOT = File.expand_path(File.join(Dir.tempdir, "celerite-spec-gem-home-#{Process.pid}"))
 gem_home = ENV["GEM_HOME"]?
 if gem_home.nil? || gem_home.empty?
-  spec_gem_home = File.expand_path(File.join(Dir.tempdir, "celerite-spec-gem-home"))
-  Dir.mkdir_p(spec_gem_home)
-  ENV["GEM_HOME"] = spec_gem_home
+  Dir.mkdir_p(SPEC_GEM_HOME_ROOT)
+  ENV["GEM_HOME"] = SPEC_GEM_HOME_ROOT
 end
 
 # task-622: both no-change stores are on by default in the product. The suite's
@@ -55,6 +55,19 @@ end
 end
 
 Spec.around_each do |example|
+  # The fallback GEM_HOME is only there to keep the suite away from the
+  # developer's gem home. Sharing one directory across examples let a spec that
+  # installed json_pure make later `check` examples report "satisfied"; give
+  # every example its own subdirectory unless the example set its own.
+  if current = ENV["GEM_HOME"]?
+    if current == SPEC_GEM_HOME_ROOT || current.starts_with?("#{SPEC_GEM_HOME_ROOT}/")
+      fresh = File.join(SPEC_GEM_HOME_ROOT, "ex-#{Random.rand(1_000_000_000)}")
+      Dir.mkdir_p(fresh)
+      ENV["GEM_HOME"] = fresh
+      ENV["GEM_PATH"] = fresh
+    end
+  end
+
   saved = ENV.to_h
   begin
     example.run

@@ -44,11 +44,13 @@ def m8_matrix_restore(project : String, archive : String) : Nil
   # POSIX cannot resolve the current directory after it is deleted, and every
   # `Dir.glob`/relative path afterwards fails with "Error getting current
   # directory". Step out while the tree is replaced, then step back in.
-  inside = File.expand_path(Dir.current) == File.expand_path(project)
+  # Compare real paths: macOS `/var/...` is a symlink to `/private/var/...`.
+  original = Dir.current
+  inside = File.realpath(original) == File.realpath(project)
   Dir.cd(Dir.tempdir) if inside
   FileUtils.rm_rf(project)
   m8_matrix_copy_tree(archive, project)
-  Dir.cd(project) if inside
+  Dir.cd(original) if inside
 end
 
 def m8_matrix_snapshot(project : String, archive : String) : Nil

@@ -28,7 +28,7 @@ private def frozen_unlock_files : Hash(String, String)
   base = frozen_unlock_fixture_dir
   gemfile = File.read(File.join(base, "Gemfile"))
     .gsub("@INDEX_DIR@", frozen_unlock_index_remote)
-    .sub(/^ruby "[^"]*"$/, %(ruby "#{frozen_unlock_ruby_version}"))
+    .sub(/(?m)^ruby "[^"]*"$/, %(ruby "#{frozen_unlock_ruby_version}"))
   lock = File.read(File.join(base, "Gemfile.lock"))
     .gsub("@INDEX_DIR@", frozen_unlock_index_remote)
     .gsub("@BUNDLER_VERSION@", "4.0.24")
@@ -163,7 +163,7 @@ describe "M7(1) frozen ruby unlocking" do
   end
 
   it "prints the resolve notice for `check` under a 2.7.2 profile when not frozen" do
-    code, out, err = run_frozen_unlock_with(["check"], {"CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2"})
+    code, out, err = run_frozen_unlock_with(["check"], {"CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_LIB" => reference_bundler_lib_path("2.7.2") || ""})
     code.should eq(0)
     err.should eq("")
     out.should contain("Resolving dependencies...")
@@ -171,7 +171,7 @@ describe "M7(1) frozen ruby unlocking" do
   end
 
   it "prints the resolve notice for `list` under a 2.7.2 profile when not frozen" do
-    code, out, err = run_frozen_unlock_with(["list"], {"CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2"})
+    code, out, err = run_frozen_unlock_with(["list"], {"CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_LIB" => reference_bundler_lib_path("2.7.2") || ""})
     code.should eq(0)
     err.should eq("")
     out.should contain("Resolving dependencies...")

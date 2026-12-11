@@ -655,7 +655,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
       File.write(path, original)
       lock_path = File.join(project, "Gemfile.lock")
       lock = File.read(lock_path)
-      changed = lock.gsub("PLATFORMS\n  #{host_lock_platform}", "PLATFORMS\n  #{host_lock_platform}\n  #{foreign_lock_platform}")
+      changed = lock.gsub("  #{host_lock_platform}\n", "  #{host_lock_platform}\n  #{foreign_lock_platform}\n")
       changed.should_not eq(lock)
       File.write(lock_path, changed)
       lfp_matrix_parity(project)

@@ -13,6 +13,11 @@ jobs:
         crystal: ["1.21.1", "1.22.1"]
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Several compatibility specs ask the git history for a pinned
+          # pre-change revision (solve_batch's UnknownOp control, adapter
+          # baselines); a depth-1 checkout makes `git show` fail.
+          fetch-depth: 0
       - uses: crystal-lang/install-crystal@v1
         with:
           crystal: ${{ matrix.crystal }}
@@ -42,7 +47,15 @@ jobs:
       - run: crystal tool format --check src spec
 
   differential:
-    runs-on: ubuntu-latest
+    # The differential harness and its golden lockfiles were recorded on Windows
+    # (`script/differential` carries the MSYS path/normalisation contract, and
+    # 197 fixtures pin Windows platform rows). Linux runs the product suite and
+    # the fast-path matrix; the byte-differential goldens stay on the host they
+    # were captured on.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     strategy:
       matrix:
         include:
