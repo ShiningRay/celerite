@@ -198,7 +198,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 
 > **K5 核查（2026-12-11，task-20，基准 `7e1a7e8`）**：feature detect（Ruby 版本/profile/REFERENCE_BUNDLER_LIB）、失败行为（超时/协议/worker spawn；补 `spec/m10_k5_worker_fallback_spec.cr` 覆盖 opt-in fallback 与 refusal 计数，实测 3 examples 绿）、分发（平台件自包含、一次性 GEM_HOME 冒烟、引擎选择 env 可见）判 PASS；「纯 Ruby fallback」在无内嵌 Crystal 二进制时无全功能路径，记 GAP（属 K4 分支产物）。证据：`docs/roadmap-evidence/M10-k5-fallback-distribution.md`。`:197` 仍不勾。
 - [ ] 对比独立进程、内嵌扩展和 Bundler + YJIT 的端到端 wall/CPU/RSS；把兼容维护、ABI 支持和分发成本纳入是否继续的决策。
-> **K6 三路对比（2026-12-11，task-21）**：A 独立进程取 m9 CI（run `48783330911`，artifact `bench_m9_20261211T123349Z.json`，单宿主 x86_64-linux，n=3 中位）：S3/S1=0.837、S5d/S4=0.399、S6d/S6=0.199；S1/S3/S4/S6 的 bridge RPC 为 `not-sampled`。B 内嵌：K4.1 判据 A 本机不可行（`M10-k41-minimal-loop.md:142`），CI 嵌入腿未完成 → 记「不可测」，无占比。C Bundler+YJIT（`faa0489` CI，run `48808065501` yjit 腿成功）：`installed_specs` wall 0.7251× / CPU 0.6836×，`plugin_gemfile_eval` wall 2.4342× / CPU 2.4667×（单次观测）。成本对照与 D1–D8 披露见 `docs/roadmap-evidence/M10-k6-three-way.md`。`:200` 仍不勾；M10 未完成。
+> **K6 三路对比（2026-12-11，task-21）**：A 独立进程取 m9-bench 同门禁 run `48815334604`（dispatch 到 `milestone/k44-ci-legs`，Ruby 4.0.6，单宿主 x86_64-linux，n=3 中位，gate `passed=true`/`contract.satisfied=true`）：S3/S1=0.802、S5d/S4=0.401、S6d/S6=0.200；S1/S3/S4/S6 的 bridge RPC 为 `not-sampled`；旧 run `48783330911`（Ruby 4.0.10）作量级旁证。B 内嵌：K4.1 判据 A 本机不可行（`M10-k41-minimal-loop.md:142`），CI 嵌入腿未完成 → 记「不可测」，无占比。C Bundler+YJIT（`faa0489` CI，run `48808065501` yjit 腿成功，同一 Ruby 4.0.6）：`installed_specs` wall 0.7251× / CPU 0.6836×（有收益），`plugin_gemfile_eval` wall 2.4342× / CPU 2.4667×（无收益，单次观测）。成本对照与 D1–D9 披露见 `docs/roadmap-evidence/M10-k6-three-way.md`。`:200` 仍不勾；M10 未完成。
 
 验收：只有当端到端收益稳定、兼容测试不退化且 ABI/分发成本可接受时才进入正式实现；否则保留独立 Crystal + Ruby 适配层并记录否决原因。
 
