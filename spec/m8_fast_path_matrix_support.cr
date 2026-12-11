@@ -41,8 +41,14 @@ def m8_matrix_copy_tree(source : String, destination : String) : Nil
 end
 
 def m8_matrix_restore(project : String, archive : String) : Nil
+  # POSIX cannot resolve the current directory after it is deleted, and every
+  # `Dir.glob`/relative path afterwards fails with "Error getting current
+  # directory". Step out while the tree is replaced, then step back in.
+  inside = File.expand_path(Dir.current) == File.expand_path(project)
+  Dir.cd(Dir.tempdir) if inside
   FileUtils.rm_rf(project)
   m8_matrix_copy_tree(archive, project)
+  Dir.cd(project) if inside
 end
 
 def m8_matrix_snapshot(project : String, archive : String) : Nil

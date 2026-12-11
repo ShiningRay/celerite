@@ -34,7 +34,7 @@ private def incompatible_lock(url : String) : String
       incompat_ruby (1.0.0)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     incompat_ruby
@@ -89,7 +89,7 @@ describe "M7 install-time Ruby/RubyGems compatibility" do
         json_pure (2.8.1)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       json_pure (= 2.8.1)

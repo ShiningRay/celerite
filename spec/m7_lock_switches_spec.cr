@@ -32,6 +32,16 @@ private def lock_switch_local_platform : String
   Celerite::Gem::Platform.local.to_s
 end
 
+# A fresh lock on POSIX carries the local platform plus the generic `ruby`
+# entry; Windows carries only its native triple.
+private def lock_switch_platforms : Array(String)
+  {% if flag?(:win32) %}
+    [lock_switch_local_platform]
+  {% else %}
+    [lock_switch_local_platform, "ruby"]
+  {% end %}
+end
+
 describe "lock switch semantics" do
   it "rejects an unknown platform" do
     with_lock_switch_project do |_dir|
@@ -49,14 +59,19 @@ describe "lock switch semantics" do
       code, out, err = run_cli(["lock", "--remove-platform", "java"])
       code.should eq(15)
       out.should eq("")
-      err.should eq("Unable to remove the platform `java` since the only platforms are #{lock_switch_local_platform}\n")
+      err.should eq("Unable to remove the platform `java` since the only platforms are #{lock_switch_platforms.join(", ")}\n")
     end
   end
 
   it "rejects removing every platform" do
     with_lock_switch_project do |_dir|
       run_cli(["lock"])
-      code, out, err = run_cli(["lock", "--remove-platform", lock_switch_local_platform])
+      platforms = lock_switch_platforms
+      # Remove every entry but the last; removing the last one is the error.
+      platforms[0...-1].each do |platform|
+        run_cli(["lock", "--remove-platform", platform]).first.should eq(0)
+      end
+      code, out, err = run_cli(["lock", "--remove-platform", platforms.last])
       code.should eq(15)
       out.should eq("")
       err.should eq("Removing all platforms from the bundle is not allowed\n")

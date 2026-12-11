@@ -14,9 +14,21 @@ private def frozen_unlock_index_remote : String
   file_source_url(File.expand_path(File.join(__DIR__, "..", "fixtures", "gem-index")))
 end
 
+# The frozen unlock guard only triggers when the Gemfile's ruby requirement
+# matches the running interpreter; a mismatched pin fails earlier with exit 18.
+# Pin the fixture to the ruby the bridge actually runs instead of the Windows
+# development host's 4.0.6.
+private def frozen_unlock_ruby_version : String
+  output = IO::Memory.new
+  Process.run("ruby", ["-e", "print RUBY_VERSION"], output: output)
+  output.to_s
+end
+
 private def frozen_unlock_files : Hash(String, String)
   base = frozen_unlock_fixture_dir
-  gemfile = File.read(File.join(base, "Gemfile")).gsub("@INDEX_DIR@", frozen_unlock_index_remote)
+  gemfile = File.read(File.join(base, "Gemfile"))
+    .gsub("@INDEX_DIR@", frozen_unlock_index_remote)
+    .sub(/^ruby "[^"]*"$/, %(ruby "#{frozen_unlock_ruby_version}"))
   lock = File.read(File.join(base, "Gemfile.lock"))
     .gsub("@INDEX_DIR@", frozen_unlock_index_remote)
     .gsub("@BUNDLER_VERSION@", "4.0.24")

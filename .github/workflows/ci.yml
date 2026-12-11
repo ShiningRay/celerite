@@ -20,7 +20,12 @@ jobs:
         with:
           ruby-version: "4.0"
       - name: Install reference Bundler
-        run: gem install bundler -v 4.0.24
+        run: |
+          gem install bundler -v 4.0.24
+          # The suite also drives the legacy 2.7.2 profile directly
+          # (fast-path/install/reuse examples); the bridge activates the
+          # requested reference release, so both must be installed.
+          gem install bundler -v 2.7.2
       - name: Expose bridge env
         run: |
           echo "CELERITE_BRIDGE_SERVER=${{ github.workspace }}/assets/bridge/server.rb" >> "$GITHUB_ENV"
@@ -40,7 +45,15 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        bundler_ref: ["4.0.24", "2.7.2"]
+        include:
+          # Bundler 2.7.2's compact-index parser crashes on Ruby 4.0
+          # (`NoMethodError: undefined method '+' for nil` in
+          # compact_index_client/parser.rb), so the legacy reference runs on
+          # the newest Ruby its contract supports.
+          - bundler_ref: "4.0.24"
+            ruby: "4.0"
+          - bundler_ref: "2.7.2"
+            ruby: "3.2"
     steps:
       - uses: actions/checkout@v5
       - uses: crystal-lang/install-crystal@v1
@@ -48,7 +61,7 @@ jobs:
           crystal: "latest"
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: ${{ matrix.ruby }}
       - name: Install reference Bundler
         run: gem install bundler -v ${{ matrix.bundler_ref }}
       - name: Build

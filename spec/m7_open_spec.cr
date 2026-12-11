@@ -27,7 +27,7 @@ private def open_lockfile(dir : String) : String
         json_pure (2.8.1)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       json_pure (= 2.8.1)
@@ -102,8 +102,15 @@ end
 # through the command processor; the product retries through cmd.exe too).
 private def write_recording_editor(dir : String) : {String, String}
   log = File.join(dir, "editor-arg.txt")
-  script = File.join(dir, "recording-editor.cmd")
-  File.write(script, "@echo OFF\r\necho %1 > \"#{log}\"\r\n")
+  script = ""
+  {% if flag?(:win32) %}
+    script = File.join(dir, "recording-editor.cmd")
+    File.write(script, "@echo OFF\r\necho %1 > \"#{log}\"\r\n")
+  {% else %}
+    script = File.join(dir, "recording-editor.sh")
+    File.write(script, "#!/bin/sh\nprintf '%s' \"$1\" > \"#{log}\"\n")
+    File.chmod(script, 0o755)
+  {% end %}
   {script, log}
 end
 

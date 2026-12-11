@@ -56,11 +56,8 @@ private def ifp_env(*switches : String) : Hash(String, String)
 end
 
 private def ifp_profile_env(profile : String) : Hash(String, String)
-  reference_lib = if profile == "2.7.2"
-                    "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib"
-                  else
-                    File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
-                  end
+  reference_lib = reference_bundler_lib_path(profile) ||
+                  File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
   {
     "CELERITE_PROFILE_BUNDLER_VERSION"   => profile,
     "CELERITE_REFERENCE_BUNDLER_VERSION" => profile,

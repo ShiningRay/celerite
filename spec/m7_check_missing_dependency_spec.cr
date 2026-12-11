@@ -21,6 +21,14 @@ private def check_missing_dependency_files(name : String) : Hash(String, String)
       files[{{file}}] = File.read(path).gsub("@INDEX_DIR@", index)
     end
   {% end %}
+  # The differential fixture locks the Windows host platform. Rewrite the
+  # PLATFORMS block for this host so a consistent lock does not force an extra
+  # resolve on Linux/macOS (the differential harness keeps the original bytes).
+  if lock = files["Gemfile.lock"]?
+    files["Gemfile.lock"] = lock.sub(/PLATFORMS\n(?:[ \t]+\S+\n)+/) do
+      "PLATFORMS\n  #{host_lock_platform}\n"
+    end
+  end
   files
 end
 

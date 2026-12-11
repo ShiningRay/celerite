@@ -51,7 +51,7 @@ GEM
     synth_0008 (1.0.0)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   synth_0001 (= 1.0.0)

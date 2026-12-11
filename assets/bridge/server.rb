@@ -1082,12 +1082,33 @@ end
 
 # Evaluates the Gemfile with the real Bundler::Dsl and serializes the results
 # for the native core.
+# Bundler's `Bundler.root`/`Bundler.app_config_path` resolve through
+# `BUNDLE_GEMFILE`, not through the path passed to `Dsl#eval_gemfile`. The
+# fingerprint records `Bundler.app_config_path`, so evaluating a project
+# outside the bridge's own CWD failed with "Could not locate Gemfile or
+# .bundle/ directory" (git-source specs; every host without a repo-root
+# Gemfile). Point the variable at the evaluated Gemfile for the whole request
+# and restore it afterwards: one bridge process serves several projects.
+def bridge_with_gemfile_env(gemfile)
+  previous = ENV["BUNDLE_GEMFILE"]
+  ENV["BUNDLE_GEMFILE"] = gemfile
+  yield
+ensure
+  if previous.nil?
+    ENV.delete("BUNDLE_GEMFILE")
+  else
+    ENV["BUNDLE_GEMFILE"] = previous
+  end
+end
+
 def op_evaluate_gemfile(payload)
   gemfile = payload["gemfile"]
   raise ArgumentError, "missing gemfile path" unless gemfile
 
-  builder, contents, warnings = bridge_evaluate_gemfile(gemfile)
-  bridge_serialize_evaluation(gemfile, builder, contents, warnings)
+  bridge_with_gemfile_env(gemfile) do
+    builder, contents, warnings = bridge_evaluate_gemfile(gemfile)
+    bridge_serialize_evaluation(gemfile, builder, contents, warnings)
+  end
 end
 
 # Absolute paths of the `.gemspec` files loaded by `gemspec` directives in the
@@ -1096,8 +1117,10 @@ def op_gemspec_paths(payload)
   gemfile = payload["gemfile"]
   raise ArgumentError, "missing gemfile path" unless gemfile
 
-  builder, _contents, warnings = bridge_evaluate_gemfile(gemfile)
-  { "gemspecs" => builder.gemspecs.map(&:loaded_from), "warnings" => warnings }
+  bridge_with_gemfile_env(gemfile) do
+    builder, _contents, warnings = bridge_evaluate_gemfile(gemfile)
+    { "gemspecs" => builder.gemspecs.map(&:loaded_from), "warnings" => warnings }
+  end
 end
 
 # `evaluate_batch` (roadmap L161, slice S2): the `evaluate_gemfile` result plus
@@ -1131,12 +1154,14 @@ def op_evaluate_batch(payload)
           "evaluate_batch include has #{sections.size} sections, limit is #{BRIDGE_BATCH_MAX_INCLUDE_SECTIONS}"
   end
 
-  builder, contents, warnings = bridge_evaluate_gemfile(gemfile)
-  result = bridge_serialize_evaluation(gemfile, builder, contents, warnings)
-  result["gemspecs"] = builder.gemspecs.map(&:loaded_from) if sections.include?("gemspecs")
-  result["fingerprint"] = bridge_fingerprint(builder, gemfile, contents) if sections.include?("fingerprint")
-  result["plugins"] = bridge_plugin_section(gemfile) if sections.include?("plugins")
-  result
+  bridge_with_gemfile_env(gemfile) do
+    builder, contents, warnings = bridge_evaluate_gemfile(gemfile)
+    result = bridge_serialize_evaluation(gemfile, builder, contents, warnings)
+    result["gemspecs"] = builder.gemspecs.map(&:loaded_from) if sections.include?("gemspecs")
+    result["fingerprint"] = bridge_fingerprint(builder, gemfile, contents) if sections.include?("fingerprint")
+    result["plugins"] = bridge_plugin_section(gemfile) if sections.include?("plugins")
+    result
+  end
 end
 
 # `plugins` section of `evaluate_batch`: the plugin declaration names in
@@ -2164,7 +2189,10 @@ def bridge_plugin_gemfile_names(gemfile)
 end
 
 def op_plugin_gemfile_eval(payload)
-  { "plugin_names" => bridge_plugin_gemfile_names(payload["gemfile_path"]) }
+  gemfile = payload["gemfile_path"]
+  bridge_with_gemfile_env(gemfile) do
+    { "plugin_names" => bridge_plugin_gemfile_names(gemfile) }
+  end
 end
 
 def bridge_dispatch(id, op, payload, proto)

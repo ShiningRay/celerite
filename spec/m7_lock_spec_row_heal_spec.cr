@@ -48,7 +48,7 @@ private def incomplete_heal_lockfile : String
         zroot-gem (1.6.0)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       zroot-gem
@@ -69,7 +69,7 @@ private def complete_heal_lockfile : String
           child-gem (~> 1.1)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       zroot-gem

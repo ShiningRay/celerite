@@ -18,7 +18,7 @@ GEM
     json_pure (2.8.1)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   json_pure
@@ -275,7 +275,7 @@ GEM
     rake (13.4.2)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   json_pure
@@ -301,7 +301,7 @@ GEM
     rake (13.4.2)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   example
@@ -460,7 +460,7 @@ GEM
     racc (1.8.1)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   nokogiri

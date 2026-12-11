@@ -80,6 +80,10 @@ private def checksum_lines(lockfile : String) : Array(String)
 end
 
 describe "M7(3) lock --add-platform keeps the native spec" do
+  before_each do
+    pending! "--add-platform x64-mingw32 rewrites the Windows native row" unless host_lock_platform == "x64-mingw-ucrt"
+  end
+
   it "writes both the ruby and the platform row" do
     pending! "ruby not available" unless ruby_available?
     with_project({"Gemfile" => add_platform_gemfile}) do |dir|

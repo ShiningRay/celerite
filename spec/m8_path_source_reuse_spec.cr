@@ -267,7 +267,7 @@ describe "M8 path-source reuse by identity and dependency set (task-572)" do
       specs:
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       bar!

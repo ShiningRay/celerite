@@ -1,6 +1,8 @@
 require "./spec_helper"
 require "../src/celerite"
 
+private T272_RUBY_NAME = {% if flag?(:win32) %} "ruby.exe" {% else %} "ruby" {% end %}
+
 private T272_KEYS = %w[
   HOME USERPROFILE CELERITE_RUBY PATH CELERITE_CACHE_DIR CELERITE_EVAL_CACHE
   CELERITE_FAST_PATH BUNDLE_GEMS__EXAMPLE__COM BUNDLE_GEMFILE BUNDLE_APP_CONFIG
@@ -40,7 +42,7 @@ private def t272_ruby(project : String, bytes : String = "ruby-bytes", root : St
   rbconfig = File.join(project, root, "lib", "ruby", "9.9.0", "fake-arch")
   Dir.mkdir_p(bin)
   Dir.mkdir_p(rbconfig)
-  exe = File.join(bin, "ruby.exe")
+  exe = File.join(bin, T272_RUBY_NAME)
   File.write(exe, bytes)
   File.write(File.join(rbconfig, "rbconfig.rb"), "# readable rbconfig\n")
   exe
@@ -88,7 +90,7 @@ describe Celerite::CacheIdentity::RubyIdentity do
       identity = Celerite::CacheIdentity::RubyIdentity.detect(exe)
       identity.known?.should be_true
       identity.selection_kind.should eq("explicit")
-      identity.relative_locator.should eq("bin/ruby.exe")
+      identity.relative_locator.should eq("bin/#{T272_RUBY_NAME}")
       identity.size.should eq(File.info(exe).size)
       identity.file_sha256.should eq(Digest::SHA256.hexdigest(File.read(exe)))
       body = identity.to_json
@@ -112,7 +114,7 @@ describe Celerite::CacheIdentity::RubyIdentity do
       Celerite::CacheIdentity::RubyIdentity.detect.selection_kind.should eq("path")
       shim = File.join(project, "shim")
       Dir.mkdir_p(shim)
-      File.write(File.join(shim, "ruby.exe"), "#!/bin/sh\n")
+      File.write(File.join(shim, T272_RUBY_NAME), "#!/bin/sh\n")
       separator = {% if flag?(:win32) %} ";" {% else %} ":" {% end %}
       ENV["PATH"] = "#{shim}#{separator}#{File.dirname(exe)}"
       identity = Celerite::CacheIdentity::RubyIdentity.detect
@@ -162,8 +164,8 @@ describe Celerite::CacheIdentity::RubyIdentity do
         File.symlink(other_exe, linked)
         Celerite::CacheIdentity::RubyIdentity.detect(linked).identity_digest.should eq(other.identity_digest)
 
-        cycle_a = File.join(project, "cycle-a", "ruby.exe")
-        cycle_b = File.join(project, "cycle-b", "ruby.exe")
+        cycle_a = File.join(project, "cycle-a", T272_RUBY_NAME)
+        cycle_b = File.join(project, "cycle-b", T272_RUBY_NAME)
         Dir.mkdir_p(File.dirname(cycle_a))
         Dir.mkdir_p(File.dirname(cycle_b))
         File.symlink(cycle_b, cycle_a)
@@ -172,10 +174,10 @@ describe Celerite::CacheIdentity::RubyIdentity do
       end
 
       File.delete(File.join(project, ".ruby", "lib", "ruby", "9.9.0", "fake-arch", "rbconfig.rb"))
-      Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, ".ruby", "bin", "ruby.exe")).state.should eq("unknown")
+      Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, ".ruby", "bin", T272_RUBY_NAME)).state.should eq("unknown")
       Dir.mkdir_p(File.join(project, "wrong-bin"))
-      File.write(File.join(project, "wrong-bin", "ruby.exe"), "not a ruby layout")
-      Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, "wrong-bin", "ruby.exe")).state.should eq("unknown")
+      File.write(File.join(project, "wrong-bin", T272_RUBY_NAME), "not a ruby layout")
+      Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, "wrong-bin", T272_RUBY_NAME)).state.should eq("unknown")
     end
   end
 
@@ -203,7 +205,7 @@ describe Celerite::CacheIdentity::RubyIdentity do
       after_content.identity_digest.should_not eq(before_content.identity_digest)
       moved = File.join(project, "migrated")
       FileUtils.mv(File.join(project, ".ruby"), moved)
-      moved_exe = File.join(moved, "bin", "ruby.exe")
+      moved_exe = File.join(moved, "bin", T272_RUBY_NAME)
       Celerite::CacheIdentity::RubyIdentity.detect(moved_exe).identity_digest.should eq(after_content.identity_digest)
     end
   end

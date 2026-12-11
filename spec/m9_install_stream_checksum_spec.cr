@@ -53,7 +53,9 @@ describe Celerite::Checksum do
       directory = File.join(Dir.tempdir, "celerite-t459-dir-#{Process.pid}")
       Dir.mkdir_p(directory)
       begin
-        expect_raises(File::Error) { Celerite::Checksum.file_sha256_hex(directory) }
+        # POSIX `read(2)` on a directory raises IO::Error, not File::Error;
+        # both are in the same family (File::Error < IO::Error).
+        expect_raises(IO::Error) { Celerite::Checksum.file_sha256_hex(directory) }
       ensure
         Dir.delete(directory) if Dir.exists?(directory)
       end

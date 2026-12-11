@@ -202,6 +202,64 @@ def file_source_url(path : String) : String
   normalized.starts_with?("/") ? "file://#{normalized}" : "file:///#{normalized}"
 end
 
+# Lib directory of an installed reference Bundler release. The specs that pin
+# `CELERITE_REFERENCE_BUNDLER_LIB` themselves used to hardcode
+# `C:/Ruby40-x64/...` or the machine-local `.upstream-specs` checkout; CI has
+# neither, so the bridge fell back to the ambient Bundler and failed
+# `bridge_ensure_bundler_version!`. Resolve through RubyGems instead.
+def reference_bundler_lib_path(version : String) : String?
+  if configured = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]?
+    unless configured.empty?
+      return configured if File.basename(File.dirname(configured)) == "bundler-#{version}"
+    end
+  end
+
+  output = IO::Memory.new
+  status = Process.run(
+    "ruby",
+    ["-e", "print File.join(Gem::Specification.find_by_name('bundler', ARGV[0]).full_gem_path, 'lib')", version],
+    output: output,
+    error: Process::Redirect::Close,
+  )
+  dir = output.to_s
+  status.success? && !dir.empty? && File.directory?(dir) ? dir : nil
+end
+
+# The lockfile platform entry that counts as "the current host". POSIX hosts
+# use their concrete local platform; Windows needs its native triple. Fixtures
+# that named x64-mingw-ucrt unconditionally were written on Windows and force a
+# platform re-resolve on every POSIX run.
+def host_lock_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    Celerite::Gem::Platform.local.to_s
+  {% end %}
+end
+
+# A platform entry that can never be the current host, for fixtures that tamper
+# with the lock's platform list.
+def foreign_lock_platform : String
+  {% if flag?(:win32) %}
+    "x86_64-linux"
+  {% else %}
+    "x64-mingw-ucrt"
+  {% end %}
+end
+
+# Staged fixtures keep git's 100644 bit, which is enough on Windows (`.bat`
+# companions) but makes `bundle exec` report "command not found" on POSIX.
+def make_bin_executable(dir : String) : Nil
+  {% unless flag?(:win32) %}
+    bin = File.join(dir, "bin")
+    return unless File.directory?(bin)
+    Dir.each_child(bin) do |entry|
+      path = File.join(bin, entry)
+      File.chmod(path, 0o755) if File.file?(path)
+    end
+  {% end %}
+end
+
 def with_client(& : Celerite::Bridge::Client ->) : Nil
   server = File.expand_path("../assets/bridge/server.rb", __DIR__)
   client = Celerite::Bridge::Client.new(server_path: server)

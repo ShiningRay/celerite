@@ -18,7 +18,7 @@ module Celerite
             achild-gem (~> 1.0)
 
       PLATFORMS
-        x64-mingw-ucrt
+        #{host_lock_platform}
 
       DEPENDENCIES
         zdep-root

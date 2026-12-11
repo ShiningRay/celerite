@@ -117,7 +117,7 @@ GEM
   specs:
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   probe_default!
@@ -139,7 +139,7 @@ private EMPTY_BUNDLE_FILES = {
       specs:
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
 

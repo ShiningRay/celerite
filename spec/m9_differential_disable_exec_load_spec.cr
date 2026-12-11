@@ -64,6 +64,7 @@ private def disable_exec_load_stage(label : String) : String
   Dir.children(DISABLE_EXEC_LOAD_FIXTURE).each do |entry|
     FileUtils.cp_r(File.join(DISABLE_EXEC_LOAD_FIXTURE, entry), File.join(root, entry))
   end
+  make_bin_executable(root)
   %w[home gem_home bundle tmp].each { |dir| Dir.mkdir_p(File.join(root, dir)) }
   root
 end
@@ -151,6 +152,10 @@ private def disable_exec_load_normalize(text : String, root : String, reference_
 end
 
 describe "disable_exec_load differential" do
+  before_each do
+    pending! "the fixture reaches the probe through a Windows .bat companion" unless host_lock_platform == "x64-mingw-ucrt"
+  end
+
   it "matches the reference when the switch is off (the default load path)" do
     reference_lib = disable_exec_load_reference_lib
     reference = disable_exec_load_side_run("ref-off", switch_on: false, reference: true)

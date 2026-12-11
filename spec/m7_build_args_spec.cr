@@ -56,11 +56,15 @@ private def with_build_args_env(vars : Hash(String, String?), &)
   end
 end
 
-private def build_args_make_dir : String
+private def build_args_make_dir : String?
   # `Gem::Ext::Builder` shells out to `make`; the interpreter's bundled MSYS
   # make is not on the default PATH of this environment.
-  ruby_bin = `ruby -e "print RbConfig::CONFIG['bindir']"`.strip
-  File.join(File.dirname(ruby_bin), "msys64", "usr", "bin")
+  {% if flag?(:win32) %}
+    ruby_bin = `ruby -e "print RbConfig::CONFIG['bindir']"`.strip
+    File.join(File.dirname(ruby_bin), "msys64", "usr", "bin")
+  {% else %}
+    nil
+  {% end %}
 end
 
 private def build_args_env(extra : Hash(String, String?), marker : String) : Hash(String, String?)
@@ -68,7 +72,10 @@ private def build_args_env(extra : Hash(String, String?), marker : String) : Has
   extra.each { |key, value| vars[key] = value }
   vars["CELERITE_BUILD_ARGS_MARKER"] = marker
   path = ENV["PATH"]? || ""
-  vars["PATH"] = "#{build_args_make_dir};#{path}"
+  if dir = build_args_make_dir
+    path = "#{dir}#{Process::PATH_DELIMITER}#{path}"
+  end
+  vars["PATH"] = path
   vars
 end
 
