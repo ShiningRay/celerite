@@ -23,7 +23,7 @@ jobs:
           crystal: ${{ matrix.crystal }}
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
       - name: Install reference Bundler
         run: |
           gem install bundler -v 4.0.24
@@ -60,7 +60,7 @@ jobs:
           crystal: "latest"
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
       - name: Verify YJIT is enabled (fail closed if the build lacks it)
         run: ruby -e 'abort "YJIT not enabled in this Ruby build" unless defined?(RubyVM::YJIT) && RubyVM::YJIT.enabled?'
       - name: Install reference Bundler
@@ -133,7 +133,7 @@ jobs:
           crystal: "latest"
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
       - name: Install reference Bundler + rspec
         run: gem install bundler:4.0.24 rspec
       - name: Build
@@ -177,7 +177,7 @@ jobs:
           crystal: "latest"
       - uses: ruby/setup-ruby@v1
         with:
-          ruby-version: "4.0"
+          ruby-version: "4.0.6"
       - name: Install patchelf (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y patchelf
