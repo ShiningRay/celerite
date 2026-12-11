@@ -54,7 +54,7 @@
 
 判读：`installed_specs` 上 YJIT 把壁钟降到 72.5%（−27.5%）、CPU 降到 68.4%；`plugin_gemfile_eval` 上 YJIT 反而 2.43× 慢（单次观测、observed=1，样本 `225.2` µs 是 5 个样本中位，波动 92.5–225.2 µs 需复测，不外推）。两路径分开给值，不合并成单一「YJIT 收益」。
 
-同 run 的 `yjit` 腿 spec：`2066 examples, 0 failures, 0 errors, 84 pending`（装具修复前为 `2060 examples, 28 failures`，28 项四类全部归零；证据见 PR#10 日志与 §7）。
+同 run 的 `yjit` 腿 spec：`2066 examples, 0 failures, 0 errors, 84 pending`（装具修复前为 `2060 examples, 28 failures`，28 项四类全部归零；证据：PR#10 run `48808065501` 的 `yjit` 腿日志，job `150063754783`）。
 
 ## 4. 成本对比（兼容维护 / ABI / 分发）
 
