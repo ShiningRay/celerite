@@ -67,13 +67,31 @@ Permission denied - connect(2) for ...\celerite-bridge-k43\e3dd...sock (Errno::E
 - 常驻单次 5.5 s 的构成：bind ~0.95 s，其余 ~4.5 s 未细分（首请求 Bundler 激活 vs 每 RPC 1.5 s 慢速，**未验证**）。这是热路径不成立的主因。
 - `celerite env` 在无 Gemfile 目录 exit 10（`Could not locate Gemfile`，rpc=0），不能作为计量命令；已改用 `list`。
 
-## 5. 结论（对 K4 收益成立性的影响）
+## 5. 纯 stdlib 路径对照（2026-12-11 补测，N=3 取中位）
+
+背景：`docs/roadmap.md:199` 曾引「现金收益只在纯 stdlib 路径成立（20.3 s→41 ms）」，该数无锚点。本轮在同一宿主补测，**量级未复现，按实测写**。
+
+| 变体 | 命令（`C:\Ruby40-x64\bin\ruby.exe`） | 3 次（ms） | 中位 | 输出 |
+| --- | --- | --- | --- | --- |
+| A 全量 gemspec | `ruby -r rubygems -e "puts Gem::Specification.to_a.size"` | 750.3 / 699.6 / 694.9 | **699.6** | `950` |
+| A2 rubygems 空载 | `ruby -r rubygems -e "puts 1"` | 168.9 / 273.7 / 184.7 | **184.7** | `1` |
+| B 纯 stdlib | `ruby --disable-gems -e "require 'json'; require 'ripper'; require 'stringio'; require 'digest'; require 'rbconfig'; puts 'ok'"` | 99.9 / 66.8 / 79.6 | **79.6** | `ok` |
+| C Crystal 原生 | `bin\celerite.exe version` | 65.8 / 47.4 / 32.5 | **47.4** | `4.0.24 (2026-11-05 commit 3b396e4)` |
+
+环境：Ruby 4.0.6 `+PRISM [x64-mingw-ucrt]`；默认 `GEM_HOME=C:/Ruby40-x64/lib/ruby/gems/4.0.0`，已装 **950 specs**；Bundler 4.0.6（bundler-4.0.24 同装）；Windows x64 单宿主。计时为 PowerShell `Measure-Command` 包住整条子进程（含进程创建）。
+
+判读：
+1. **20.3 s 未复现**：全量 gemspec 载入实测中位 0.70 s（950 specs），比旧数小约 29 倍；**41 ms 亦未复现**（纯 stdlib 79.6 ms；Crystal 原生启动 47.4 ms 属另一主体）。旧数作废，`:199` 已改指本节。
+2. 纯 stdlib 相对全量 rubygems 省约 **620 ms（约 8.8×）**——这是「不载 gemspec」的现金收益上限，与 worker 常驻无关；`§3` 的真实命令负收益（热 5.5–7.4 s vs 冷 0.55–0.87 s）仍成立，两者不同边界，不可互相折算。
+3. Bundler 激活侧对照**未取得**：仓库根无 `Gemfile`，`ruby -rbundler -e "Bundler.setup"` 抛 `Bundler::GemfileNotFound`（3 次皆然，耗时含异常路径，不采信）。若旧 20.3 s 出自 Bundler 全量解析或不同 GEM_HOME，本机无法复现，标**未验证**。
+
+## 6. 结论（对 K4 收益成立性的影响）
 
 1. K4.3 的「CLI 层常驻省去 Ruby 启动」在本机真实命令上**不成立**：热路径 5.6–7.4 s vs 冷路径 0.55–0.87 s，负收益；且默认 TEMP 下需先回退。
 2. 开关按契约工作：默认关、失败显式回退并计数、spec 覆盖三种状态；默认 transport 未改（红线保持）。
 3. K4 的收益判断不依赖 CLI 常驻层，仍以 K4.4 结论为准（ABI 恒等 + gem 打包条件可装：`docs/roadmap-evidence/M10-k44-abi-packaging.md`）。CLI 常驻若要成立，需先解决 §4 的 bind 时序与 RPC 慢速问题，另立任务。
 
-## 6. 复现
+## 7. 复现
 
 ```powershell
 $root = "C:\Users\ShiningRay\projects\ShiningRay\celerite"
@@ -86,7 +104,7 @@ $env:CELERITE_BRIDGE_RESIDENT = "0"; & (Join-Path $root "bin\celerite.exe") list
 $env:CELERITE_BRIDGE_RESIDENT = "1"; & (Join-Path $root "bin\celerite.exe") list   # 常驻 + 回退统计
 ```
 
-## 7. 披露
+## 8. 披露
 
 - 本轮未重跑全量 `crystal spec`（时间与工具预算超限）；仅跑 `spec/m10_k43b_cli_spec.cr` 3/3 绿，**不等于**全量绿。
 - 工具调用超 task-18 预算（约 65 次 vs 40 上限）：超支用于定位 resident timeout/bind 问题；后果是放弃继续修 RPC 慢速、按负结果交付。

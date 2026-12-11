@@ -196,7 +196,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 - [ ] 验证 Ruby C API、VALUE 生命周期与 GC 保活、异常跨边界、GVL/线程、Crystal runtime 初始化、Ruby ABI 和不同编译器/平台打包。
 - [ ] 明确纯 Ruby fallback、feature detect、失败行为和分发方式；不默认替换用户的 RubyGems，不隐藏引擎选择。
 
-> **K5 核查（2026-12-11，task-20，基准 `7e1a7e8`）**：feature detect（Ruby 版本/profile/REFERENCE_BUNDLER_LIB）、失败行为（超时/协议/worker spawn；补 `spec/m10_k5_worker_fallback_spec.cr` 覆盖 opt-in fallback 与 refusal 计数，实测 3 examples 绿）、分发（平台件自包含、一次性 GEM_HOME 冒烟、引擎选择 env 可见）判 PASS；「纯 Ruby fallback」在无内嵌 Crystal 二进制时无全功能路径，记 GAP（属 K4 分支产物）。证据：`docs/roadmap-evidence/M10-k5-fallback-distribution.md`。`:197` 仍不勾。
+> **K5 核查（2026-12-11，task-20，基准 `7e1a7e8`）**：feature detect（Ruby 版本/profile/REFERENCE_BUNDLER_LIB）、失败行为（超时/协议/worker spawn；补 `spec/m10_k5_worker_fallback_spec.cr` 覆盖 opt-in fallback 与 refusal 计数，实测 3 examples 绿）、分发（平台件自包含、一次性 GEM_HOME 冒烟、引擎选择 env 可见）判 PASS；「纯 Ruby fallback」在无内嵌 Crystal 二进制时无全功能路径，记 GAP（属 K4 分支产物）。证据：`docs/roadmap-evidence/M10-k5-fallback-distribution.md`。K4.3b 追记（`c58c4f3`）：CLI 开关实测**负收益 7–10×**（热 5.5–7.4 s vs 冷 0.55–0.87 s；默认 `%TEMP%` 下 worker bind `Errno::EACCES`、`fallback=timeout`；`TMPDIR` 重定向后仍每次 respawn），现金收益量级见 `docs/roadmap-evidence/M10-k43b-cli.md` §5（实测：全量 gemspec 699.6 ms vs 纯 stdlib 79.6 ms；旧数 20.3 s→41 ms 未复现、作废）。`:197` 仍不勾。
 - [ ] 对比独立进程、内嵌扩展和 Bundler + YJIT 的端到端 wall/CPU/RSS；把兼容维护、ABI 支持和分发成本纳入是否继续的决策。
 
 验收：只有当端到端收益稳定、兼容测试不退化且 ABI/分发成本可接受时才进入正式实现；否则保留独立 Crystal + Ruby 适配层并记录否决原因。
