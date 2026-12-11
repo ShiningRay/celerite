@@ -183,6 +183,43 @@ module Celerite
         !(value.nil? || value.empty? || value == "0")
       end
 
+      # CLI wiring (task-18): `CELERITE_BRIDGE_RESIDENT=1` routes ops through a
+      # warm worker; unset, empty or `0` keeps the subprocess path, which stays
+      # the default. The switch is read per client construction, so a command
+      # runs entirely on one transport.
+      def self.enabled? : Bool
+        value = ENV["CELERITE_BRIDGE_RESIDENT"]?
+        !(value.nil? || value.empty? || value == "0")
+      end
+
+      @@fallback_io : IO = STDERR
+
+      # Where the explicit fallback line goes. STDERR in production; the specs
+      # point it at an `IO::Memory` instead of redirecting the process.
+      def self.fallback_io : IO
+        @@fallback_io
+      end
+
+      def self.fallback_io=(io : IO) : IO
+        @@fallback_io = io
+      end
+
+      # A counted, visible fallback: the caller drops the resident transport and
+      # continues on the subprocess path. Never silent — the line names the
+      # reason, and `Stats.fallbacks` carries the total.
+      def self.report_fallback(reason : String) : Nil
+        Stats.fallback
+        @@fallback_io.puts "celerite-bridge-resident: fallback reason=#{reason}"
+        @@fallback_io.flush
+      end
+
+      # One diagnostics line on the CLI exit point, only while the switch is on.
+      def self.report(io : IO) : Nil
+        return unless enabled?
+        io.puts Stats.line
+        io.flush
+      end
+
       class Session
         getter fingerprint : String
         getter path : String

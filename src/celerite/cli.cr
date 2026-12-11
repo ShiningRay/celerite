@@ -64,6 +64,9 @@ module Celerite
       Bridge::Client.shutdown
       Bridge::EvaluationCache.finish
       Bridge::BridgeStats.finish(stderr)
+      # Only prints while `CELERITE_BRIDGE_RESIDENT` is on: hits/spawns/
+      # handshakes/fallbacks are what the K4.3b measurement reads.
+      Bridge::ResidentWorker.report(stderr)
     end
 
     private def self.friendly_error(ex : Error, stderr : IO) : Nil

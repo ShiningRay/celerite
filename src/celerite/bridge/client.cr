@@ -6,6 +6,7 @@ require "../errors"
 require "../eval_cache_store"
 require "../eval_fingerprint"
 require "./solve_batch"
+require "./resident_worker"
 
 module Celerite
   module Bridge
@@ -1021,9 +1022,14 @@ module Celerite
     class Client
       include LegacyGemspecReader
 
-      @process : Process
-      @stdin : IO
-      @stdout : IO
+      @process : Process?
+      @stdin : IO?
+      @stdout : IO?
+      # K4.3b (task-18): when `CELERITE_BRIDGE_RESIDENT=1`, ops travel over the
+      # warm worker instead of a per-client subprocess. Nil means the default
+      # subprocess path; a resident failure is dropped here after an explicit,
+      # counted fallback, so the rest of the command runs as before.
+      @resident : ResidentWorker::Session? = nil
       @request_id = 0
       @mutex = Mutex.new
       getter ruby_version : String
@@ -1051,16 +1057,35 @@ module Celerite
       getter cache_id : Int32
 
       def initialize(ruby_exe : String? = nil, server_path : String? = nil, timeout : Time::Span = 30.seconds)
-        ruby = ruby_exe || ENV["CELERITE_RUBY"]? || "ruby"
-        server = server_path || Client.locate_server
+        @ruby_exe = ruby_exe
+        @server_path = server_path
         @timeout = timeout
         @cache_id = (@@cache_serial += 1)
+        @ruby_version = "unknown"
+        @resident = attach_resident
+        spawn_process unless @resident
+      end
+
+      # Opt-in boundary (task-18): a warm session only when the switch is on.
+      # Any attach failure is a counted, printed fallback — never a silent cold
+      # spawn — and leaves this client on the default subprocess path.
+      private def attach_resident : ResidentWorker::Session?
+        return nil unless ResidentWorker.enabled?
+        ResidentWorker.shared(ResidentWorker.fingerprint)
+      rescue error : ResidentWorker::Error
+        ResidentWorker.report_fallback("attach:#{error.reason}")
+        nil
+      end
+
+      private def spawn_process : Nil
+        ruby = @ruby_exe || ENV["CELERITE_RUBY"]? || "ruby"
+        server = @server_path || Client.locate_server
         env = ENV.to_h
         env["CELERITE_REFERENCE_BUNDLER_VERSION"] = reference_bundler_version
         if bundler_lib = reference_bundler_lib
           env["CELERITE_REFERENCE_BUNDLER_LIB"] = bundler_lib
         end
-        @process = PhaseTrace.measure("bridge-handshake") do
+        process = PhaseTrace.measure("bridge-handshake") do
           Process.new(
             ruby,
             [server],
@@ -1068,9 +1093,9 @@ module Celerite
             env: env,
           )
         end
-        @stdin = @process.input
-        @stdout = @process.output
-        @ruby_version = "unknown"
+        @process = process
+        @stdin = process.input
+        @stdout = process.output
         BridgeStats.record_process
       end
 
@@ -1139,6 +1164,10 @@ module Celerite
             @@shared_key = nil
           end
         end
+        # The resident session outlives one client (that is the point), so the
+        # command boundary is where its socket is released. The worker process
+        # itself stays warm on its idle TTL.
+        ResidentWorker.release_all if ResidentWorker.enabled?
       end
 
       private def self.idle_timeout_ms : Int32
@@ -1175,8 +1204,8 @@ module Celerite
       protected def dispose : Nil
         return if @closed
         @closed = true
-        @stdin.close unless @stdin.closed?
-        @process.wait unless @process.terminated?
+        @stdin.try { |io| io.close unless io.closed? }
+        @process.try { |process| process.wait unless process.terminated? }
       end
 
       # Negotiation probe: the Ruby version plus the server's capability list.
@@ -1638,7 +1667,43 @@ module Celerite
       # `limit: nil` for those; everything else keeps the safety net.
       # `evaluate_batch` carries an array (`include`), which the string-only
       # payload hashes cannot express; the envelope itself is unchanged.
+      # The single op funnel (task-18): one call site shape, two transports. The
+      # resident path is tried first only while a session is attached; a
+      # transport failure drops it with an explicit, counted fallback and the
+      # *same* request is retried on the default subprocess path, so a worker
+      # crash changes cost, never output. An op-level error from the worker is
+      # not a transport failure: it is re-raised as the same `BridgeError` the
+      # subprocess path raises.
       private def request(op : String, payload : Hash(String, String) | Hash(String, String?) | Hash(String, JSON::Any) = {} of String => String, limit : Time::Span? = @timeout, max_response_bytes : Int32? = nil, max_request_bytes : Int32? = nil) : JSON::Any
+        if session = @resident
+          begin
+            return resident_request(session, op, payload, limit)
+          rescue error : ResidentWorker::Error
+            if error.reason == "worker_error"
+              raise BridgeError.new(error.detail || "BridgeError", error.message || "worker error")
+            end
+            ResidentWorker.report_fallback("op:#{op}:#{error.reason}")
+            @resident = nil
+            ResidentWorker.release_all
+          end
+        end
+        subprocess_request(op, payload, limit, max_response_bytes, max_request_bytes)
+      end
+
+      # `limit: nil` means "no deadline" on the subprocess path (long builds,
+      # plugin hooks); the worker's socket needs a finite number, so it gets an
+      # hour, which is longer than any operation this client allows.
+      private def resident_request(session : ResidentWorker::Session, op : String,
+                                   payload : Hash(String, String) | Hash(String, String?) | Hash(String, JSON::Any),
+                                   limit : Time::Span?) : JSON::Any
+        timeout_ms = limit ? limit.total_milliseconds.to_i32 : 3_600_000
+        session.request(op, JSON.parse(payload.to_json), timeout_ms: timeout_ms)
+      end
+
+      private def subprocess_request(op : String, payload : Hash(String, String) | Hash(String, String?) | Hash(String, JSON::Any) = {} of String => String, limit : Time::Span? = @timeout, max_response_bytes : Int32? = nil, max_request_bytes : Int32? = nil) : JSON::Any
+        # Lazy only for the fallback path: a client built for the resident
+        # transport owns no process until it first needs one.
+        spawn_process unless @stdin
         BridgeTrace.measure(op) do
           @mutex.synchronize do
             @last_used = Time.instant
@@ -1655,8 +1720,9 @@ module Celerite
             if (cap = max_request_bytes) && line.bytesize + 1 > cap
               raise SolveBatch::TooLargeError.new("#{op} request is #{line.bytesize + 1} bytes, limit is #{cap}")
             end
-            @stdin.puts(line)
-            @stdin.flush
+            stdin = @stdin.not_nil!
+            stdin.puts(line)
+            stdin.flush
             BridgeStats.record_request(line.bytesize + 1)
 
             finish_response(id, read_response(limit, max_response_bytes, id, op))
@@ -1668,7 +1734,7 @@ module Celerite
         done = Channel(JSON::Any).new(1)
 
         spawn(name: "bridge-reader") do
-          line = @stdout.gets
+          line = @stdout.not_nil!.gets
           if line.nil?
             done.send(crash_response(id, "bridge server closed the connection", "BridgeCrashed"))
           else
