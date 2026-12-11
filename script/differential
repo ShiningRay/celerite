@@ -480,7 +480,8 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
     if [ "$http_ready" -ne 1 ]; then
       echo "SKIP $(basename "$fixture_dir") (http-index server did not answer http://127.0.0.1:8765/versions within 10s)" >&2
       kill "$http_server_pid" 2>/dev/null || true
-      wait "$http_server_pid" 2>/dev/null || true
+      sleep 0.2
+      kill -9 "$http_server_pid" 2>/dev/null || true
       http_server_pid=""
       skipped=$((skipped + 1))
       return 0
@@ -558,8 +559,12 @@ ruby_constraints_index_dir="$(cygpath -m "$repo_root/fixtures/gem-index-ruby-con
   cat "${cel_err_parts[@]}" > "$work/cel.err"
 
   if [ -n "$http_server_pid" ]; then
+    # `wait` blocks forever when a Windows Git Bash job ignores the first
+    # signal; escalate and release the port instead of waiting unboundedly.
     kill "$http_server_pid" 2>/dev/null || true
-    wait "$http_server_pid" 2>/dev/null || true
+    sleep 0.2
+    kill -9 "$http_server_pid" 2>/dev/null || true
+    sleep 0.1
   fi
 
   normalize "$ref_sandbox" "$cel_sandbox" < "$work/ref.out" > "$work/ref.out.n"
