@@ -115,6 +115,16 @@ private def known_gap_id?(assertion_id : String) : Bool
   io_read_known_gap? && assertion_id.ends_with?(".io_read_measured")
 end
 
+# The harness declares the host IO gap with this fixed reason; a report that
+# says only "injected" is rejected as a reason mismatch on macOS/Linux.
+private def io_read_gap_reason : String
+  "byte-level IO counters are unavailable on this host"
+end
+
+private def known_gap_reason(assertion_id : String) : String
+  known_gap_id?(assertion_id) ? io_read_gap_reason : "injected"
+end
+
 private def expected_expectation(assertion_id : String) : String
   known_gap_id?(assertion_id) ? "known_gap" : "pass"
 end
@@ -146,7 +156,7 @@ private def contract_report(name : String,
         known_gap += 1 unless green
         unexpected_pass += 1 if green
         unless drop_known_gaps
-          gaps << %({"scenario":"#{scenario_id}","name":"#{assertion_id}","pass":#{green},"detail":"injected","reason":"injected"})
+          gaps << %({"scenario":"#{scenario_id}","name":"#{assertion_id}","pass":#{green},"detail":"injected","reason":"#{known_gap_reason(assertion_id)}"})
         end
       elsif green
         passed += 1
@@ -155,7 +165,7 @@ private def contract_report(name : String,
       end
       # task-652: every known_gap carries a reason; --evaluate rejects one that
       # drops it. The default-profile fixtures always inject it.
-      reason_json = gap ? %(,"reason":"injected") : ""
+      reason_json = gap ? %(,"reason":"#{known_gap_reason(assertion_id)}") : ""
       %({"id":"#{assertion_id}","expectation":"#{gap ? "known_gap" : "pass"}","pass":#{green},"detail":"injected"#{reason_json}})
     end
     if extra_pass && scenario_id == "S5"
@@ -194,7 +204,7 @@ private def profile_272_known_gaps : Hash(String, String)
   if io_read_known_gap?
     scenario_assertions.each do |_sid, ids|
       ids.each do |id|
-        gaps[id] = "byte-level IO counters are unavailable on this host" if id.ends_with?(".io_read_measured")
+        gaps[id] = io_read_gap_reason if id.ends_with?(".io_read_measured")
       end
     end
   end
@@ -713,7 +723,7 @@ describe "M9 L181 benchmark harness" do
     status, output, error = run_benchmark(["--evaluate", path])
     status.success?.should be_true
     output.includes?("evaluate: PASS").should be_true
-    output.includes?("known_gap=6").should be_true
+    output.includes?("known_gap=#{profile_272_known_gaps.size}").should be_true
     error.should eq("")
 
     path = profile_272_report("report-272-missing-reason", omit_reason: "S5f.zero_rpc")
