@@ -85,8 +85,11 @@ describe "M7(6) Gemfile-declared plugins" do
         # belongs to `plugin install --source` (task-47) and must not be
         # asserted here. Verified against 4.0.24 on this Gemfile and index, and
         # by the passing `plugin-gemfile-missing` fixture (task-81).
-        err.should contain("gem-index/ or")
-        err.should contain("installed locally.")
+        # The reference word-wraps the error at 80 columns; the line breaks
+        # move with the sandbox path length.
+        collapsed = err.gsub(/\s+/, " ")
+        collapsed.should contain("gem-index/ or")
+        collapsed.should contain("installed locally.")
       end
     end
   end

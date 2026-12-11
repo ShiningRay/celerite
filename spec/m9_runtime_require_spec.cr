@@ -251,7 +251,9 @@ describe "M9 runtime Bundler.require shim (task-485)" do
       lines["setup_self"].should eq("true"), "Bundler.setup did not return self: #{evidence}"
       lines["setup_idempotent"].should eq("true"), "Bundler.setup repeated activation: #{evidence}"
       lines["group_setup_self"].should eq("true"), "group-qualified Bundler.setup did not return self: #{evidence}"
-      lines["definition"].should eq("not_implemented"), "Bundler.definition did not raise NotImplementedError: #{evidence}"
+      # task-523 replaced the old `NotImplementedError` stub with a read-only
+      # definition projection, so the probe must report a successful return.
+      lines["definition"].should eq("returned"), "Bundler.definition did not return the read-only projection: #{evidence}"
 
       # A missing feature must surface as Bundler::GemRequireError with the
       # reference wording and a non-zero exit, not silently disappear.

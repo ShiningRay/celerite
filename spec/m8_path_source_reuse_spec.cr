@@ -260,14 +260,14 @@ describe "M8 path-source reuse by identity and dependency set (task-572)" do
     PATH
       remote: pkgs/foo
       specs:
-        foo (1.0.0-x86_64-linux)
+        foo (1.0.0-#{foreign_lock_platform})
 
     GEM
       remote: https://rubygems.org/
       specs:
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       bar!
@@ -286,7 +286,7 @@ describe "M8 path-source reuse by identity and dependency set (task-572)" do
       reuse_record("C10 lock", code, stdout, stderr, project)
       code.should eq(0)
       stdout.should contain("Resolving dependencies")
-      File.read(File.join(project, "Gemfile.lock")).should_not contain("x86_64-linux")
+      File.read(File.join(project, "Gemfile.lock")).should_not contain("foo (1.0.0-#{foreign_lock_platform})")
       File.read(File.join(project, "Gemfile.lock")).should contain("foo (1.0.0)")
     end
   end

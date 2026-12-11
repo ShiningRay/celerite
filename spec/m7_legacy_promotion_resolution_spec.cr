@@ -21,7 +21,7 @@ private def legacy_promotion_files : Hash(String, String)
           demo (1.0.0)
 
       PLATFORMS
-        x64-mingw-ucrt
+        #{host_lock_platform}
 
       DEPENDENCIES
         demo

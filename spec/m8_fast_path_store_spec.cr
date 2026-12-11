@@ -37,9 +37,9 @@ private def m8_fp_with(switch : String? = "1", & : {String, String} ->) : Nil
     fake_rbconfig = File.join(project, ".ruby", "lib", "ruby", "9.9.0", "fake-arch")
     Dir.mkdir_p(fake_bin)
     Dir.mkdir_p(fake_rbconfig)
-    File.write(File.join(fake_bin, "ruby.exe"), "synthetic-ruby")
+    File.write(File.join(fake_bin, m8_fp_ruby_name), "synthetic-ruby")
     File.write(File.join(fake_rbconfig, "rbconfig.rb"), "# synthetic layout\n")
-    ENV["CELERITE_RUBY"] = File.join(fake_bin, "ruby.exe")
+    ENV["CELERITE_RUBY"] = File.join(fake_bin, m8_fp_ruby_name)
     if switch
       ENV["CELERITE_FAST_PATH"] = switch
     else
@@ -64,8 +64,19 @@ private def m8_fp_abi(ruby_api : String = "4.0.0", extension : String = "4.0.0",
   Celerite::FastPathStore::Abi.new(ruby_api, extension, rbconfig)
 end
 
+private def m8_fp_ruby_name : String
+  # RubyIdentity.detect keys on the platform's executable name; a fixture that
+  # always writes `ruby.exe` is invisible on POSIX and forces every record to
+  # "record-incomplete", which is not what these examples exercise.
+  {% if flag?(:win32) %}
+    "ruby.exe"
+  {% else %}
+    "ruby"
+  {% end %}
+end
+
 private def m8_fp_identity(project : String) : Celerite::CacheIdentity::RubyIdentity
-  Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, ".ruby", "bin", "ruby.exe"))
+  Celerite::CacheIdentity::RubyIdentity.detect(File.join(project, ".ruby", "bin", m8_fp_ruby_name))
 end
 
 private def m8_fp_record(project : String, *,

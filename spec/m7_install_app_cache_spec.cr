@@ -147,7 +147,11 @@ describe "M7 install refreshes the app cache" do
       code, out_text, _err = app_cache_install(dir, [] of String, {"BUNDLE_PATH" => absolute})
       code.should eq(0)
       out_text.should contain("Bundled gems are installed into `#{absolute}`")
-      out_text.should_not contain("Bundled gems are installed into `#{absolute.gsub('\\', "/")}`")
+      # On POSIX the native spelling already is the slash spelling; the two
+      # assertions can only differ for a Windows backslash path.
+      {% if flag?(:win32) %}
+        out_text.should_not contain("Bundled gems are installed into `#{absolute.gsub('\\', "/")}`")
+      {% end %}
 
       # Below the working directory the reference keeps the `./` form.
       inside = File.join(dir, "abs-bundle")

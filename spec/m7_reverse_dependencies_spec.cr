@@ -20,7 +20,7 @@ GEM
   specs:
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   depender!
@@ -53,7 +53,7 @@ GEM
   specs:
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   default_gem!

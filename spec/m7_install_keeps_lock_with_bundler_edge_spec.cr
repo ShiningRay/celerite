@@ -59,7 +59,7 @@ private def bundler_edge_lock(remote : String) : String
         net-protocol
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     net-smtp (= 0.5.1)

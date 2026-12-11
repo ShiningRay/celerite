@@ -30,12 +30,25 @@ end
 # private HOME/GEM_HOME so the install lands inside the sandbox, mirroring the
 # reference's isolated `--path` free layout.
 private def with_bundler_profile(version : String, & : ->) : Nil
-  previous = ENV["CELERITE_PROFILE_BUNDLER_VERSION"]?
+  keys = {"CELERITE_PROFILE_BUNDLER_VERSION", "CELERITE_REFERENCE_BUNDLER_VERSION", "CELERITE_REFERENCE_BUNDLER_LIB"}
+  saved = keys.map { |key| {key, ENV[key]?} }
   ENV["CELERITE_PROFILE_BUNDLER_VERSION"] = version
+  ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = version
+  if bundler_lib = reference_bundler_lib_path(version)
+    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = bundler_lib
+  else
+    ENV.delete("CELERITE_REFERENCE_BUNDLER_LIB")
+  end
   begin
     yield
   ensure
-    previous ? (ENV["CELERITE_PROFILE_BUNDLER_VERSION"] = previous) : ENV.delete("CELERITE_PROFILE_BUNDLER_VERSION")
+    saved.each do |(key, value)|
+      if value
+        ENV[key] = value
+      else
+        ENV.delete(key)
+      end
+    end
   end
 end
 
@@ -357,6 +370,7 @@ describe "bundler 2.7.2 profile" do
   end
 
   it "renders the injected gem line twice because of the colon split" do
+    pending! "the colon split only truncates a Windows drive-letter path" unless host_lock_platform == "x64-mingw-ucrt"
     with_project({"Gemfile" => %(source "#{quiet_index_remote}"\ngem "json_pure", "~> 2.6"\n)}) do |dir|
       captured = ""
       with_add_env(dir) do

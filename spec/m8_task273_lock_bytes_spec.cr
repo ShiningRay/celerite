@@ -9,8 +9,8 @@ GEM
       small (1.0.0)
 
 PLATFORMS
-  x64-mingw-ucrt
-  x86_64-linux
+  #{host_lock_platform}
+  #{foreign_lock_platform}
 
 DEPENDENCIES
   rack
@@ -54,7 +54,7 @@ describe Celerite::CacheIdentity::LockIdentity do
       identity.line_ending.should eq("lf")
       identity.parser_revision.should eq(Celerite::CacheIdentity::LOCK_PARSER_REVISION)
       identity.bundled_with.should eq("4.0.24")
-      identity.platforms.should eq(["x64-mingw-ucrt", "x86_64-linux"])
+      identity.platforms.should eq([host_lock_platform, foreign_lock_platform])
       canonical = "rack (3.0.0) sha256=#{"a" * 64}\nsmall (1.0.0) sha256=#{"b" * 64}\n"
       identity.checksums_sha256.should eq(Digest::SHA256.hexdigest(canonical))
     end

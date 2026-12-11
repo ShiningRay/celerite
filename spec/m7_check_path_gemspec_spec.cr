@@ -29,7 +29,7 @@ private def check_path_files(version : String, lock_version : String?,
   gem_section = with_gem_section ? "GEM\n  remote: file:///#{check_path_index}/\n  specs:\n\n" : ""
   files = {
     "Gemfile"       => %(source "file:///#{check_path_index}"\n\ngem "pg", path: "./pg"\n),
-    "Gemfile.lock"  => %(PATH\n  remote: pg\n  specs:\n#{specs}\n#{gem_section}PLATFORMS\n  x64-mingw-ucrt\n\nDEPENDENCIES\n  pg!\n\nBUNDLED WITH\n   4.0.24\n),
+    "Gemfile.lock"  => %(PATH\n  remote: pg\n  specs:\n#{specs}\n#{gem_section}PLATFORMS\n  #{host_lock_platform}\n\nDEPENDENCIES\n  pg!\n\nBUNDLED WITH\n   4.0.24\n),
     "pg/pg.gemspec" => check_path_gemspec(version),
     "pg/lib/pg.rb"  => "module Pg; end\n",
   }

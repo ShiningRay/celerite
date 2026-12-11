@@ -55,7 +55,7 @@ private def resolve_reason_lock(index : String) : String
       json_pure (2.6.0)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     json_pure (= 2.6.0)

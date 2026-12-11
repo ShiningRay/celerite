@@ -45,7 +45,7 @@ private def checksums_lock(url : String) : String
       json_pure (2.8.1)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     json_pure
@@ -71,7 +71,7 @@ private def missing_checksums_lock(url : String) : String
       json_pure (2.8.1)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     json_pure
@@ -92,7 +92,7 @@ private def no_checksums_lock(url : String) : String
       json_pure (2.8.1)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     json_pure

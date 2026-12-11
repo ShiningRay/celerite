@@ -6,11 +6,29 @@ require "../src/celerite/cli"
 # Without a configured `path` the install target is the RubyGems directory
 # (`Gem.dir`), so the suite must never inherit the developer machine's gem
 # home: point GEM_HOME at a suite-local directory unless a spec chose one.
+# Keep the host paths so helper scripts can still see tooling gems such as
+# rubygems-generate_index.
+SPEC_HOST_GEM_HOME = ENV["GEM_HOME"]?
+# With no GEM_PATH the interpreter still has a default gem path; ask Ruby so
+# helper scripts can load tooling gems installed by CI setup (for example
+# rubygems-generate_index on Ruby 4).
+SPEC_HOST_GEM_PATH = if configured = ENV["GEM_PATH"]?
+                       configured unless configured.empty?
+                     else
+                       output = IO::Memory.new
+                       begin
+                         Process.run("ruby", ["-e", "print Gem.path.join(File::PATH_SEPARATOR)"],
+                           output: output, error: Process::Redirect::Close)
+                       rescue
+                       end
+                       captured = output.to_s
+                       captured.empty? ? nil : captured
+                     end
+SPEC_GEM_HOME_ROOT = File.expand_path(File.join(Dir.tempdir, "celerite-spec-gem-home-#{Process.pid}"))
 gem_home = ENV["GEM_HOME"]?
 if gem_home.nil? || gem_home.empty?
-  spec_gem_home = File.expand_path(File.join(Dir.tempdir, "celerite-spec-gem-home"))
-  Dir.mkdir_p(spec_gem_home)
-  ENV["GEM_HOME"] = spec_gem_home
+  Dir.mkdir_p(SPEC_GEM_HOME_ROOT)
+  ENV["GEM_HOME"] = SPEC_GEM_HOME_ROOT
 end
 
 # task-622: both no-change stores are on by default in the product. The suite's
@@ -20,6 +38,16 @@ end
 # escape hatch) delete these variables and isolate HOME/CACHE_DIR themselves.
 ENV["CELERITE_FAST_PATH"] = "0"
 ENV["CELERITE_EVAL_CACHE"] = "0"
+
+# The global Bundler config lives under HOME. Leaving the real home visible
+# let one example's `bundle gem` answers persist into every later example
+# (`Config#all` then reported gem.changelog/... in an unrelated round-trip
+# spec). Point HOME at a suite-local directory; examples that need a specific
+# home set it themselves and the around_each hook restores this baseline.
+SPEC_HOME_ROOT = File.expand_path(File.join(Dir.tempdir, "celerite-spec-home-#{Process.pid}"))
+Dir.mkdir_p(SPEC_HOME_ROOT)
+ENV["HOME"] = SPEC_HOME_ROOT
+ENV["USERPROFILE"] = SPEC_HOME_ROOT
 
 # CLI resolution deliberately honours BUNDLE_GEMFILE/BUNDLE_LOCKFILE. The suite
 # must start from a clean baseline so ambient values cannot redirect a spec's
@@ -31,7 +59,12 @@ private def spec_environment_name(name : String) : String
 end
 
 private def spec_environment_key?(name : String) : Bool
-  key = spec_environment_name(name)
+  # Fold case on every platform for *matching*: POSIX stores these variables
+  # in upper case (`BUNDLE_*`, `GEM_*`, `CELERITE_*`, `HOME`, `PATH`) while the
+  # prefixes below are lower case. Folding only on Windows left every such
+  # variable unrestored after an example on Linux/macOS, so one example's
+  # environment leaked into all later examples.
+  key = name.downcase
   key == "home" || key == "userprofile" || key == "path" ||
     key == "tmpdir" || key == "tmp" || key == "temp" ||
     key.starts_with?("bundle_") || key.starts_with?("gem_") ||
@@ -50,6 +83,29 @@ end
 end
 
 Spec.around_each do |example|
+  # The fallback GEM_HOME is only there to keep the suite away from the
+  # developer's gem home. Sharing one directory across examples let a spec that
+  # installed json_pure make later `check` examples report "satisfied"; give
+  # every example its own subdirectory unless the example set its own.
+  if current = ENV["GEM_HOME"]?
+    if current == SPEC_GEM_HOME_ROOT || current.starts_with?("#{SPEC_GEM_HOME_ROOT}/")
+      fresh = File.join(SPEC_GEM_HOME_ROOT, "ex-#{Random.rand(1_000_000_000)}")
+      Dir.mkdir_p(fresh)
+      ENV["GEM_HOME"] = fresh
+      ENV["GEM_PATH"] = fresh
+    end
+  end
+  # Same for the global Bundler config: an example that writes HOME/.bundle
+  # must not change what the next example reads.
+  if current = ENV["HOME"]?
+    if current == SPEC_HOME_ROOT || current.starts_with?("#{SPEC_HOME_ROOT}/")
+      fresh_home = File.join(SPEC_HOME_ROOT, "ex-#{Random.rand(1_000_000_000)}")
+      Dir.mkdir_p(fresh_home)
+      ENV["HOME"] = fresh_home
+      ENV["USERPROFILE"] = fresh_home
+    end
+  end
+
   saved = ENV.to_h
   begin
     example.run
@@ -195,6 +251,64 @@ end
 def file_source_url(path : String) : String
   normalized = path.gsub(/\\/, "/")
   normalized.starts_with?("/") ? "file://#{normalized}" : "file:///#{normalized}"
+end
+
+# Lib directory of an installed reference Bundler release. The specs that pin
+# `CELERITE_REFERENCE_BUNDLER_LIB` themselves used to hardcode
+# `C:/Ruby40-x64/...` or the machine-local `.upstream-specs` checkout; CI has
+# neither, so the bridge fell back to the ambient Bundler and failed
+# `bridge_ensure_bundler_version!`. Resolve through RubyGems instead.
+def reference_bundler_lib_path(version : String) : String?
+  if configured = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]?
+    unless configured.empty?
+      return configured if File.basename(File.dirname(configured)) == "bundler-#{version}"
+    end
+  end
+
+  output = IO::Memory.new
+  status = Process.run(
+    "ruby",
+    ["-e", "print File.join(Gem::Specification.find_by_name('bundler', ARGV[0]).full_gem_path, 'lib')", version],
+    output: output,
+    error: Process::Redirect::Close,
+  )
+  dir = output.to_s
+  status.success? && !dir.empty? && File.directory?(dir) ? dir : nil
+end
+
+# The lockfile platform entry that counts as "the current host". POSIX hosts
+# use their concrete local platform; Windows needs its native triple. Fixtures
+# that named x64-mingw-ucrt unconditionally were written on Windows and force a
+# platform re-resolve on every POSIX run.
+def host_lock_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    Celerite::Gem::Platform.local.to_s
+  {% end %}
+end
+
+# A platform entry that can never be the current host, for fixtures that tamper
+# with the lock's platform list.
+def foreign_lock_platform : String
+  {% if flag?(:win32) %}
+    "x86_64-linux"
+  {% else %}
+    "x64-mingw-ucrt"
+  {% end %}
+end
+
+# Staged fixtures keep git's 100644 bit, which is enough on Windows (`.bat`
+# companions) but makes `bundle exec` report "command not found" on POSIX.
+def make_bin_executable(dir : String) : Nil
+  {% unless flag?(:win32) %}
+    bin = File.join(dir, "bin")
+    return unless File.directory?(bin)
+    Dir.each_child(bin) do |entry|
+      path = File.join(bin, entry)
+      File.chmod(path, 0o755) if File.file?(path)
+    end
+  {% end %}
 end
 
 def with_client(& : Celerite::Bridge::Client ->) : Nil

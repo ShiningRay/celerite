@@ -26,7 +26,7 @@ GEM
     platdemo (1.0.0-x64-mingw-ucrt)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   platdemo
@@ -68,11 +68,8 @@ private def force_ruby_run(profile : String, dir : String, force : String?, args
     ENV["CELERITE_BRIDGE_SERVER"] = File.expand_path("../assets/bridge/server.rb", __DIR__)
     ENV["CELERITE_PROFILE_BUNDLER_VERSION"] = profile
     ENV["CELERITE_REFERENCE_BUNDLER_VERSION"] = profile
-    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = if profile == "2.7.2"
-                                              "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib"
-                                            else
-                                              File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
-                                            end
+    ENV["CELERITE_REFERENCE_BUNDLER_LIB"] = reference_bundler_lib_path(profile) ||
+                                            File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__)
     ENV["BUNDLE_FORCE_RUBY_PLATFORM"] = force.not_nil! if force
     code, out, err = run_cli(args)
   end
@@ -111,6 +108,7 @@ describe "M7(3) BUNDLE_FORCE_RUBY_PLATFORM" do
 
   it "keeps the native variant when the setting is false" do
     pending! "ruby not available" unless ruby_available?
+    pending! "the fixture's native variant is Windows-only" unless host_lock_platform == "x64-mingw-ucrt"
     with_project({"Gemfile" => force_ruby_gemfile}) do |dir|
       code, out, err = force_ruby_run("4.0.24", dir, "false", ["install"])
       code.should eq(0)
@@ -143,6 +141,7 @@ describe "M7(3) BUNDLE_FORCE_RUBY_PLATFORM" do
 
   it "re-resolves a native lock and keeps the platform row" do
     pending! "ruby not available" unless ruby_available?
+    pending! "the fixture's native row is Windows-only" unless host_lock_platform == "x64-mingw-ucrt"
     with_project({"Gemfile" => force_ruby_gemfile, "Gemfile.lock" => force_ruby_locked_lockfile}) do |dir|
       code, out, err = force_ruby_run("4.0.24", dir, "true", ["install"])
       code.should eq(0)

@@ -69,19 +69,24 @@ describe "Celerite::CLI env output" do
   it "reports the 2.7.x build metadata for that profile" do
     with_env_bridge do
       with_env_var("CELERITE_PROFILE_BUNDLER_VERSION", "2.7.2") do
-        with_project({"Gemfile" => env_gemfile}) do
-          code, out, _err = run_cli(["env"])
-          code.should eq(0)
-          out.should contain("Timestamp  2025-09-09")
-          out.should contain("Git SHA    b463ced1459")
+        with_env_var("CELERITE_REFERENCE_BUNDLER_LIB", reference_bundler_lib_path("2.7.2") || "") do
+          with_project({"Gemfile" => env_gemfile}) do
+            code, out, _err = run_cli(["env"])
+            code.should eq(0)
+            out.should contain("Timestamp  2025-09-09")
+            out.should contain("Git SHA    b463ced1459")
+          end
         end
       end
     end
   end
 
   it "joins Gem Path with the platform path separator" do
+    separator = Process::PATH_DELIMITER.to_s
+    first = {% if flag?(:win32) %} "C:/gems-a" {% else %} "/gems-a" {% end %}
+    second = {% if flag?(:win32) %} "C:/gems-b" {% else %} "/gems-b" {% end %}
     with_env_bridge do
-      with_env_var("GEM_PATH", "C:/gems-a;C:/gems-b") do
+      with_env_var("GEM_PATH", "#{first}#{separator}#{second}") do
         with_project({"Gemfile" => env_gemfile}) do
           code, out, _err = run_cli(["env"])
           code.should eq(0)
@@ -89,8 +94,8 @@ describe "Celerite::CLI env output" do
           # `Gem.path` appends the default dir to a user-set GEM_PATH.
           gem_path_line = out.lines.find { |line| line.starts_with?("  Gem Path    ") }.not_nil!
           gem_path_line.should_not contain(", ")
-          gem_path_line.should contain(";")
-          gem_path_line.split(";").first(2).should eq(["  Gem Path    C:/gems-a", "C:/gems-b"])
+          gem_path_line.should contain(separator)
+          gem_path_line.split(separator).first(2).should eq(["  Gem Path    #{first}", second])
         end
       end
     end

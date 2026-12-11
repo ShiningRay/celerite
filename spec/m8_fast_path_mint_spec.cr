@@ -23,6 +23,14 @@ private def mint_run(dir : String, args : Array(String), env : Hash(String, Stri
   {status.exit_code, out_io.to_s, err_io.to_s}
 end
 
+private def mint_path : String
+  {% if flag?(:win32) %}
+    "C:\\Ruby40-x64\\bin;" + (ENV["PATH"]? || "")
+  {% else %}
+    ENV["PATH"]? || ""
+  {% end %}
+end
+
 private def mint_env(home : String, cache : String, switches : Bool) : Hash(String, String)
   env = {
     "HOME"                               => home,
@@ -36,8 +44,9 @@ private def mint_env(home : String, cache : String, switches : Bool) : Hash(Stri
     "CELERITE_BRIDGE_SERVER"             => File.expand_path("../assets/bridge/server.rb", __DIR__),
     "CELERITE_PROFILE_BUNDLER_VERSION"   => "4.0.24",
     "CELERITE_REFERENCE_BUNDLER_VERSION" => "4.0.24",
-    "CELERITE_REFERENCE_BUNDLER_LIB"     => File.expand_path(".upstream-specs/v4.0.24/bundler/lib", __DIR__),
-    "PATH"                               => "C:\\Ruby40-x64\\bin;" + (ENV["PATH"]? || ""),
+    "CELERITE_REFERENCE_BUNDLER_LIB"     => reference_bundler_lib_path("4.0.24") ||
+                                        File.expand_path("../.upstream-specs/v4.0.24/bundler/lib", __DIR__),
+    "PATH" => mint_path,
   } of String => String
   env["CELERITE_EVAL_CACHE"] = switches ? "1" : "0"
   env["CELERITE_FAST_PATH"] = switches ? "1" : "0"
@@ -145,7 +154,7 @@ describe "install fast-path mint" do
       first.should eq(0)
       mint_records(cache).should_not be_empty
 
-      index = MINT_INDEX.sub("file:///", "")
+      index = Celerite::FileURL.directory(MINT_INDEX)
       gems = mint_glob(File.join(index, "gems"), "/*.gem").sort
       gems.should_not be_empty
       vendored = File.join(project, "vendor", "cache")
@@ -174,7 +183,7 @@ describe "install fast-path mint" do
       first.should eq(0)
       mint_records(cache).should_not be_empty
 
-      index = MINT_INDEX.sub("file:///", "")
+      index = Celerite::FileURL.directory(MINT_INDEX)
       gem = mint_glob(File.join(index, "gems"), "/json_pure-*.gem").sort.last?
       pending!("no json_pure fixture gem") if gem.nil?
       FileUtils.mkdir_p(File.join(project, "vendor", "cache"))

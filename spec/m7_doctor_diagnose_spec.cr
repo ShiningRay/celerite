@@ -21,14 +21,28 @@ end
 # a dangling symlink under `extra/bundle/dangling` for the reference run;
 # `with_project` cannot write symlinks, so the dangling-link example recreates
 # it with `File.symlink` and skips where the host forbids that.
+def broken_extension_name : String
+  # A native extension is only attempted for the platform's extension suffix;
+  # a `probe.bundle` file is invisible to `require` on Linux/macOS.
+  {% if flag?(:win32) %}
+    "probe.bundle"
+  {% else %}
+    "probe.so"
+  {% end %}
+end
+
 def broken_bundle_project(index_url : String) : Hash(String, String)
   fixture = File.expand_path("../fixtures/differential/doctor-broken-bundle", __DIR__)
+  # The gemspec lists only `lib/probe.bundle`; doctor inspects the extension
+  # files the spec declares, so the platform's suffix must be in that list.
+  gemspec = File.read(File.join(fixture, "extra/probe/probe.gemspec"))
+    .gsub("lib/probe.bundle", "lib/#{broken_extension_name}")
   {
-    "Gemfile"                => %(source "#{index_url}"\n\ngem "probe", path: "probe"\n),
-    ".bundle/config"         => %(---\nBUNDLE_PATH: "vendor/bundle"\n),
-    "probe/probe.gemspec"    => File.read(File.join(fixture, "extra/probe/probe.gemspec")),
-    "probe/lib/probe.rb"     => File.read(File.join(fixture, "extra/probe/lib/probe.rb")),
-    "probe/lib/probe.bundle" => File.read(File.join(fixture, "extra/probe/lib/probe.bundle")),
+    "Gemfile"                            => %(source "#{index_url}"\n\ngem "probe", path: "probe"\n),
+    ".bundle/config"                     => %(---\nBUNDLE_PATH: "vendor/bundle"\n),
+    "probe/probe.gemspec"                => gemspec,
+    "probe/lib/probe.rb"                 => File.read(File.join(fixture, "extra/probe/lib/probe.rb")),
+    "probe/lib/#{broken_extension_name}" => File.read(File.join(fixture, "extra/probe/lib/probe.bundle")),
   }
 end
 
@@ -130,6 +144,7 @@ describe "M7 doctor subcommand surface" do
   # `diagnose.rb:86-107`: a loader failure is fatal (ProductionError, status
   # 16) and the report lists the gem name and the failing file.
   it "reports gems whose extension bundle cannot be loaded" do
+    pending! "the fixture's loader failure is only reached through Windows .bundle resolution" unless host_lock_platform == "x64-mingw-ucrt"
     with_project(broken_bundle_project(index_url)) do |_dir|
       # The reference wraps the error to the terminal width, so a temporary
       # path longer than 80 columns breaks the ` * name: path` line.  Both
@@ -139,7 +154,7 @@ describe "M7 doctor subcommand surface" do
       code.should eq(16)
       stderr.should contain("The following gems are missing OS dependencies:")
       stderr.should contain(" * probe: ")
-      stderr.should contain("probe.bundle")
+      stderr.should contain(broken_extension_name)
       stdout.should_not contain("No issues found with the installed bundle")
     end
   end
@@ -147,6 +162,7 @@ describe "M7 doctor subcommand surface" do
   # `--quiet` only raises the reference UI threshold (`diagnose.rb:77-79`);
   # errors still print and the exit code is unchanged.
   it "keeps the failing exit code for `doctor --quiet`" do
+    pending! "the fixture's loader failure is only reached through Windows .bundle resolution" unless host_lock_platform == "x64-mingw-ucrt"
     with_project(broken_bundle_project(index_url)) do |_dir|
       code, _, stderr = with_thor_columns(500) { run_cli(["doctor", "--quiet"]) }
       code.should eq(16)
