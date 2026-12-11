@@ -898,17 +898,27 @@ describe "M9 L181 benchmark harness" do
     error.to_s.should eq("")
   end
 
-  # task-729: --evaluate keeps its own exit code separate from the gate's: a
-  # warn-tier wall regression must still exit 0 (and print a ::warning::),
-  # while a hard violation exits 1. The gate needs wall medians on both sides
-  # and a satisfied contract block, which contract_report does not carry by
-  # default, so they are injected here.
+  # task-729/task-23: --evaluate keeps its own exit code separate from the
+  # gate's. Three cases pin the split: (a1) a warn-tier wall regression is
+  # REPORT-ONLY and still exits 0 with a ::warning::, (a2) a hard violation
+  # (here the coverage rule) exits non-zero and names itself, (a3) a >hard
+  # wall regression exits 0 but prints REGRESSION_SUSPECT, proving the demotion
+  # is reported, not silent. The fixtures need fast-path samples (rule e) and
+  # wall medians on both sides (rule c); contract_report carries neither, so
+  # they are injected here.
   it "exits zero on gate warnings and non-zero on gate violations under --evaluate (task-729)" do
+    fast_path_ids = %w[S5d S5f S5l S5lf S5a S6d]
     inject = ->(name : String, s1_wall : Float64) do
       report = JSON.parse(File.read(contract_report(name)))
       report["scenarios"].as_a.each do |scenario|
-        wall = scenario["id"].as_s == "S1" ? s1_wall : 1.0
+        scenario_id = scenario["id"].as_s
+        wall = scenario_id == "S1" ? s1_wall : 1.0
         scenario.as_h["stats"] = JSON.parse(%({"wall_s":{"median":#{wall}}}))
+        if fast_path_ids.includes?(scenario_id)
+          sample = JSON.parse(%({"exit_code":0,"bridge":{"rpc":0,"procs":0}}))
+          sample.as_h["fast_path"] = JSON.parse(%({"hit":true})) unless %w[S5a S6d].includes?(scenario_id)
+          scenario.as_h["samples"] = JSON.parse("[#{sample.to_json}]")
+        end
       end
       report.as_h["contract"] = JSON.parse(%({"satisfied":true,"violations":[]}))
       path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
@@ -917,17 +927,38 @@ describe "M9 L181 benchmark harness" do
     end
 
     baseline = inject.call("task729-gate-baseline", 1.0)
+
+    # a1: 1.5x wall is only a warning; the gate must stay green.
     warn_report = inject.call("task729-gate-warn", 1.5)
     status, output, error = run_benchmark(["--evaluate", warn_report, "--gate", baseline])
     status.success?.should(be_true, error)
     output.should contain("evaluate: PASS")
     output.should contain("::warning::gate S1.wall_s")
     output.should contain("gate: PASS")
+    output.should_not contain("gate: FAIL")
+    # The gate writes its report to stdout (script/bench_m9.rb run_gate); only
+    # parse/ENOENT failures use stderr, so the assertions read `output`.
 
-    fail_report = inject.call("task729-gate-fail", 3.0)
+    # a2: dropping S1 from the report is a hard coverage violation -> exit 1.
+    fail_report = inject.call("task729-gate-fail", 1.0)
+    fail_document = JSON.parse(File.read(fail_report))
+    fail_document["scenarios"].as_a.reject! { |scenario| scenario["id"].as_s == "S1" }
+    File.write(fail_report, fail_document.to_json)
     status, output, error = run_benchmark(["--evaluate", fail_report, "--gate", baseline])
-    status.success?.should(be_false)
+    status.success?.should be_false
+    output.should contain("gate coverage: FAIL")
+    output.should contain("missing scenario S1")
     output.should contain("gate: FAIL")
     output.should_not contain("::warning::gate S1.wall_s")
+
+    # a3: 3.0x wall is above the hard threshold, hence REPORT-ONLY under
+    # task-23: exit stays 0 but the suspect line proves it was not silent.
+    suspect_report = inject.call("task729-gate-suspect", 3.0)
+    status, output, error = run_benchmark(["--evaluate", suspect_report, "--gate", baseline])
+    status.success?.should(be_true, error)
+    output.should contain("gate wall: REPORT-ONLY")
+    output.should contain("REGRESSION_SUSPECT")
+    output.should contain("gate: PASS")
+    output.should_not contain("gate: FAIL")
   end
 end

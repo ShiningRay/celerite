@@ -3937,7 +3937,11 @@ module BenchM9
   # task-23: a report-only rule never fails the gate. Everything it measured is
   # still visible: REGRESSION_SUSPECT entries above the hard threshold, warn
   # entries in the structured warning list, and implicit-unmeasured metric names
-  # that feed the unmeasured cap rule.
+  # that feed the unmeasured cap rule. `implicit unmeasured` here means a metric
+  # the contract requires (baseline has a value) but the current report neither
+  # measures nor declares: those names are printed in the rule detail and counted
+  # by gate_unmeasured_cap_rule (GATE_UNMEASURED_LIMIT=2); structured warnings
+  # stay reserved for ratio tiers so the cap cannot be mistaken for a warning.
   def self.gate_report_only_rule(name, pass_detail, suspects: [], warnings: [], implicit_unmeasured: [])
     detail = pass_detail
     detail += "; REGRESSION_SUSPECT: #{suspects.join("; ")}" unless suspects.empty?

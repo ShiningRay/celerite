@@ -5,20 +5,24 @@
 M9 `--gate` 的硬门禁改为**语义、平台无关**的一组规则：contract、fast-path 语义、
 场景覆盖、unmeasured 上限（≤2/run）。绝对 wall/resources 对比与同 run 结构比值
 （`GATE_NO_CHANGE_PAIRS`）一律降为 **REPORT-ONLY**：照常测量、打印
-`REGRESSION_SUSPECT` / `::warning::`，但不再改变退出码。
+`REGRESSION_SUSPECT` / `::warning::`，但不再改变退出码。unmeasured 上限按
+「declared（report 级＋场景级）＋implicit（合同要求但报告缺失）」合计计数：
+**≤2 允许通过，≥3 红**；因此单个场景只删一个未声明缺失度量仍可通过（task-23
+行为差异，显式披露，见「既有 spec 对齐」）。
 
-这不是把红门禁关掉，而是把「不可复现的计时」换成「可复现的语义」：同一 commit
-`6f550bf` 的 A/B 两次 run，S5d 实测 5.979x（红）与 0.996x（绿），差异来自宿主，
-不来自产品代码（见下表）。按旧门禁，B 的绿只是换了一台机器，不是修复；按新门禁，
-A/B 都 PASS，但 5.979x 仍以 suspect 留在输出里。
+这不是把红门禁关掉，而是把「不可复现的计时」换成「可复现的语义」：A/B 两次 run
+（head `1926501`，K5 已并入）S5d 实测 5.979x（红）与 0.996x（绿），差异来自宿主，
+不来自产品代码（见下表）。C 臂 head `faa04896`（K5 未入），除 K5 diff 外与 A/B
+代码树等价。按旧门禁，B 的绿只是换了一台机器，不是修复；按新门禁，A/B 都 PASS，
+但 5.979x 仍以 suspect 留在输出里。
 
-## 证据：A/B/C 三次 run（同 commit `6f550bf`、同 workflow、Ruby 4.0.6）
+## 证据：A/B/C 三次 run（A/B head `1926501`、C head `faa04896`；同 workflow；Ruby 4.0.6）
 
 | run | job | S5d/baseline | S4/baseline | S6/baseline | S6d/baseline | S8/baseline | gate 结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [48846231686](https://github.com/sparklerdao/celerite/actions/runs/48846231686) | m9-bench (ubuntu, 4.0.24) | 0.3026s/0.0506s = **5.979x** | 1.501x | 1.438x | 2.002x | 1.778x | FAIL（wall 1 violation） |
 | [48846231718](https://github.com/sparklerdao/celerite/actions/runs/48846231718) | m9-bench (ubuntu, 4.0.24) | 0.0504s/0.0506s = 0.996x | 0.999x | 0.998x | 0.996x | 1.000x | PASS |
-| [48847619669](https://github.com/sparklerdao/celerite/actions/runs/48847619669) | m9-bench (ubuntu, 4.0.24) | 0.2527s/0.0506s = **4.994x** | 1.252x | 1.285x | 1.498x | 1.002x | FAIL（wall 1 violation） |
+| [48847619669](https://github.com/sparklerdao/celerite/actions/runs/48847619669) | m9-bench (ubuntu, 4.0.24) | 0.3027s/0.0506s = **5.983x**（artifact 48847547994） | 见 artifact | 见 artifact | 见 artifact | 见 artifact | FAIL（wall 1 violation） |
 
 另：A/B 的 `fast_path_semantics` 全部通过（S5d/S5f/S5l/S5lf/S5a/S6d：exit=0、
 `rpc=0`、`procs=0`，S5a/S6d 的 hit=true）；B 的 2.7.2 profile 腿另有采集缺失，
@@ -53,7 +57,7 @@ REPORT-ONLY 规则（永不红，但全量打印）：
 
 ## 验证
 
-- `spec/m9_bench_gate_spec.cr`：19 examples, 0 failures（本地 Windows，运行命令
+- `spec/m9_bench_gate_spec.cr`：20 examples, 0 failures（本地 Windows，运行命令
   `crystal spec spec/m9_bench_gate_spec.cr`）。覆盖四个红例：contract failed 增长、
   S5d `rpc=1`、未声明缺 measurement→cap、unmeasured>2；另覆盖 wall 2.6x→suspect、
   1.16x→warn、no_change 结构比超标→suspect、S5a 合并形状、saved report 端到端
@@ -62,6 +66,27 @@ REPORT-ONLY 规则（永不红，但全量打印）：
   `bench_m9_20261211T123349Z.json` 对新门禁 PASS（0 violations、15 warnings、
   fast_path_semantics PASS、6/6 结构对 ≤1.0）；旧门禁下该 report 的 S5d 1.998x
   仅 warn，不构成反例。
+
+## 既有 spec 对齐（task-729 harness）
+
+`spec/m9_bench_harness_spec.cr` 的 task-729 例改前用「wall 3.0x」当硬 violation：
+旧门禁下 `gate wall` 可红，例断言 exit≠0。task-23 把 wall 降为 REPORT-ONLY 后，
+该 fixture 不再产生任何硬 violation，例必然红（CI `specs (1.21.1)` 即死在此处）。
+同一 fixture 还缺 `S5d/S5f/S5l/S5lf/S5a/S6d` 的 `samples`，rule e 会报
+`samples missing`。改法不是放宽断言，而是换用**仍然硬**的 violation 并补齐样本：
+
+- a1 PASS+warn：S1 wall 1.5x → exit 0、stdout 含 `evaluate: PASS`、
+  `::warning::gate S1.wall_s`、`gate: PASS`；fixture 注入 rule e 所需 samples
+  （exit=0、rpc=0、procs=0、fast-path hit=true）。
+- a2 硬 violation：从 report 删除 S1 场景 → `gate coverage: FAIL`、
+  `missing scenario S1`、`gate: FAIL`，exit≠0；断言 `should_not(be_true)`。
+- a3 report-not-silent：S1 wall 3.0x → exit **0**、`gate wall: REPORT-ONLY`、
+  `REGRESSION_SUSPECT`、`gate: PASS`，证明降级是「报告」而非静默。
+
+断言仍钉死 0/1 退出码与具体 violation 名，未改成任意非零，也未删除任何断言。
+改动只涉及本 PR 内的 spec fixture；`script/bench_m9.rb` 行为不变（若代码已按上述
+规则工作，不另改）。本地 `crystal spec spec/m9_bench_harness_spec.cr
+spec/m9_bench_gate_spec.cr`：51 examples, 0 failures。
 
 ## 偏差与后续
 
