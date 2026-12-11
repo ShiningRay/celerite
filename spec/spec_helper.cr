@@ -39,6 +39,16 @@ end
 ENV["CELERITE_FAST_PATH"] = "0"
 ENV["CELERITE_EVAL_CACHE"] = "0"
 
+# The global Bundler config lives under HOME. Leaving the real home visible
+# let one example's `bundle gem` answers persist into every later example
+# (`Config#all` then reported gem.changelog/... in an unrelated round-trip
+# spec). Point HOME at a suite-local directory; examples that need a specific
+# home set it themselves and the around_each hook restores this baseline.
+SPEC_HOME_ROOT = File.expand_path(File.join(Dir.tempdir, "celerite-spec-home-#{Process.pid}"))
+Dir.mkdir_p(SPEC_HOME_ROOT)
+ENV["HOME"] = SPEC_HOME_ROOT
+ENV["USERPROFILE"] = SPEC_HOME_ROOT
+
 # CLI resolution deliberately honours BUNDLE_GEMFILE/BUNDLE_LOCKFILE. The suite
 # must start from a clean baseline so ambient values cannot redirect a spec's
 # read-only project to a writable one; examples that need them set explicitly.
@@ -83,6 +93,16 @@ Spec.around_each do |example|
       Dir.mkdir_p(fresh)
       ENV["GEM_HOME"] = fresh
       ENV["GEM_PATH"] = fresh
+    end
+  end
+  # Same for the global Bundler config: an example that writes HOME/.bundle
+  # must not change what the next example reads.
+  if current = ENV["HOME"]?
+    if current == SPEC_HOME_ROOT || current.starts_with?("#{SPEC_HOME_ROOT}/")
+      fresh_home = File.join(SPEC_HOME_ROOT, "ex-#{Random.rand(1_000_000_000)}")
+      Dir.mkdir_p(fresh_home)
+      ENV["HOME"] = fresh_home
+      ENV["USERPROFILE"] = fresh_home
     end
   end
 
