@@ -66,6 +66,9 @@ def m8_matrix_tree(project : String) : Hash(String, String)
       path = File.join(current, name)
       relative = Path[path].relative_to(Path[project]).to_s.gsub('\\', "/")
       next if relative == ".celerite/cache" || relative.starts_with?(".celerite/cache/")
+      # Internal fast-path bookkeeping, like the cache: the reference never
+      # writes it, and it must not turn a rejected hit into a tree diff.
+      next if relative.ends_with?("/.celerite-runtime-manifest.json") || relative == ".celerite-runtime-manifest.json"
       if File.directory?(path)
         tree[relative] = "dir"
         pending << path

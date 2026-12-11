@@ -31,6 +31,9 @@ jobs:
           # (fast-path/install/reuse examples); the bridge activates the
           # requested reference release, so both must be installed.
           gem install bundler -v 2.7.2
+          # Ruby 4.0 no longer bundles rubygems/indexer; the synthetic-index
+          # fixture generator still uses Gem::Indexer.
+          gem install rubygems-generate_index
       - name: Expose bridge env
         run: |
           echo "CELERITE_BRIDGE_SERVER=${{ github.workspace }}/assets/bridge/server.rb" >> "$GITHUB_ENV"

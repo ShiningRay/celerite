@@ -21,14 +21,24 @@ end
 # a dangling symlink under `extra/bundle/dangling` for the reference run;
 # `with_project` cannot write symlinks, so the dangling-link example recreates
 # it with `File.symlink` and skips where the host forbids that.
+def broken_extension_name : String
+  # A native extension is only attempted for the platform's extension suffix;
+  # a `probe.bundle` file is invisible to `require` on Linux/macOS.
+  {% if flag?(:win32) %}
+    "probe.bundle"
+  {% else %}
+    "probe.so"
+  {% end %}
+end
+
 def broken_bundle_project(index_url : String) : Hash(String, String)
   fixture = File.expand_path("../fixtures/differential/doctor-broken-bundle", __DIR__)
   {
-    "Gemfile"                => %(source "#{index_url}"\n\ngem "probe", path: "probe"\n),
-    ".bundle/config"         => %(---\nBUNDLE_PATH: "vendor/bundle"\n),
-    "probe/probe.gemspec"    => File.read(File.join(fixture, "extra/probe/probe.gemspec")),
-    "probe/lib/probe.rb"     => File.read(File.join(fixture, "extra/probe/lib/probe.rb")),
-    "probe/lib/probe.bundle" => File.read(File.join(fixture, "extra/probe/lib/probe.bundle")),
+    "Gemfile"                            => %(source "#{index_url}"\n\ngem "probe", path: "probe"\n),
+    ".bundle/config"                     => %(---\nBUNDLE_PATH: "vendor/bundle"\n),
+    "probe/probe.gemspec"                => File.read(File.join(fixture, "extra/probe/probe.gemspec")),
+    "probe/lib/probe.rb"                 => File.read(File.join(fixture, "extra/probe/lib/probe.rb")),
+    "probe/lib/#{broken_extension_name}" => File.read(File.join(fixture, "extra/probe/lib/probe.bundle")),
   }
 end
 
@@ -139,7 +149,7 @@ describe "M7 doctor subcommand surface" do
       code.should eq(16)
       stderr.should contain("The following gems are missing OS dependencies:")
       stderr.should contain(" * probe: ")
-      stderr.should contain("probe.bundle")
+      stderr.should contain(broken_extension_name)
       stdout.should_not contain("No issues found with the installed bundle")
     end
   end

@@ -433,7 +433,7 @@ describe "M9 L181 benchmark harness" do
   it "cross-checks the top-level known_gaps array against the declared matrix" do
     path = contract_report("report-gaps-dropped", drop_known_gaps: true)
     status, output, error = run_benchmark(["--evaluate", path])
-    if darwin?
+    if io_read_known_gap?
       status.success?.should be_false
       error.includes?("report summary mismatch").should be_true
     else

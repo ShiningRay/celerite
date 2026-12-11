@@ -13,7 +13,10 @@ module Celerite
       FileURL.local_path("file:///C:/x").should eq("C:/x")
       FileURL.local_path("file:/C:/x").should eq("C:/x")
       FileURL.local_path("file://host/x").should eq("/x")
-      FileURL.local_path("file:////server/share").should eq("//server/share")
+      # Windows keeps the UNC prefix; POSIX collapses the redundant slash the
+      # same way the reference's ENOENT text does.
+      expected_unc = {% if flag?(:win32) %} "//server/share" {% else %} "/server/share" {% end %}
+      FileURL.local_path("file:////server/share").should eq(expected_unc)
       FileURL.local_path("file:C:/x").should eq("C:/x")
     end
 

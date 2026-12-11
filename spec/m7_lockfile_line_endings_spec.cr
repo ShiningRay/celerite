@@ -17,7 +17,7 @@ private def lock_ending_lockfile : String
     "  specs:",
     "",
     "PLATFORMS",
-    "  x64-mingw-ucrt",
+    "  #{host_lock_platform}",
     "",
     "DEPENDENCIES",
     "  json_pure",

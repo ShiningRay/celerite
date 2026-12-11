@@ -38,7 +38,7 @@ private def lock_switch_platforms : Array(String)
   {% if flag?(:win32) %}
     [lock_switch_local_platform]
   {% else %}
-    [lock_switch_local_platform, "ruby"]
+    ["ruby", lock_switch_local_platform]
   {% end %}
 end
 

@@ -6,6 +6,14 @@ require "json"
 require "open3"
 require "rbconfig"
 require "tmpdir"
+
+# Load the pinned reference before anything `require "bundler"`s: a stock Ruby
+# installs its default Bundler (4.0.20) and the oracle check would fail before
+# the bridge harness even starts.
+if (reference_lib = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]) && !reference_lib.empty? && File.directory?(reference_lib)
+  $LOAD_PATH.unshift(reference_lib) unless $LOAD_PATH.include?(reference_lib)
+end
+
 require_relative "../assets/bridge/solve_batch"
 require_relative "../script/solve_batch_fixture"
 
@@ -33,8 +41,14 @@ def run_harness(raw, chdir: TEST_ROOT)
 end
 
 def bridge_environment(overrides = {})
-  bundler_entry = $LOADED_FEATURES.find {|path| path.end_with?("/bundler.rb") || path.end_with?("\\bundler.rb") }
-  lib = File.dirname(bundler_entry)
+  # Prefer the reference lib the CI/suite pins; a stock Ruby ships its own
+  # default Bundler (4.0.20 here) and $LOADED_FEATURES would otherwise point
+  # every bridge child at that release instead of the 4.0.24 oracle.
+  lib = ENV["CELERITE_REFERENCE_BUNDLER_LIB"]
+  if lib.nil? || lib.empty? || !File.directory?(lib)
+    bundler_entry = $LOADED_FEATURES.find {|path| path.end_with?("/bundler.rb") || path.end_with?("\\bundler.rb") }
+    lib = File.dirname(bundler_entry)
+  end
   { "CELERITE_REFERENCE_BUNDLER_LIB" => lib }.merge(overrides)
 end
 

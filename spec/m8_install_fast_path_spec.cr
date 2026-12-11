@@ -753,7 +753,9 @@ describe "install takes the no-Ruby fast path on an unchanged project" do
         errors.should contain("fast-path: install miss (stale-evaluation)")
         errors.should contain("Could not install to path")
         errors.should contain(blocked_path.gsub('\\', "/"))
-        errors.should contain("because a file already exists")
+        # The reference word-wraps at 80 columns; the path length decides where
+        # the line breaks fall, so compare the collapsed sentence.
+        errors.gsub(/\s+/, " ").should contain("because a file already exists")
       ensure
         Celerite::InstallFastPath.after_attempt = nil
         File.write(gemfile, original)

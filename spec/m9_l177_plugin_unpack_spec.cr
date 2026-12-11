@@ -58,6 +58,11 @@ private def t456_install_files(bundler_version : String) : Hash(String, String)
   files["Gemfile.lock"] = File.read(File.join(T456_FIXTURE, "Gemfile.lock"))
     .gsub("@PLUGIN_SOURCE_INDEX_DIR@", index)
     .gsub("@BUNDLER_VERSION@", bundler_version)
+  # The differential fixture locks the Windows host; use this host's platform
+  # so the existing lock covers it and the install path stays the same.
+  files["Gemfile.lock"] = files["Gemfile.lock"].sub(/PLATFORMS\n(?:[ \t]+\S+\n)+/) do
+    "PLATFORMS\n  #{host_lock_platform}\n"
+  end
   files
 end
 

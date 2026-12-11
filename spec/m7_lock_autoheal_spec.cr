@@ -39,7 +39,7 @@ private def autoheal_locked_platform : String
   {% if flag?(:win32) %}
     "x64-mingw-ucrt"
   {% else %}
-    "ruby"
+    Celerite::Gem::Platform.local.to_s
   {% end %}
 end
 
