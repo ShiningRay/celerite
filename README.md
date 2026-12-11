@@ -3,6 +3,9 @@
 A Crystal-native Bundler-compatible dependency manager, with a controlled Ruby
 compatibility boundary. Performance is a measured goal, not an unconditional claim.
 
+**Website:** <https://shiningray.github.io/celerite/> · **Release:**
+[v0.1.0](https://github.com/ShiningRay/celerite/releases/tag/v0.1.0)
+
 > **Status: native resolution and installation paths exist; full compatibility is
 > not yet accepted.** Crystal implements the core version/requirement model,
 > PubGrub, Compact Index, lockfiles, downloads/checksums and basic installation.

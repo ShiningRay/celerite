@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh" data-lang="zh" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Celerite — Crystal-native Bundler-compatible dependency manager</title>
+<meta name="description" content="Celerite：用 Crystal 原生实现的 Bundler 兼容依赖管理器，保留一条受控的 Ruby 兼容边界。性能是被测量的目标，不是无条件的主张。">
+<meta property="og:title" content="Celerite — Crystal-native Bundler-compatible dependency manager">
+<meta property="og:description" content="Native Crystal core (PubGrub, Compact Index, lockfiles, install plans) plus a controlled Ruby compatibility bridge. Evidence-first compatibility.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://shiningray.github.io/celerite/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 30 12 16 30 2 12Z' fill='%237dd3fc'/%3E%3Cpath d='M16 2 30 12H2Z' fill='%23a78bfa'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#080c18; --bg2:#0d1426; --panel:#111a33; --panel2:#0c142a;
+  --line:#22304f; --line2:#2c3d63;
+  --text:#e8eefb; --muted:#93a4c6; --dim:#6b7da0;
+  --ice:#7dd3fc; --violet:#a78bfa; --mint:#6ee7b7; --amber:#fbbf24; --rose:#fb7185;
+  --code:#0a1122; --shadow:0 1px 0 rgba(255,255,255,.04), 0 18px 40px -24px rgba(0,0,0,.9);
+}
+:root[data-theme="light"]{
+  --bg:#eef2f9; --bg2:#f7f9fd; --panel:#ffffff; --panel2:#f2f5fb;
+  --line:#d6deee; --line2:#c2cde4;
+  --text:#131c33; --muted:#4c5b7d; --dim:#6b7a99;
+  --ice:#0284c7; --violet:#7c3aed; --mint:#059669; --amber:#b45309; --rose:#be123c;
+  --code:#f4f7fd; --shadow:0 1px 0 rgba(16,24,40,.04), 0 18px 40px -28px rgba(16,24,40,.35);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:
+    radial-gradient(1100px 520px at 78% -12%, color-mix(in srgb, var(--violet) 22%, transparent), transparent 62%),
+    radial-gradient(900px 460px at 8% 4%, color-mix(in srgb, var(--ice) 18%, transparent), transparent 60%),
+    linear-gradient(180deg, var(--bg), var(--bg2) 60%, var(--bg));
+  color:var(--text);
+  font:16px/1.65 system-ui,-apple-system,"Segoe UI","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+a{color:var(--ice);text-decoration:none}
+a:hover{text-decoration:underline}
+code,pre,.mono{font-family:ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,"Liberation Mono",monospace}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+[data-lang="en"] .zh{display:none}
+[data-lang="zh"] .en{display:none}
+
+/* nav */
+header.nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(12px);
+  background:color-mix(in srgb, var(--bg) 82%, transparent);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;gap:14px;height:58px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em;color:var(--text)}
+.brand svg{width:22px;height:22px;flex:none}
+.nav-links{display:flex;gap:16px;margin-left:8px;flex-wrap:wrap}
+.nav-links a{color:var(--muted);font-size:14px}
+.nav-links a:hover{color:var(--text);text-decoration:none}
+.nav-spacer{flex:1}
+.btn{display:inline-flex;align-items:center;gap:7px;padding:7px 13px;border:1px solid var(--line2);
+  border-radius:8px;background:var(--panel);color:var(--text);font-size:13.5px;cursor:pointer;
+  box-shadow:var(--shadow);transition:border-color .15s,transform .15s}
+.btn:hover{border-color:var(--ice);text-decoration:none;transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,var(--ice),var(--violet));color:#06101f;border-color:transparent;font-weight:650}
+.btn.primary:hover{color:#06101f}
+.btn.ghost{background:transparent}
+
+/* hero */
+.hero{padding:76px 0 40px}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ice);border:1px solid var(--line2);border-radius:999px;padding:5px 12px;background:var(--panel)}
+h1.title{font-size:clamp(44px,8vw,78px);line-height:1.02;margin:22px 0 6px;font-weight:800;letter-spacing:-.02em}
+h1.title .fx{background:linear-gradient(120deg,var(--ice),var(--violet) 55%,var(--mint));
+  -webkit-background-clip:text;background-clip:text;color:transparent}
+.lede{font-size:clamp(16px,2.1vw,19.5px);color:var(--muted);max-width:74ch;margin:14px 0 0}
+.lede strong{color:var(--text);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:26px 0 0}
+.chip{font-size:12.5px;padding:5px 11px;border-radius:999px;border:1px solid var(--line2);background:var(--panel);color:var(--muted)}
+.chip b{color:var(--text);font-weight:600}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin:30px 0 0}
+
+/* sections */
+section{padding:52px 0;border-top:1px solid var(--line)}
+h2{font-size:clamp(24px,3.4vw,32px);margin:0 0 6px;letter-spacing:-.01em}
+h2 .num{color:var(--dim);font-family:ui-monospace,monospace;font-size:.62em;margin-right:10px;vertical-align:.18em}
+.sub{color:var(--muted);margin:0 0 26px;max-width:78ch}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px 22px;box-shadow:var(--shadow)}
+.card h3{margin:0 0 4px;font-size:17px;display:flex;align-items:center;gap:9px}
+.card .tag{font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim)}
+.card ul{margin:12px 0 0;padding-left:18px;color:var(--muted)}
+.card ul li{margin:6px 0}
+.card ul li b{color:var(--text);font-weight:600}
+.dot{width:9px;height:9px;border-radius:2px;transform:rotate(45deg);flex:none}
+.dot.ice{background:var(--ice)} .dot.violet{background:var(--violet)} .dot.mint{background:var(--mint)} .dot.amber{background:var(--amber)}
+
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:15px 17px;overflow-x:auto;
+  font-size:13.5px;line-height:1.6;margin:0;box-shadow:var(--shadow)}
+pre.code .c{color:var(--dim)}
+pre.code .p{color:var(--mint)}
+pre.code .s{color:var(--ice)}
+
+table{width:100%;border-collapse:collapse;font-size:13.8px;background:var(--panel);
+  border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
+th,td{padding:10px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);background:var(--panel2)}
+tr:last-child td{border-bottom:none}
+td.num,th.num{font-family:ui-monospace,monospace;white-space:nowrap}
+.ok{color:var(--mint);font-weight:600}
+.warn{color:var(--amber);font-weight:600}
+.bad{color:var(--rose);font-weight:600}
+.mut{color:var(--muted)}
+.note{margin-top:14px;font-size:13.5px;color:var(--muted);border-left:3px solid var(--line2);padding:2px 0 2px 13px}
+
+/* roadmap */
+.road{display:grid;gap:12px}
+.mile{display:grid;grid-template-columns:96px 1fr;gap:14px;background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:15px 17px;box-shadow:var(--shadow)}
+.mile .id{font-family:ui-monospace,monospace;font-weight:700;font-size:15px;color:var(--ice)}
+.mile .st{display:inline-block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;border-radius:999px;
+  padding:2px 9px;border:1px solid var(--line2);margin-left:8px;vertical-align:2px}
+.st.done{color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)}
+.st.wip{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 45%,transparent)}
+.st.plan{color:var(--violet);border-color:color-mix(in srgb,var(--violet) 45%,transparent)}
+.mile p{margin:7px 0 0;color:var(--muted);font-size:14px}
+
+/* footer */
+footer{padding:44px 0 60px;border-top:1px solid var(--line);color:var(--dim);font-size:13.5px}
+footer .links{display:flex;flex-wrap:wrap;gap:16px;margin-bottom:12px}
+@media (max-width:720px){
+  .nav-links{display:none}
+  .mile{grid-template-columns:1fr}
+  .hero{padding:52px 0 28px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 30 12 16 30 2 12Z" fill="currentColor" style="color:var(--ice)"/><path d="M16 2 30 12H2Z" fill="currentColor" style="color:var(--violet)"/></svg>
+      Celerite
+    </a>
+    <nav class="nav-links">
+      <a href="#boundary"><span class="zh">边界</span><span class="en">Boundary</span></a>
+      <a href="#install"><span class="zh">安装</span><span class="en">Install</span></a>
+      <a href="#evidence"><span class="zh">证据</span><span class="en">Evidence</span></a>
+      <a href="#roadmap"><span class="zh">路线</span><span class="en">Roadmap</span></a>
+      <a href="#ci"><span class="zh">CI</span><span class="en">CI</span></a>
+      <a href="#docs"><span class="zh">文档</span><span class="en">Docs</span></a>
+    </nav>
+    <div class="nav-spacer"></div>
+    <button class="btn ghost" id="langBtn" type="button" aria-label="switch language">EN / 中</button>
+    <button class="btn ghost" id="themeBtn" type="button" aria-label="switch theme">◐</button>
+    <a class="btn primary" href="https://github.com/ShiningRay/celerite">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="hero wrap" style="border-top:none">
+  <span class="eyebrow">Crystal-native · Bundler-compatible · MIT</span>
+  <h1 class="title"><span class="fx">Celerite</span></h1>
+  <p class="lede">
+    <span class="zh">用 <strong>Crystal</strong> 原生实现的 Bundler 兼容依赖管理器，保留一条<strong>受控的 Ruby 兼容边界</strong>。性能是被测量的目标，不是无条件的主张。</span>
+    <span class="en">A <strong>Crystal</strong>-native Bundler-compatible dependency manager, with a controlled <strong>Ruby compatibility boundary</strong>. Performance is a measured goal, not an unconditional claim.</span>
+  </p>
+  <div class="chips">
+    <span class="chip"><span class="zh">版本</span><span class="en">Version</span> <b>v0.1.0</b></span>
+    <span class="chip"><span class="zh">许可证</span><span class="en">License</span> <b>MIT</b></span>
+    <span class="chip">Crystal <b>≥ 1.21.1</b></span>
+    <span class="chip">Ruby <b>≥ 3.2</b></span>
+    <span class="chip"><span class="zh">平台</span><span class="en">Platforms</span> <b>Windows x64 · Linux x86_64 · macOS arm64/x86_64</b></span>
+    <span class="chip"><span class="zh">参考 Bundler</span><span class="en">Reference Bundler</span> <b>4.0.24 · 2.7.2</b></span>
+  </div>
+  <div class="cta">
+    <a class="btn primary" href="#install"><span class="zh">安装</span><span class="en">Install</span></a>
+    <a class="btn" href="https://github.com/ShiningRay/celerite/releases/tag/v0.1.0"><span class="zh">v0.1.0 发布</span><span class="en">v0.1.0 release</span></a>
+    <a class="btn" href="https://github.com/ShiningRay/celerite/blob/main/docs/compat-report.md"><span class="zh">兼容报告</span><span class="en">Compatibility report</span></a>
+  </div>
+</section>
+
+<section id="boundary" class="wrap">
+  <h2><span class="num">01</span><span class="zh">一条受控的边界</span><span class="en">A controlled boundary</span></h2>
+  <p class="sub">
+    <span class="zh">Celerite 不假装「全部原生」，也不把整次安装静默甩给 <code>bundle install</code>。解析、索引、下载、校验与安装计划落在 Crystal；动态 Ruby 语义留在桥接层，并逐条登记差异。</span>
+    <span class="en">Celerite does not claim to be fully native, nor silently delegate a whole installation to <code>bundle install</code>. Resolution, indexing, downloads, verification and install planning live in Crystal; dynamic Ruby semantics stay in the bridge, with every difference recorded.</span>
+  </p>
+  <div class="grid g2">
+    <div class="card">
+      <h3><span class="dot ice"></span><span class="zh">Crystal 原生核心</span><span class="en">Native Crystal core</span></h3>
+      <div class="tag">src/celerite</div>
+      <ul>
+        <li><b>版本与需求模型</b> — Ruby / RubyGems / Gemfile 目标 Ruby / engine / patchlevel / ABI 约束过滤</li>
+        <li><b>PubGrub 求解</b> 与 <b>Compact Index</b> 处理</li>
+        <li><b>Lockfile</b> 读写、平台归一化与指纹失效</li>
+        <li><b>下载、流式 SHA-256 校验</b>、空 CHECKSUMS 回填</li>
+        <li><b>原生安装计划</b> — 一次读取 <code>.gem</code> 元数据，解包 / binstub / installed-spec / 扩展构建共用同一计划</li>
+        <li><b>轻量 runtime</b> — 版本化 manifest + 最小 Ruby 适配层，避免无条件加载完整 <code>bundler/setup</code></li>
+        <li><b>默认快路径</b> — 无变化的 <code>lock</code>/<code>install</code> 不启动 Ruby：<span class="mono">procs=0 rpc=0</span></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="dot violet"></span><span class="zh">Ruby 兼容桥接</span><span class="en">Ruby compatibility bridge</span></h3>
+      <div class="tag">assets/bridge</div>
+      <ul>
+        <li><b>动态 Gemfile / gemspec 求值</b> — 任意 Ruby DSL、<code>eval_gemfile</code>、插件声明</li>
+        <li><b>原生扩展构建</b> — 真实 Ruby 工具链，<code>build.&lt;gem&gt;</code> 与 target-rbconfig 透传</li>
+        <li><b>插件 hook</b> 与第三方 <code>source.install</code>、<code>plugin new</code></li>
+        <li><b>Bundler.setup / require / definition</b> 所需语义的最小适配层</li>
+        <li><b>批次级求值协议</b> — 一次导出完整依赖面，一次提交完整候选集，禁止在 PubGrub 循环里逐版本跨桥</li>
+        <li><b>求值指纹</b> — Gemfile / gemspec / ENV / 配置 / Ruby / RubyGems / Bundler 版本与 ABI，任一变化即失效</li>
+      </ul>
+    </div>
+  </div>
+  <p class="note">
+    <span class="zh"><b>非目标：</b>替换 Ruby 或 RubyGems；只凭命令名宣称兼容；在原生能力缺失时静默改用 <code>bundle install</code>。<code>bundle</code> 别名是显式 opt-in 安装步骤，shim 落为 <code>celerite-bundle</code>，永不自动覆盖。</span>
+    <span class="en"><b>Non-goals:</b> replacing Ruby or RubyGems; claiming compatibility through command names alone; silently delegating an entire installation to <code>bundle install</code>. The <code>bundle</code> alias is an explicit opt-in step — the shim lands as <code>celerite-bundle</code> and is never overwritten automatically.</span>
+  </p>
+</section>
+
+<section id="install" class="wrap">
+  <h2><span class="num">02</span><span class="zh">安装</span><span class="en">Install</span></h2>
+  <p class="sub">
+    <span class="zh">两条发布通道都由 <code>script/release</code> 产出，<code>v*</code> tag 工作流发布。平台 gem 自带非系统共享库，不需要 Homebrew、MSYS2 或额外系统包。</span>
+    <span class="en">Both channels are produced by <code>script/release</code> and published from the <code>v*</code> tag workflow. Platform gems are self-contained — no Homebrew, MSYS2, or extra system packages required.</span>
+  </p>
+  <div class="grid g2">
+    <div>
+      <div class="tag" style="margin-bottom:8px;color:var(--dim);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase"><span class="zh">一键脚本</span><span class="en">One-liner</span></div>
+      <pre class="code"><span class="c"># <span class="zh">下载平台二进制，按 checksums.sha256 校验，装入 ~/.local/bin</span><span class="en">download the platform binary, verify against checksums.sha256, install to ~/.local/bin</span></span>
+<span class="p">$</span> curl -fsSL https://github.com/ShiningRay/celerite/releases/latest/download/install.sh | bash
+
+<span class="c"># <span class="zh">可选：PREFIX=&lt;dir&gt;；末尾加参数可钉版本</span><span class="en">optional: PREFIX=&lt;dir&gt;; append an argument to pin a version</span></span>
+<span class="p">$</span> ... | bash -s -- <span class="s">0.1.0</span></pre>
+    </div>
+    <div>
+      <div class="tag" style="margin-bottom:8px;color:var(--dim);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase">RubyGems</div>
+      <pre class="code"><span class="p">$</span> gem install celerite
+
+<span class="c"># <span class="zh">shim 自动定位 Bundler gem 并导出桥接环境：</span><span class="en">the shim locates your Bundler gem and exports the bridge env:</span></span>
+CELERITE_BRIDGE_SERVER
+CELERITE_REFERENCE_BUNDLER_LIB
+CELERITE_PROFILE_BUNDLER_VERSION</pre>
+      <p class="note" style="margin-top:12px">
+        <span class="zh">裸 <code>gem build celerite.gemspec</code> 只产元数据 gem；发布一律走 <code>script/gem</code>。</span>
+        <span class="en">A bare <code>gem build celerite.gemspec</code> produces a metadata-only gem — always build through <code>script/gem</code>.</span>
+      </p>
+    </div>
+  </div>
+  <div style="margin-top:20px;overflow-x:auto">
+    <table>
+      <thead><tr><th><span class="zh">发布物</span><span class="en">Artifact</span></th><th><span class="zh">平台</span><span class="en">Platform</span></th><th><span class="zh">形态</span><span class="en">Form</span></th></tr></thead>
+      <tbody>
+        <tr><td class="mono">celerite-0.1.0-macos-arm64</td><td>macOS arm64</td><td><span class="zh">二进制</span><span class="en">binary</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-macos-x86_64</td><td>macOS x86_64</td><td><span class="zh">二进制</span><span class="en">binary</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-linux-x86_64</td><td>Linux x86_64</td><td><span class="zh">二进制</span><span class="en">binary</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-windows-x86_64</td><td>Windows x64</td><td><span class="zh">二进制</span><span class="en">binary</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-arm64-darwin.gem</td><td>macOS arm64</td><td><span class="zh">平台 gem</span><span class="en">platform gem</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-x86_64-darwin.gem</td><td>macOS x86_64</td><td><span class="zh">平台 gem</span><span class="en">platform gem</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-x86_64-linux.gem</td><td>Linux x86_64</td><td><span class="zh">平台 gem</span><span class="en">platform gem</span></td></tr>
+        <tr><td class="mono">celerite-0.1.0-x64-mingw-ucrt.gem</td><td>Windows x64</td><td><span class="zh">平台 gem</span><span class="en">platform gem</span></td></tr>
+        <tr><td class="mono">checksums.sha256 · install.sh</td><td>—</td><td><span class="zh">校验与安装</span><span class="en">checksums &amp; installer</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="evidence" class="wrap">
+  <h2><span class="num">03</span><span class="zh">证据，而非主张</span><span class="en">Evidence, not claims</span></h2>
+  <p class="sub">
+    <span class="zh">每一行都绑定采集点（commit）、采集日期与出处。历史结论被取代时就地标注，不随新夹具静默改写。</span>
+    <span class="en">Every row is bound to a collection point (commit), a collection date and a source. Superseded results are annotated in place rather than silently rewritten.</span>
+  </p>
+  <div style="overflow-x:auto">
+    <table>
+      <thead><tr>
+        <th><span class="zh">家族</span><span class="en">Family</span></th>
+        <th><span class="zh">命令</span><span class="en">Command</span></th>
+        <th><span class="zh">结果</span><span class="en">Result</span></th>
+        <th><span class="zh">采集点</span><span class="en">Point</span></th>
+        <th><span class="zh">日期</span><span class="en">Date</span></th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="zh">差分 4.0.24（全量）</span><span class="en">Differential 4.0.24 (full)</span></td>
+          <td class="mono">script/differential</td>
+          <td class="num"><span class="ok">481 passed</span> · 0 failed · 5 skipped</td>
+          <td class="mono">05402b6</td><td class="num">2026-11-24</td>
+        </tr>
+        <tr>
+          <td><span class="zh">差分 2.7.2（全量）</span><span class="en">Differential 2.7.2 (full)</span></td>
+          <td class="mono">script/differential</td>
+          <td class="num"><span class="ok">453 passed</span> · 1 failed · 30 skipped</td>
+          <td class="mono">302cbae</td><td class="num">2026-11-24</td>
+        </tr>
+        <tr>
+          <td><span class="zh">差分夹具总数</span><span class="en">Differential fixtures</span></td>
+          <td class="mono">fixtures/differential</td>
+          <td class="num"><b>486</b> <span class="mut"><span class="zh">目录</span><span class="en">directories</span></span> <span class="mut">(<span class="zh">deferred</span><span class="en">deferred</span> 30 / 5)</span></td>
+          <td class="mono">96941b3</td><td class="num">2026-11-24</td>
+        </tr>
+        <tr>
+          <td><span class="zh">全量 Crystal spec</span><span class="en">Full <code>crystal spec</code></span></td>
+          <td class="mono">crystal spec</td>
+          <td class="num"><span class="ok">1462 examples</span> · 0 failures · 0 errors · 0 pending <span class="mut">(32:09)</span></td>
+          <td class="mono">c5f402c</td><td class="num">2026-11-29</td>
+        </tr>
+        <tr>
+          <td><span class="zh">上游 lockfile 套件</span><span class="en">Upstream lockfile suite</span></td>
+          <td class="mono">script/upstream-specs</td>
+          <td class="num">64 examples · 45 failures · <span class="ok">product:candidates 0</span></td>
+          <td class="mono">954f2d5</td><td class="num">2026-11-23</td>
+        </tr>
+        <tr>
+          <td><span class="zh">快路径门</span><span class="en">Fast-path gates</span></td>
+          <td class="mono">script/fast-path-gates</td>
+          <td class="num"><span class="ok">4/4 CI success</span> · hot <span class="mono">{0,0,0,0}</span> · gates 12/0</td>
+          <td class="mono">4e1faee</td><td class="num">2026-11-27</td>
+        </tr>
+        <tr>
+          <td>M9 <span class="zh">基准契约</span><span class="en">bench contract</span></td>
+          <td class="mono">script/bench_m9.rb</td>
+          <td class="num"><span class="ok">35 passed</span> · 2 known_gap · 0 failed</td>
+          <td class="mono">5e3d7b0</td><td class="num">2026-12-06</td>
+        </tr>
+        <tr>
+          <td><span class="zh">当前 main CI</span><span class="en">Current main CI</span></td>
+          <td class="mono">run 48666357340</td>
+          <td class="num"><span class="ok">gem-package 4/4</span> · <span class="warn">differential 2.7.2 374/91/30</span> · <span class="warn">specs 2055/376/88</span></td>
+          <td class="mono">76bb7be</td><td class="num">2026-12-10</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">
+    <span class="zh">上游套件的 45 条失败里，<b>44 条</b>属 <code>env:out-of-process-artifice</code>（celerite 以原生 exe 执行，拿不到 RSpec 经 <code>RUBYOPT=-r</code> 注入子进程的桩），<b>1 条</b>属夹具取源失败；<b>产品候选缺口为 0</b>。POSIX 全矩阵仍在收敛，见 PR #4。</span>
+    <span class="en">Of the 45 upstream-suite failures, <b>44</b> are <code>env:out-of-process-artifice</code> (celerite runs as a native executable and cannot receive RSpec's <code>RUBYOPT=-r</code> child-process stubs) and <b>1</b> is a fixture fetch failure; <b>product candidate gaps are 0</b>. The full POSIX matrix is still converging — see PR #4.</span>
+  </p>
+</section>
+
+<section id="roadmap" class="wrap">
+  <h2><span class="num">04</span><span class="zh">实施路线</span><span class="en">Implementation roadmap</span></h2>
+  <p class="sub">
+    <span class="zh">每阶段独立提交、独立基准；正确性修复不与大型性能重构混为一个变更。勾选不等于阶段完成——验收行另计。</span>
+    <span class="en">Each stage lands as its own commit with its own benchmark; correctness fixes are never mixed into a large performance refactor. A checked box does not mean the stage is accepted — acceptance rows are counted separately.</span>
+  </p>
+  <div class="road">
+    <div class="mile">
+      <div class="id">M0–M6<span class="st done"><span class="zh">已完成</span><span class="en">Done</span></span></div>
+      <div>
+        <b><span class="zh">契约、基础模型、索引与解析、安装与缓存、CLI 与插件、发布</span><span class="en">Contracts, core models, indexing &amp; resolution, install &amp; cache, CLI &amp; plugins, release</span></b>
+        <p><span class="zh">锁定夹具、常规夹具与发布通道已建立；完整兼容验收转入 M7。</span><span class="en">Locking fixtures, regular fixtures and the release channel exist; full compatibility acceptance moved into M7.</span></p>
+      </div>
+    </div>
+    <div class="mile">
+      <div class="id">M7<span class="st done"><span class="zh">已完成</span><span class="en">Done</span></span></div>
+      <div>
+        <b><span class="zh">正确性与兼容证据收敛</span><span class="en">Correctness &amp; compatibility-evidence convergence</span></b>
+        <p><span class="zh">Ruby/RubyGems 约束过滤、安装后 <code>check</code>/<code>list</code>/<code>show</code> 发现、占位路径清理、网络选项真实生效、双 profile 差分判据、插件验证、Rails 规模回归、文档同步、全量 spec 可跑通。</span><span class="en">Ruby/RubyGems constraint filtering, post-install <code>check</code>/<code>list</code>/<code>show</code> discovery, placeholder removal, real network options, dual-profile differential criteria, plugin verification, Rails-scale regression, docs sync, and a runnable full spec suite.</span></p>
+      </div>
+    </div>
+    <div class="mile">
+      <div class="id">M8<span class="st done"><span class="zh">已完成</span><span class="en">Done</span></span></div>
+      <div>
+        <b><span class="zh">批次桥接与无 Ruby 快路径</span><span class="en">Batch bridge &amp; no-Ruby fast path</span></b>
+        <p><span class="zh">版本化批次求值协议、完整求值指纹、bridge 复用与回收、持久化计划缓存；无变化的 <code>lock</code>/<code>install</code> 直接使用 lockfile 与安装计划，默认路径实测 <span class="mono">procs=0 rpc=0</span>。</span><span class="en">Versioned batch-evaluation protocol, full evaluation fingerprint, bridge reuse with idle recycling, persistent plan cache; no-change <code>lock</code>/<code>install</code> uses the lockfile and install plan directly — the default path measures <span class="mono">procs=0 rpc=0</span>.</span></p>
+      </div>
+    </div>
+    <div class="mile">
+      <div class="id">M9<span class="st wip"><span class="zh">进行中</span><span class="en">In progress</span></span></div>
+      <div>
+        <b><span class="zh">原生安装计划与轻量 Ruby runtime</span><span class="en">Native install plans &amp; lightweight Ruby runtime</span></b>
+        <p><span class="zh">流式 SHA-256、<code>.gem</code> 容器与 <code>metadata.gz</code> 解析、不可变安装计划、流式 gzip/tar 与原子 rename、版本化 runtime manifest 与最小适配层、exec/信号/退出码差分、基准契约。Ruby 侧读取边界已封口（plain/fallback/native 1/1）；<b>默认路径验收行未整体达成</b>，跨 ABI 与 2.7.2 腿仍为 known gap。</span><span class="en">Streaming SHA-256, <code>.gem</code> container and <code>metadata.gz</code> parsing, immutable install plans, streaming gzip/tar with atomic rename, versioned runtime manifest with a minimal adapter, exec/signal/exit-code differentials, bench contract. The Ruby-side read boundary is sealed (plain/fallback/native 1/1); <b>the default-path acceptance rows are not yet met overall</b>, and cross-ABI plus the 2.7.2 leg remain known gaps.</span></p>
+      </div>
+    </div>
+    <div class="mile">
+      <div class="id">M10<span class="st plan"><span class="zh">已排期</span><span class="en">Planned</span></span></div>
+      <div>
+        <b><span class="zh">可选 Ruby 原生扩展嵌入 spike</span><span class="en">Optional Ruby native-extension embedding spike</span></b>
+        <p><span class="zh">收益上界已实测：candidate-fetch 占 compat 形态 wall 的 50.4%，bridge-handshake 27.4%，上界重算约 77.8%–84.8%。单热点定为 <code>installed_specs</code>（476.8 ms，最大 Ruby 侧操作）；K4.0→K4.4→(K5∥K6)→K7，关键路径 100–192 h。C API / VALUE 生命周期 / GC / GVL / ABI / 分发尚未评估。</span><span class="en">The benefit ceiling is measured: candidate-fetch is 50.4% of compat-mode wall, bridge-handshake 27.4%, recomputed ceiling ≈77.8%–84.8%. The single hotspot is <code>installed_specs</code> (476.8 ms, the largest Ruby-side operation); K4.0→K4.4→(K5∥K6)→K7, critical path 100–192 h. C API / VALUE lifetimes / GC / GVL / ABI / distribution are not yet evaluated.</span></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="ci" class="wrap">
+  <h2><span class="num">05</span><span class="zh">CI 矩阵</span><span class="en">CI matrix</span></h2>
+  <p class="sub">
+    <span class="zh">快路径门覆盖 3 操作系统 × Ruby 3.2/4.0 × 参考 Bundler 4.0.24/2.7.2 共 12 腿；Ruby 下限 3.2 来自 <code>celerite.gemspec</code>，Bundler 4.0.24 自身也钉 <code>&gt;= 3.2.0</code>。</span>
+    <span class="en">Fast-path gates cover 3 operating systems × Ruby 3.2/4.0 × reference Bundler 4.0.24/2.7.2 — 12 legs. The Ruby floor of 3.2 comes from <code>celerite.gemspec</code>, and Bundler 4.0.24 itself pins <code>&gt;= 3.2.0</code>.</span>
+  </p>
+  <div class="grid g2">
+    <div class="card">
+      <h3><span class="dot mint"></span><span class="zh">工作流</span><span class="en">Workflows</span></h3>
+      <ul>
+        <li><b>CI</b> — <span class="mono">shards build</span> · <span class="mono">crystal spec</span>（Crystal 1.21.1 / 1.22.1）· <span class="mono">crystal tool format --check</span> · 差分双 profile · 上游 lockfile 套件 · <span class="mono">gem-package</span> 四平台</li>
+        <li><b>Fast path gates</b> — 12 腿；固定旧二进制 <span class="mono">d9009b1</span> 作负门</li>
+        <li><b>M9 bench contract</b> — 基准断言矩阵与 contract 校验</li>
+        <li><b>M9 POSIX payload specs</b> — POSIX 载荷用例</li>
+        <li><b>M8 Rails final benchmark</b> — <span class="zh">仅手动派发，Linux-only</span><span class="en">workflow_dispatch only, Linux-only</span></li>
+        <li><b>Release</b> — <span class="mono">v*</span> tag 产出 dist 与平台 gem</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="dot amber"></span><span class="zh">门禁口径</span><span class="en">Gate semantics</span></h3>
+      <ul>
+        <li><span class="zh">差分比对退出码、stdout/stderr、项目文件树与显式内容探针；归一化规则逐条登记，不做全树字节级比较。</span><span class="en">Differential compares exit codes, stdout/stderr, the project file tree and explicit content probes; normalization rules are recorded individually — it is not a byte-for-byte tree comparison.</span></li>
+        <li><span class="zh">上游套件对「环境不可用」与「未驱动」分别以 69/70 退出，避免把装具失败读成产品失败。</span><span class="en">The upstream suite exits 69 for "environment unavailable" and 70 for "not driven", so harness failures are not read as product failures.</span></li>
+        <li><span class="zh">基准报告必须含 wall / CPU / RSS 与 RPC / I/O，而不只是加速倍数；缺指标、超时、非零退出或 parity 失败均不产出汇总。</span><span class="en">Benchmark reports must include wall / CPU / RSS and RPC / I/O, not just a speedup factor; missing metrics, timeouts, nonzero exits or parity failures produce no summary.</span></li>
+        <li><span class="zh">main 受 ruleset 保护：必须走 PR，且 12 条快路径检查为必需上下文。</span><span class="en">main is ruleset-protected: changes must go through a PR, and the 12 fast-path checks are required contexts.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="docs" class="wrap">
+  <h2><span class="num">06</span><span class="zh">文档</span><span class="en">Documentation</span></h2>
+  <p class="sub"><span class="zh">仓库内文档即权威来源；本页只做索引与摘要。</span><span class="en">The repository is the source of truth; this page is only an index and summary.</span></p>
+  <div class="grid g2">
+    <div class="card">
+      <h3><span class="dot ice"></span><span class="zh">核心</span><span class="en">Core</span></h3>
+      <ul>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/README.md">README</a> — <span class="zh">目标、非目标、安装与开发</span><span class="en">goals, non-goals, install &amp; development</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/docs/architecture.md">docs/architecture.md</a> — <span class="zh">架构方案</span><span class="en">architecture</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/docs/compatibility.md">docs/compatibility.md</a> — <span class="zh">兼容性契约</span><span class="en">compatibility contract</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/docs/roadmap.md">docs/roadmap.md</a> — <span class="zh">实施计划与逐条裁定</span><span class="en">implementation plan &amp; per-item rulings</span></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3><span class="dot violet"></span><span class="zh">证据</span><span class="en">Evidence</span></h3>
+      <ul>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/docs/compat-report.md">docs/compat-report.md</a> — <span class="zh">当前状态与 Current metrics</span><span class="en">current status &amp; Current metrics</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/tree/main/docs/compat-evidence">docs/compat-evidence/</a> — <span class="zh">按日原始证据</span><span class="en">per-day raw evidence</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/tree/main/docs/compat-claims">docs/compat-claims/</a> — <span class="zh">M7/M8 声明与披露</span><span class="en">M7/M8 claims &amp; disclosures</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/tree/main/docs/compat-matrix">docs/compat-matrix/</a> — <span class="zh">逐版本特性矩阵</span><span class="en">per-version feature matrix</span></li>
+        <li><a href="https://github.com/ShiningRay/celerite/blob/main/docs/upgrade-and-uninstall.md">docs/upgrade-and-uninstall.md</a> · <a href="https://github.com/ShiningRay/celerite/blob/main/CHANGELOG.md">CHANGELOG</a> · <a href="https://github.com/ShiningRay/celerite/blob/main/THIRD_PARTY_LICENSES.md">THIRD_PARTY_LICENSES</a></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="links">
+      <a href="https://github.com/ShiningRay/celerite">Repository</a>
+      <a href="https://github.com/ShiningRay/celerite/releases">Releases</a>
+      <a href="https://github.com/ShiningRay/celerite/actions">Actions</a>
+      <a href="https://github.com/ShiningRay/celerite/issues">Issues</a>
+      <a href="https://shiningray.github.io/">ShiningRay showcase</a>
+    </div>
+    <p>
+      <span class="zh">MIT。Celerite 是独立项目，不隶属 Bundler 或 RubyGems 团队。仓库建立于 2026-11-06；代码构成 Crystal 4.23 MB / Ruby 878 KB / Shell 169 KB。</span>
+      <span class="en">MIT. Celerite is an independent project and is not affiliated with the Bundler or RubyGems teams. Repository created 2026-11-06; code composition Crystal 4.23 MB / Ruby 878 KB / Shell 169 KB.</span>
+    </p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var root=document.documentElement;
+  function apply(k,v){root.dataset[k]=v;try{localStorage.setItem('celerite:'+k,v)}catch(e){}}
+  var stored=localStorage.getItem('celerite:lang');
+  var lang=stored||(((navigator.language||'').toLowerCase().indexOf('zh')===0)?'zh':'en');
+  var theme=localStorage.getItem('celerite:theme')||'dark';
+  root.dataset.lang=lang; root.dataset.theme=theme; root.lang=lang;
+  document.getElementById('langBtn').addEventListener('click',function(){
+    apply('lang',root.dataset.lang==='zh'?'en':'zh');
+    root.lang=root.dataset.lang==='zh'?'zh':'en';
+  });
+  document.getElementById('themeBtn').addEventListener('click',function(){
+    apply('theme',root.dataset.theme==='dark'?'light':'dark');
+  });
+})();
+</script>
+</body>
+</html>
