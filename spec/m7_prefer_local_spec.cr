@@ -27,7 +27,7 @@ private def prefer_local_lockfile : String
       thor (1.3.2)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{host_lock_platform}
 
   DEPENDENCIES
     json_pure

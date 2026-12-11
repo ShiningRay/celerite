@@ -271,6 +271,13 @@ module Celerite
 
     getter definition : Definition
     getter evaluation : Bridge::GemfileEvaluation
+    # Resolution-local copy of the evaluated dependencies. The cached
+    # evaluation object is shared across calls in one process (the `add`
+    # requirement probe hands the same object to the nested install), so
+    # injections must never edit `@evaluation.dependencies` in place: doing so
+    # leaked the injected `>= 0` requirement into install and hid the
+    # Gemfile's `= x.y` conflict (add-strict).
+    @dependencies : Array(Bridge::EvaluatedDependency)
     getter evaluation_fingerprint : Bridge::EvalFingerprint?
     getter resolved_specs : Array(ResolvedSpec)
     getter sources : Array(Bridge::EvaluatedSource)
@@ -394,6 +401,7 @@ module Celerite
       batch = GemfileEvaluator.fetch(@definition.gemfile_path, client: @bridge)
       @evaluation = batch.evaluation
       @evaluation_fingerprint = batch.fingerprint
+      @dependencies = @evaluation.dependencies.dup
       @sources = @evaluation.sources
       @bridge_bundler_version = @evaluation.bundler_version
       @current_base_requirements = {} of String => Gem::Requirement
@@ -412,6 +420,7 @@ module Celerite
                            @evaluation : Bridge::GemfileEvaluation,
                            @evaluation_fingerprint : Bridge::EvalFingerprint? = nil)
       @owned_bridge = false
+      @dependencies = @evaluation.dependencies.dup
       @sources = @evaluation.sources
       @bridge_bundler_version = @evaluation.bundler_version
       @current_base_requirements = {} of String => Gem::Requirement
@@ -447,13 +456,14 @@ module Celerite
                            @bundler_cache_path : String?,
                            @evaluation_fingerprint : Bridge::EvalFingerprint? = nil)
       @owned_bridge = false
+      @dependencies = @evaluation.dependencies.dup
       @sources = @evaluation.sources
       @bridge_bundler_version = @evaluation.bundler_version
       @current_base_requirements = {} of String => Gem::Requirement
       @current_index = {} of String => Array(Resolver::IndexSpec)
       @prerelease_available = Set(String).new
       @bundler_cache_path_loaded = true
-      @root_dependency_names = @evaluation.dependencies.map(&.name)
+      @root_dependency_names = @dependencies.map(&.name)
       @resolved = true
       @plan_loaded = true
       @platform_resolution_ready = true
@@ -666,7 +676,7 @@ module Celerite
     end
 
     private def rubygem_source_remote : String
-      scoped_remotes = @evaluation.dependencies.compact_map do |dep|
+      scoped_remotes = @dependencies.compact_map do |dep|
         source = dep.source
         next unless source && (source.type == "Rubygems" || source.type == "Metadata")
         remote = source.remotes.try(&.first?) || source.remote
@@ -748,7 +758,7 @@ module Celerite
     # Scoped Rubygems source (`gem "x", source: <remote>`), normalized like
     # the lockfile remotes.
     def scoped_remote_for(name : String) : String?
-      dep = @evaluation.dependencies.find(&.name.==(name))
+      dep = @dependencies.find(&.name.==(name))
       src = dep.try(&.source)
       return nil unless src && (src.type == "Rubygems" || src.type == "Metadata")
       remote = src.remotes.try(&.first?) || src.remote
@@ -771,7 +781,7 @@ module Celerite
     def non_gem_sources : Hash(String, SourceInfo)
       @non_gem_sources ||= begin
         map = {} of String => SourceInfo
-        @evaluation.dependencies.each do |dep|
+        @dependencies.each do |dep|
           src = dep.source
           next if src.nil?
           next if src.type == "Rubygems" || src.type == "Metadata"
@@ -1445,7 +1455,7 @@ module Celerite
       end
       return nil if sources.empty?
       return nil unless sources.all? { |source| source.type == "Rubygems" }
-      return nil if @evaluation.dependencies.any? { |dependency| dependency.source.try(&.type) == "Metadata" }
+      return nil if @dependencies.any? { |dependency| dependency.source.try(&.type) == "Metadata" }
       sources
     end
 
@@ -1486,7 +1496,7 @@ module Celerite
       return false_nil unless requirements
       source_ids = source_payloads.map { |source| source["source_id"].as_s }
       changed_names = if @definition.lockfile_exists?
-                        @definition.changed_dependency_sources(@evaluation.dependencies, @evaluation.sources).to_set
+                        @definition.changed_dependency_sources(@dependencies, @evaluation.sources).to_set
                       else
                         Set(String).new
                       end
@@ -1753,7 +1763,7 @@ module Celerite
 
     private def solve_batch_requirements(sources : Array(JSON::Any)) : Array(JSON::Any)?
       requirements = [] of JSON::Any
-      @evaluation.dependencies.each do |dependency|
+      @dependencies.each do |dependency|
         next if dependency.gemspec_dev_dep
         source_id = if source = dependency.source
                       payload = sources.find { |candidate| solve_batch_source_match?(source, candidate) }
@@ -2157,7 +2167,7 @@ module Celerite
       # drop it from the locked index so the solver would otherwise keep the
       # old conservative pin even though the Gemfile points at a new tag.
       if @definition.lockfile_exists?
-        @definition.changed_dependency_sources(@evaluation.dependencies, @evaluation.sources).each do |name|
+        @definition.changed_dependency_sources(@dependencies, @evaluation.sources).each do |name|
           @excluded_locked_names << name
         end
       end
@@ -2401,7 +2411,7 @@ module Celerite
     private def top_level_deps : Array(Resolver::DepSpec)
       deps = [] of Resolver::DepSpec
       seen = Set(String).new
-      @evaluation.dependencies.each do |dep|
+      @dependencies.each do |dep|
         next if dep.gemspec_dev_dep
         next unless seen.add?(dep.name)
         deps << Resolver::DepSpec.new(dep.name, Gem::Requirement.new(dep.requirements))
@@ -2450,7 +2460,7 @@ module Celerite
       # `source/git.rb:76-81` includes uri/ref/branch/glob/submodules in source
       # identity; a changed tag must re-resolve instead of rewriting the old
       # lockfile. `source_diff` already owns the reference label rendering.
-      return false if @definition.dependency_sources_changed?(@evaluation.dependencies, @evaluation.sources)
+      return false if @definition.dependency_sources_changed?(@dependencies, @evaluation.sources)
       # `definition.rb:929-950` (`specs_changed?` -> `converge_paths`): for a
       # PATH source the LOCKED source object is authoritative
       # (`source_list.rb:208-217 replace_path_source`), so a glob change in the
@@ -3233,7 +3243,7 @@ module Celerite
 
     def build_base_requirements(unlocked : Set(String)) : Hash(String, Gem::Requirement)
       base = {} of String => Gem::Requirement
-      @evaluation.dependencies.each do |dep|
+      @dependencies.each do |dep|
         next if dep.gemspec_dev_dep
         requirement = Gem::Requirement.new(dep.requirements)
         base[dep.name] = base.has_key?(dep.name) ? Gem::Requirement.intersect(base[dep.name], requirement) : requirement
@@ -3597,8 +3607,8 @@ module Celerite
     # `hide_inferred_plugins!`.
     def add_inferred_plugin_dependencies!(names : Enumerable(String)) : Nil
       names.each do |name|
-        next if @evaluation.dependencies.any? { |dep| dep.name == name }
-        @evaluation.dependencies << Resolution.evaluated_dependency(name, [">= 0"])
+        next if @dependencies.any? { |dep| dep.name == name }
+        @dependencies << Resolution.evaluated_dependency(name, [">= 0"])
       end
     end
 
@@ -3611,8 +3621,8 @@ module Celerite
     # the dependency the Gemfile already contributes, mirroring the reference's
     # `@deps -= builder.dependencies`.
     def inject_dependency!(name : String, requirements : Array(String)) : Nil
-      @evaluation.dependencies.reject! { |dep| dep.name == name }
-      @evaluation.dependencies << Resolution.evaluated_dependency(name, requirements)
+      @dependencies.reject! { |dep| dep.name == name }
+      @dependencies << Resolution.evaluated_dependency(name, requirements)
     end
 
     # Lockfile form of a PATH source remote (reference
@@ -3821,7 +3831,7 @@ module Celerite
       sections << Lockfile::TypedSection.new(Lockfile::PlatformsSection.new(platforms))
 
       dep_section = Lockfile::DependenciesSection.new
-      @evaluation.dependencies.each do |dep|
+      @dependencies.each do |dep|
         next if dep.gemspec_dev_dep
         next if @hidden_dependencies.includes?(dep.name)
         requirement = Gem::Requirement.new(dep.requirements)

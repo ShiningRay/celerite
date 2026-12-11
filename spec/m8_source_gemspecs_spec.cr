@@ -225,7 +225,7 @@ describe "M8 path-source gemspec fingerprint (task-562)" do
       specs:
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{host_lock_platform}
 
     DEPENDENCIES
       foo!

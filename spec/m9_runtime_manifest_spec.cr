@@ -540,7 +540,7 @@ describe "task-416 runtime manifest (S1)" do
       dir = m9rm_tempdir
       begin
         manifest, root = m9rm_fixture(dir)
-        ok, reason = m9rm_validate(manifest, root, platform: "x86_64-linux")
+        ok, reason = m9rm_validate(manifest, root, platform: foreign_lock_platform)
         ok.should be_false
         reason.should contain("platform mismatch")
       ensure

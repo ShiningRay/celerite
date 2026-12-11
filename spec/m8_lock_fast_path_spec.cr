@@ -627,7 +627,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
       original_entry = File.read(lfp_entry_paths(project).first)
       original_entry_dir = File.dirname(lfp_entry_paths(project).first)
       begin
-        lfp_tamper_abi(project, "ruby_api_version", "4.0.1")
+        lfp_tamper_abi(project, "ruby_api_version", "9.9.9")
         lfp_matrix_parity(project)
       ensure
         File.write(lfp_record_paths(project).first, original_record)
@@ -635,7 +635,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
         Dir.mkdir_p(original_entry_dir)
         File.write(File.join(original_entry_dir, "entry.json"), original_entry)
       end
-      lfp_tamper_abi(project, "extension_api_version", "4.0.0-static")
+      lfp_tamper_abi(project, "extension_api_version", "9.9.9")
       lfp_matrix_parity(project)
     end
   end
@@ -655,7 +655,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
       File.write(path, original)
       lock_path = File.join(project, "Gemfile.lock")
       lock = File.read(lock_path)
-      changed = lock.gsub("PLATFORMS\n  x64-mingw-ucrt", "PLATFORMS\n  x64-mingw-ucrt\n  x86_64-linux")
+      changed = lock.gsub("  #{host_lock_platform}\n", "  #{host_lock_platform}\n  #{foreign_lock_platform}\n")
       changed.should_not eq(lock)
       File.write(lock_path, changed)
       lfp_matrix_parity(project)
@@ -726,7 +726,7 @@ describe "lock takes the no-Ruby fast path on an unchanged project" do
         ["--conservative"],
         ["--update"],
         ["--add-platform", "x86_64-linux"],
-        ["--remove-platform", "x64-mingw-ucrt"],
+        ["--remove-platform", {% if flag?(:win32) %} host_lock_platform {% else %} "ruby" {% end %}],
         ["--bundler", "4.0.24"],
         ["--cooldown", "3"],
         ["--lockfile", "Other.lock"],

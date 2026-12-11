@@ -31,6 +31,31 @@ private def autoheal_lockfile(remote : String = "#{autoheal_index_url}/") : Stri
     LOCK
 end
 
+# The lockfile already lists `ruby`. A generic `ruby` platform satisfies POSIX
+# hosts, so the reference leaves it alone; Windows requires the native platform
+# and appends x64-mingw-ucrt. Pinning the Windows spelling made these examples
+# fail on Linux/macOS.
+# The lockfile already lists `ruby`; a generic `ruby` row covers POSIX hosts,
+# so the command leaves the PLATFORMS block alone. Windows needs the native
+# triple and appends x64-mingw-ucrt.
+private def autoheal_locked_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    "ruby"
+  {% end %}
+end
+
+# The edge-heal fixture must cover the host so the heal, not a platform
+# mismatch, is the only reason to resolve.
+private def autoheal_edge_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    Celerite::Gem::Platform.local.to_s
+  {% end %}
+end
+
 private def with_autoheal_env(project : String, frozen : Bool = false, & : String ->) : Nil
   previous = {} of String => String?
   {
@@ -80,7 +105,7 @@ describe "task-94 stale lockfile dependency edges" do
         lock = File.read(File.join(project, "Gemfile.lock"))
         lock.should contain("net-protocol (0.2.2)")
         lock.should contain("      net-protocol")
-        lock.should contain("  x64-mingw-ucrt")
+        lock.should contain("  #{autoheal_locked_platform}")
         err.should_not contain("Bundler attempted to update")
       end
     end
@@ -108,7 +133,7 @@ describe "task-94 stale lockfile dependency edges" do
         code.should eq(0)
         out.should contain("Resolving dependencies...")
         lock = File.read(File.join(dir, "Gemfile.lock"))
-        lock.should contain("  x64-mingw-ucrt")
+        lock.should contain("  #{autoheal_locked_platform}")
         # No spec row: `lock` never heals the missing dependent gem. The
         # dependency line our generator derives from the index is a pre-existing
         # divergence from `lockfile_spec.rb` (the reference keeps the locked
@@ -150,7 +175,7 @@ private def edge_heal_lockfile(remote : String = "#{autoheal_index_url}/") : Str
         net-smtp (0.5.0)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{autoheal_edge_platform}
 
     DEPENDENCIES
       net-smtp

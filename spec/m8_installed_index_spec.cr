@@ -24,6 +24,17 @@ require "./spec_helper"
 PROBE_GEM     = "grapefruitprobe"
 PROBE_VERSION = "1.0.0"
 
+# `check` only stays silent when the locked platform covers the host; a pinned
+# Windows platform made POSIX runs add the local platform and print an extra
+# `Resolving dependencies...` line.
+private def probe_locked_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    "ruby"
+  {% end %}
+end
+
 private PROBE_LOCKFILE = <<-LOCK
 GEM
   remote: https://rubygems.org/
@@ -31,7 +42,7 @@ GEM
     #{PROBE_GEM} (#{PROBE_VERSION})
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{probe_locked_platform}
 
 DEPENDENCIES
   #{PROBE_GEM}

@@ -68,6 +68,7 @@ private def exec_resolution_stage(label : String) : String
   Dir.children(EXEC_RESOLUTION_FIXTURE).each do |entry|
     FileUtils.cp_r(File.join(EXEC_RESOLUTION_FIXTURE, entry), File.join(root, entry))
   end
+  make_bin_executable(root)
   %w[home gem_home tmp].each { |dir| Dir.mkdir_p(File.join(root, dir)) }
   root
 end
@@ -175,6 +176,10 @@ private def exec_resolution_compare(reference : ExecResolutionRun, celerite : Ex
 end
 
 describe "exec resolution differential" do
+  before_each do
+    pending! "the fixture exercises Windows command-wrapper resolution (.bat, no shebang)" unless host_lock_platform == "x64-mingw-ucrt"
+  end
+
   it "A: reports 127 when the command has no wrapper (reference parity)" do
     reference_lib = exec_resolution_reference_lib
     reference = exec_resolution_side("ref-a", true, "plainprobe", ->(_app : String) { })

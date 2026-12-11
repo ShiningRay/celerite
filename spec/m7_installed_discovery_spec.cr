@@ -18,7 +18,7 @@ GEM
     json_pure (2.8.1)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   json_pure
@@ -275,7 +275,7 @@ GEM
     rake (13.4.2)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   json_pure
@@ -301,7 +301,7 @@ GEM
     rake (13.4.2)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   example
@@ -460,7 +460,7 @@ GEM
     racc (1.8.1)
 
 PLATFORMS
-  x64-mingw-ucrt
+  #{host_lock_platform}
 
 DEPENDENCIES
   nokogiri
@@ -539,7 +539,10 @@ end
 
 private def m7_foreign_platforms(local_platform : String) : Array(String)
   candidates = ["x86_64-linux-gnu", "aarch64-linux-gnu", "arm64-darwin-23", "x64-mingw-ucrt"]
-  candidates.reject { |p| p == local_platform }.first(2)
+  local = Celerite::Gem::Platform.new(local_platform)
+  candidates.reject do |candidate|
+    candidate == local_platform || Celerite::Gem::Platform.new(candidate).match?(local)
+  end.first(2)
 end
 
 describe "M7 multi-platform lock convergence (task-368)" do

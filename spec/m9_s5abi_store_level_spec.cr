@@ -59,7 +59,7 @@ private def s5abi_ruby(project : String, *, ruby_api : String = "4.0.0",
   arch = File.join(root, "lib", "ruby", ruby_api, "x64-mingw-ucrt")
   Dir.mkdir_p(bin)
   Dir.mkdir_p(arch)
-  exe = File.join(bin, "ruby.exe")
+  exe = File.join(bin, {% if flag?(:win32) %} "ruby.exe" {% else %} "ruby" {% end %})
   File.write(exe, "synthetic-ruby")
   File.write(File.join(arch, "rbconfig.rb"), <<-RBCONFIG)
     CONFIG["MAJOR"] = "4"

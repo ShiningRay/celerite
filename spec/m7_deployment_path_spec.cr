@@ -12,6 +12,17 @@ private def dep_path_config(values : Hash(String, Celerite::Config::Value)) : {C
   {Celerite::Config.new(dir, values), dir}
 end
 
+# A frozen lockfile must cover the host. `ruby` covers POSIX; Windows needs its
+# native platform. The old Windows-only spelling made every deployment example
+# fail with a platform mismatch before reaching the CHECKSUMS check.
+private def dep_locked_platform : String
+  {% if flag?(:win32) %}
+    "x64-mingw-ucrt"
+  {% else %}
+    "ruby"
+  {% end %}
+end
+
 private def with_dep_bridge(&)
   server = File.expand_path("../assets/bridge/server.rb", __DIR__)
   previous = ENV["CELERITE_BRIDGE_SERVER"]?
@@ -60,7 +71,7 @@ private def dep_empty_checksums_lock(index : String, bundler_version : String) :
       json_pure (2.8.1)
 
   PLATFORMS
-    x64-mingw-ucrt
+    #{dep_locked_platform}
 
   DEPENDENCIES
     json_pure (= 2.8.1)
@@ -226,7 +237,7 @@ describe "M7(4) deployment install target" do
         thor (1.3.2)
 
     PLATFORMS
-      x64-mingw-ucrt
+      #{dep_locked_platform}
 
     DEPENDENCIES
       json_pure (= 2.8.1)

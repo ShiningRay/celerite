@@ -26,6 +26,14 @@ end
 private def m8_reuse_satisfied_files(name : String) : Hash(String, String)
   files = m8_reuse_fixture_files(name)
   files["Gemfile"] = files["Gemfile"].sub("gem \"thor\"\n", "")
+  # The differential fixture locks the Windows host. On POSIX the first check
+  # would then resolve and rewrite the lock, so the second run's stdout would
+  # legitimately differ; use this host's platform to keep both runs quiet.
+  if lock = files["Gemfile.lock"]?
+    files["Gemfile.lock"] = lock.sub(/PLATFORMS\n(?:[ \t]+\S+\n)+/) do
+      "PLATFORMS\n  #{host_lock_platform}\n"
+    end
+  end
   files
 end
 

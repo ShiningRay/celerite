@@ -311,6 +311,11 @@ describe Celerite::CLI do
           lock_after_remove.should_not contain(local_platform)
 
           # Removing the last platform is rejected (cli/lock.rb L65-67).
+          # POSIX locks also carry the generic `ruby` row; drop it first so
+          # removing `java` really is the last removal.
+          {% unless flag?(:win32) %}
+            run_cli(["lock", "--remove-platform", "ruby"]).first.should eq(0)
+          {% end %}
           code, out, err = run_cli(["lock", "--remove-platform", "java"])
           code.should eq(15)
           err.should eq("Removing all platforms from the bundle is not allowed\n")

@@ -63,7 +63,7 @@ describe "M7(3) frozen/deployment no-lockfile install message" do
 
   it "lets deployment win over frozen in the 2.7.2 profile" do
     with_project(frozen_nolock_files) do
-      code, _, err = frozen_install({"BUNDLE_FROZEN" => "true", "BUNDLE_DEPLOYMENT" => "true", "CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_LIB" => "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib"})
+      code, _, err = frozen_install({"BUNDLE_FROZEN" => "true", "BUNDLE_DEPLOYMENT" => "true", "CELERITE_PROFILE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_VERSION" => "2.7.2", "CELERITE_REFERENCE_BUNDLER_LIB" => reference_bundler_lib_path("2.7.2") || "C:/Ruby40-x64/lib/ruby/gems/4.0.0/gems/bundler-2.7.2/lib"})
       code.should eq(16)
       err.should eq(DEPLOYMENT_LOCKFILE_MESSAGE)
     end
