@@ -915,8 +915,17 @@ describe "M9 L181 benchmark harness" do
         wall = scenario_id == "S1" ? s1_wall : 1.0
         scenario.as_h["stats"] = JSON.parse(%({"wall_s":{"median":#{wall}}}))
         if fast_path_ids.includes?(scenario_id)
-          sample = JSON.parse(%({"exit_code":0,"bridge":{"rpc":0,"procs":0}}))
-          sample.as_h["fast_path"] = JSON.parse(%({"hit":true})) unless %w[S5a S6d].includes?(scenario_id)
+          # Merge into the fixture's own sample instead of replacing it: the
+          # fixture carries the host-dependent measurements (on Linux/macOS
+          # io_read is a declared known_gap), and dropping them makes
+          # --evaluate report an expectation mismatch.
+          samples = scenario["samples"]?.try(&.as_a) || [] of JSON::Any
+          sample = samples.first?.try(&.as_h) || JSON.parse(%({"exit_code":0})).as_h
+          sample["exit_code"] = JSON.parse("0")
+          sample["bridge"] = JSON.parse(%({"rpc":0,"procs":0}))
+          unless %w[S5a S6d].includes?(scenario_id)
+            sample["fast_path"] = JSON.parse(%({"hit":true}))
+          end
           scenario.as_h["samples"] = JSON.parse("[#{sample.to_json}]")
         end
       end
