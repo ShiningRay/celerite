@@ -22,7 +22,7 @@ M9 `--gate` 的硬门禁改为**语义、平台无关**的一组规则：contrac
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [48846231686](https://github.com/sparklerdao/celerite/actions/runs/48846231686) | m9-bench (ubuntu, 4.0.24) | 0.3026s/0.0506s = **5.979x** | 1.501x | 1.438x | 2.002x | 1.778x | FAIL（wall 1 violation） |
 | [48846231718](https://github.com/sparklerdao/celerite/actions/runs/48846231718) | m9-bench (ubuntu, 4.0.24) | 0.0504s/0.0506s = 0.996x | 0.999x | 0.998x | 0.996x | 1.000x | PASS |
-| [48847619669](https://github.com/sparklerdao/celerite/actions/runs/48847619669) | m9-bench (ubuntu, 4.0.24) | 0.3027s/0.0506s = **5.983x**（artifact 48847547994） | 见 artifact | 见 artifact | 见 artifact | 见 artifact | FAIL（wall 1 violation） |
+| [48847547994](https://github.com/sparklerdao/celerite/actions/runs/48847547994) | m9-bench (ubuntu, 4.0.24) | 0.3027s/0.0506s = **5.983x**（artifact 同 run） | 见 artifact | 见 artifact | 见 artifact | 见 artifact | FAIL（wall 1 violation） |
 
 另：A/B 的 `fast_path_semantics` 全部通过（S5d/S5f/S5l/S5lf/S5a/S6d：exit=0、
 `rpc=0`、`procs=0`，S5a/S6d 的 hit=true）；B 的 2.7.2 profile 腿另有采集缺失，
@@ -87,6 +87,12 @@ REPORT-ONLY 规则（永不红，但全量打印）：
 改动只涉及本 PR 内的 spec fixture；`script/bench_m9.rb` 行为不变（若代码已按上述
 规则工作，不另改）。本地 `crystal spec spec/m9_bench_harness_spec.cr
 spec/m9_bench_gate_spec.cr`：51 examples, 0 failures。
+
+复核口径（dalisi rev5）：`contract` 对象只有 `satisfied`/`violations`，向其添加
+`failed` 键不会被 gate 读取——failed 增长判据读的是报告 `assertions.failed`
+（`spec/m9_bench_gate_spec.cr:272-278` 的 failed 1→2 例）；contract 硬判另由
+`contract.satisfied=false` 路径验证（同文件 `:280-285`）。故不把
+「contract failed+1」写成已验证，复验以 `satisfied=false` 为准。
 
 ## 偏差与后续
 

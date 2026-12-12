@@ -200,7 +200,7 @@ M0–M6 是历史实施记录；`[x]` 只表示已有实现或场景证据，不
 - [ ] 对比独立进程、内嵌扩展和 Bundler + YJIT 的端到端 wall/CPU/RSS；把兼容维护、ABI 支持和分发成本纳入是否继续的决策。
 > **K6 三路对比（2026-12-11，task-21）**：A 独立进程取 m9-bench 同门禁 run `48815334604`（dispatch 到 `milestone/k44-ci-legs`，Ruby 4.0.6，单宿主 x86_64-linux，n=3 中位，gate `passed=true`/`contract.satisfied=true`）：S3/S1=0.802、S5d/S4=0.401、S6d/S6=0.200；S1/S3/S4/S6 的 bridge RPC 为 `not-sampled`；旧 run `48783330911`（Ruby 4.0.10）作量级旁证。B 内嵌：K4.1 判据 A 本机不可行（`M10-k41-minimal-loop.md:142`），CI 嵌入腿未完成 → 记「不可测」，无占比。C Bundler+YJIT（`faa0489` CI，run `48808065501` yjit 腿成功，同一 Ruby 4.0.6）：`installed_specs` wall 0.7251× / CPU 0.6836×（有收益），`plugin_gemfile_eval` wall 2.4342× / CPU 2.4667×（无收益，单次观测）。成本对照与 D1–D9 披露见 `docs/roadmap-evidence/M10-k6-three-way.md`。`:200` 仍不勾；M10 未完成。
 
-> **M9 门禁校准（2026-12-12，task-23，基准 `1926501`）**：`--gate` 硬门禁改为 contract／fast-path 语义（S5d 类 0 RPC、0 procs、hit、exit 0）／场景覆盖／unmeasured ≤2；绝对 wall/resources 与同 run 结构比值降为 REPORT-ONLY（>2.5x 记 `REGRESSION_SUSPECT`、>1.15x 记 warning，均不改退出码）。依据同 commit `6f550bf` 的 A/B/C 对比：S5d 5.979x（run `48846231686`，红）／0.996x（`48846231718`，绿）／4.994x（`48847619669`，红），计时不可复现；规则、红例与真实 artifact 回放见 `docs/roadmap-evidence/M9-gate-calibration.md`。基线文件未回写，M9 任务行状态不变。
+> **M9 门禁校准（2026-12-12，task-23，基准 `1926501`）**：`--gate` 硬门禁改为 contract／fast-path 语义（S5d 类 0 RPC、0 procs、hit、exit 0）／场景覆盖／unmeasured ≤2；绝对 wall/resources 与同 run 结构比值降为 REPORT-ONLY（>2.5x 记 `REGRESSION_SUSPECT`、>1.15x 记 warning，均不改退出码）。依据与 K5 前树等价的 A/B/C 对比（A/B head `1926501`、C head `faa04896`，K5 diff 见证据档）：S5d 5.979x（run `48846231686`，红）／0.996x（`48846231718`，绿）／5.983x（run `48847547994`，红），计时不可复现；规则、红例与真实 artifact 回放见 `docs/roadmap-evidence/M9-gate-calibration.md`。基线文件未回写，M9 任务行状态不变。
 
 验收：只有当端到端收益稳定、兼容测试不退化且 ABI/分发成本可接受时才进入正式实现；否则保留独立 Crystal + Ruby 适配层并记录否决原因。
 
