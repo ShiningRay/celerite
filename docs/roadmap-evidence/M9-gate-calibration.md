@@ -103,3 +103,44 @@ spec/m9_bench_gate_spec.cr`：51 examples, 0 failures。
   该文件不在本任务写入范围，未改；实际行为以 `script/bench_m9.rb` 为准，注释待
   后续任务同步。
 - `probe/k44-c-arm` 远程分支已删除（C 取证完成）；`milestone/k44-ci-legs` 未改。
+
+## §main 复跑（2026-12-12）
+
+校准进入 main 后的端到端复跑：PR #12 squash 合并为 **`9747c80`**，在 main 上
+`gh workflow run m9-bench.yml --ref main` 得 run **48907976840**。
+
+- main head：`9747c800ce87fa2366ddb03947b6ac9ba803e653`（squash #12）
+- 三腿：`ubuntu-latest / Ruby 4.0.6`、`ubuntu-latest / Ruby 4.0 / Bundler 2.7.2`
+  （dispatch only）、`macos-15 / Ruby 4.0`（dispatch only），全部 completed/success
+- host（Ruby 4.0.6 腿）：bundler_ref=`4.0.24`、platform=`x86_64-linux`
+- artifact：`bench_m9_20261212T004659Z.json`（本 run，549 KB）
+
+gate 原文（job 150415745009）：
+
+```
+gate wall: REPORT-ONLY 18 scenarios compared against baseline; absolute wall comparison report-only (task-23) (max S8 1.999x)
+gate coverage: PASS all 18 baseline scenarios present
+gate: PASS (0 violations, 0 skipped rules, 9 warnings)
+```
+
+9 warnings（本 run 实测 vs `m9-gate-baseline-linux.json`）：
+
+| 场景 | 实测 | 基线 | 比值 |
+| --- | --- | --- | --- |
+| S1 | 0.2528s | 0.2015s | 1.255x |
+| S3 | 0.2030s | 0.1516s | 1.339x |
+| S4 | 0.2523s | 0.2018s | 1.250x |
+| S5d | 0.1011s | 0.0506s | 1.997x |
+| S5f | 0.1010s | 0.0506s | 1.998x |
+| S5a | 0.1010s | 0.0506s | 1.996x |
+| S6d | 0.1010s | 0.0506s | 1.998x |
+| S7 | 0.2020s | 0.1513s | 1.335x |
+| S8 | 0.1010s | 0.0505s | 1.999x |
+
+同 run 比值：**S5d/S4 = 0.101091s / 0.252253s = 0.4007**（与 K5 前的 0.40 一致）。
+S4 本 run 三样本 `0.25225/0.25225/0.25239s`，**单峰**，未出现 0.30 峰；跨 run 相对
+基线仍为 **1.25x**，属 REPORT-ONLY，不阻断。
+
+结论：**校准在 main 生效：0 violations，wall/resources 全部降报告**（不再影响退出码）。
+9 条 warning 均 < 2.5x 硬线，未出现 `REGRESSION_SUSPECT`；语义硬规则（contract /
+fast-path / coverage / unmeasured）在 main 上全绿。
