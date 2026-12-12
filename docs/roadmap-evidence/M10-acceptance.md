@@ -47,11 +47,12 @@ lead 任务书引用的是旧编号（`:167/:171/:175/:179/:183/:184`）。在 `
 | --- | --- | --- | --- |
 | PR #13 合入门禁（head `177f9cb`） | `48921914203`（CI，9 jobs）＋`48921910604`／`48921914300`（Fast path gates，push／pull_request 各 12 腿） | 全 success（9 jobs + 12 + 12） | `gh run view` 逐 job 结论：differential `150481269837`、yjit `150481271070`、gem-package ubuntu `150481271344`／macos `150481308637`／windows `150481315973`／macos-15-intel `150481320126`、specs 1.22.1 `150481271747`／1.21.1 `150481308902`、upstream-specs `150481308357` |
 | 合并后 main 门禁（`049bbf3`） | `48930194134` | 12 腿全 success | Fast path gates on push |
+| PR #14 门禁（首轮 head `8487687`） | `48939017727`（CI，9 jobs）＋`48939017724`／`48939013151`（Fast path gates） | 全 success；`gh pr checks 14` 33/33 pass、0 fail、0 pending | 轮询 job `pwsh-c1e0c9a5c1af472c` FINAL pass=33 fail=0；本档修订后 head 的同名门禁须同样全绿，以 PR #14 页为准 |
 | 合并后 main CI（`049bbf3`） | `48930194187` | 9/9 jobs success（differential job `150490293588` 复核时已 success） | `gh run view` 逐 job 结论；验收初查时该 job 尚在运行，验收复核（2026-12-12 13:55）确认 conclusion=success |
 | m9-bench on main | `48907976840` | 三腿全 success；`gate: PASS (0 violations, 0 skipped rules, 9 warnings)` | job `150415744806`（ubuntu Ruby 4.0／Bundler 2.7.2 dispatch）、`150415745009`（ubuntu Ruby 4.0.6）、`150415745259`（macos-15 Ruby 4.0 dispatch）；artifact `m9-bench-ubuntu-latest-ruby-4.0.6`（2183214 B）等三件；gate 行取自 job `150415745009` 日志原文 |
 | K6 A 臂（独立进程） | `48815334604` | dispatch 到 `milestone/k44-ci-legs`，Ruby 4.0.6，`passed=true`／`contract.satisfied=true`；S3/S1=0.802、S5d/S4=0.401、S6d/S6=0.200 | `docs/roadmap-evidence/M10-k6-three-way.md`；`docs/roadmap.md:203` |
 | K6 C 臂（Bundler+YJIT） | `48808065501` | yjit 腿成功，同一 Ruby 4.0.6；`installed_specs` 有收益、`plugin_gemfile_eval` 无收益（单次观测） | `docs/roadmap-evidence/M10-k6-three-way.md:54`、`:55`；`docs/roadmap.md:203` |
-| M9 门禁校准 A/B/C | `48846231686`（A，红）、`48846231718`（B，绿）、`48847547994`（C，红） | S5d 5.979x／0.996x／5.983x，计时不可复现 | `docs/roadmap-evidence/M9-gate-calibration.md`；`docs/roadmap.md:205` |
+| M9 门禁校准 A/B/C | `48841324838`（A，head `1926501`，failure；日志 `gate wall: FAIL S5d 0.3026s vs baseline 0.0506s (5.979x > 2.50x)`；旧记 id `48846231686` 两仓均 404，已订正）、`48846231718`（B，head `1926501`；S5d wall 0.0504s vs baseline 0.0506s≈0.996x、`gate wall: PASS all 18 scenarios`，但整 run **failure**：`gate resources: FAIL S5.write_bytes/S6d.write_bytes missing but not declared unmeasured`、`gate: FAIL (2 violations)`，不得写作「B 绿」）、`48847547994`（C，head `faa0489`，failure） | A/B/C 的 S5d wall 比 5.979x／≈1.0x／5.983x，同配置不同 run 计时不可复现 | `gh run view <id>` 与 `gh run view --log-failed` 原文；`docs/roadmap-evidence/M9-gate-calibration.md`；`docs/roadmap.md:205` |
 | M9 历史绿腿（旁证） | `48369207961`（Linux push 全 gate，PASS 0 violations/2 skipped）、`48348175515`（macOS 15 dispatch）、`48373937031`（2.7.2 dispatch，evaluate PASS 111/25/0/0）、`48352333553`（基线 112/23/1，S8=[20480]） | 状态见 `docs/roadmap.md:186` | 未重跑，仅引用既有记录 |
 
 bench artifact 独立复核（左都御史，下载自 run `48907976840` 的 `m9-bench-ubuntu-latest-ruby-4.0.6`）：文件 `bench_m9_20261212T004659Z.json`（562152 B），`host.git_head=9747c800ce87fa2366ddb03947b6ac9ba803e653`，`contract.satisfied=true`、`contract.violations=0`、`passed=true`，measured 18 场景全在（S1 S2 S3 S4 S5 S5d S5f S5l S5lf S5p S5s S5x S5a S5abi S6 S6d S7 S8）、unmeasured 空、known_gaps 21、collector_failures 0。gate 的 9 条 warning 为 S1/S3/S4/S5d/S5f/S5a/S6d/S7/S8 wall 相对基线 1.25–2.0× 的 report-only 警告（例：`S5d.wall_s 0.1011 vs baseline 0.0506 (1.997x)`），不阻断。
@@ -83,6 +84,7 @@ bench artifact 独立复核（左都御史，下载自 run `48907976840` 的 `m9
 6. **`bin/celerite.bat version` 版本串不同源**：打印 RubyGems 4.0.16，而原生 `bin/celerite.exe` 为 Bundler 4.0.24 口径（`M10-k44-abi-packaging.md:88`），未独立验证。
 7. **平台矩阵缺口**：macOS 为 dispatch-only，Linux `read_bytes` 为 `/proc` 下界，S7 cpu/rss 部分 unknown（`docs/roadmap.md:186`）。
 8. **证据档行号漂移**：`M10-k6-three-way.md:69` 引 `roadmap:204/200`、`:75` 引 `roadmap:23/200`，在 `049bbf3` 上对应 `:205/:203` 与 `:23/:198`；`M10-k44-abi-packaging.md:88` 的 wrapper 版本串为未验证项。按「不改他人文字」原则，本档只记录漂移，不回改证据档。
+9. **C 臂 absolute wall 仅单 run 观测**：run `48808065501` 的 wall 收益（`installed_specs` 0.7251×）为 observed=1 单次，未复测，不作为可复现结论（`M10-k6-three-way.md:54`）。
 
 ## 6. 未验证清单
 
