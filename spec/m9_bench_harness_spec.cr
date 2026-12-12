@@ -898,17 +898,62 @@ describe "M9 L181 benchmark harness" do
     error.to_s.should eq("")
   end
 
-  # task-729: --evaluate keeps its own exit code separate from the gate's: a
-  # warn-tier wall regression must still exit 0 (and print a ::warning::),
-  # while a hard violation exits 1. The gate needs wall medians on both sides
-  # and a satisfied contract block, which contract_report does not carry by
-  # default, so they are injected here.
+  # task-729/task-23: --evaluate keeps its own exit code separate from the
+  # gate's. Three cases pin the split: (a1) a warn-tier wall regression is
+  # REPORT-ONLY and still exits 0 with a ::warning::, (a2) a hard violation
+  # (here the coverage rule) exits non-zero and names itself, (a3) a >hard
+  # wall regression exits 0 but prints REGRESSION_SUSPECT, proving the demotion
+  # is reported, not silent. The fixtures need fast-path samples (rule e) and
+  # wall medians on both sides (rule c); contract_report carries neither, so
+  # they are injected here.
   it "exits zero on gate warnings and non-zero on gate violations under --evaluate (task-729)" do
+    fast_path_ids = %w[S5d S5f S5l S5lf S5a S6d]
     inject = ->(name : String, s1_wall : Float64) do
       report = JSON.parse(File.read(contract_report(name)))
       report["scenarios"].as_a.each do |scenario|
-        wall = scenario["id"].as_s == "S1" ? s1_wall : 1.0
-        scenario.as_h["stats"] = JSON.parse(%({"wall_s":{"median":#{wall}}}))
+        scenario_id = scenario["id"].as_s
+        wall = scenario_id == "S1" ? s1_wall : 1.0
+        original_stats_keys = scenario["stats"]?.try(&.as_h.try(&.keys)) || [] of String
+        stats = scenario["stats"]?.try(&.as_h) || {} of String => JSON::Any
+        wall_obj = stats["wall_s"]?.try(&.as_h) || {} of String => JSON::Any
+        wall_obj["median"] = JSON.parse(wall.to_json)
+        stats["wall_s"] = JSON.parse(wall_obj.to_json)
+        scenario.as_h["stats"] = JSON.parse(stats.to_json)
+        unless (original_stats_keys - stats.keys).empty?
+          raise "inject dropped fixture stats keys: #{(original_stats_keys - stats.keys).join(", ")}"
+        end
+        if fast_path_ids.includes?(scenario_id)
+          # Merge into the fixture's own sample instead of replacing it: the
+          # fixture carries the host-dependent assertions (on Linux/macOS
+          # io_read is a declared known_gap), and a sample without the matching
+          # capability declaration makes --evaluate expect "pass" and report an
+          # expectation mismatch (script/bench_m9.rb:1254-1270 switches to
+          # per-sample capabilities whenever samples is present).
+          samples = scenario["samples"]?.try(&.as_a) || [] of JSON::Any
+          sample = samples.first?.try(&.as_h) || JSON.parse(%({"exit_code":0})).as_h
+          sample["exit_code"] = JSON.parse("0")
+          sample["bridge"] = JSON.parse(%({"rpc":0,"procs":0}))
+          unless %w[S5a S6d].includes?(scenario_id)
+            sample["fast_path"] = JSON.parse(%({"hit":true}))
+          end
+          # The fixture declares S*.io_read_measured as known_gap on POSIX; the
+          # injected sample has to carry the same capability declaration for
+          # --evaluate to derive that expectation from it.
+          sample["capabilities"] = JSON.parse(%([{"metric":"read_bytes","status":"capability_unavailable"}])) if io_read_known_gap?
+          scenario.as_h["samples"] = JSON.parse("[#{sample.to_json}]")
+          # The gate derives the known_gap reason from the sample capability
+          # (script/bench_m9.rb:1268-1270), not from the fixture's fixed host
+          # reason, so the POSIX fixture has to carry the capability-derived
+          # wording or --evaluate reports a reason mismatch.
+          if io_read_known_gap?
+            scenario.as_h["assertions"].as_a.each do |assertion|
+              next unless assertion["id"].as_s.ends_with?(".io_read_measured")
+
+              assertion.as_h["expectation"] = JSON.parse(%("known_gap"))
+              assertion.as_h["reason"] = JSON.parse(%("byte-level IO counters unavailable: read_bytes"))
+            end
+          end
+        end
       end
       report.as_h["contract"] = JSON.parse(%({"satisfied":true,"violations":[]}))
       path = File.join(benchmark_root, ".tmp-scratch", "m9-spec", "#{name}.json")
@@ -917,17 +962,38 @@ describe "M9 L181 benchmark harness" do
     end
 
     baseline = inject.call("task729-gate-baseline", 1.0)
+
+    # a1: 1.5x wall is only a warning; the gate must stay green.
     warn_report = inject.call("task729-gate-warn", 1.5)
     status, output, error = run_benchmark(["--evaluate", warn_report, "--gate", baseline])
     status.success?.should(be_true, error)
     output.should contain("evaluate: PASS")
     output.should contain("::warning::gate S1.wall_s")
     output.should contain("gate: PASS")
+    output.should_not contain("gate: FAIL")
+    # The gate writes its report to stdout (script/bench_m9.rb run_gate); only
+    # parse/ENOENT failures use stderr, so the assertions read `output`.
 
-    fail_report = inject.call("task729-gate-fail", 3.0)
+    # a2: dropping S1 from the report is a hard coverage violation -> exit 1.
+    fail_report = inject.call("task729-gate-fail", 1.0)
+    fail_document = JSON.parse(File.read(fail_report))
+    fail_document["scenarios"].as_a.reject! { |scenario| scenario["id"].as_s == "S1" }
+    File.write(fail_report, fail_document.to_json)
     status, output, error = run_benchmark(["--evaluate", fail_report, "--gate", baseline])
-    status.success?.should(be_false)
+    status.success?.should be_false
+    output.should contain("gate coverage: FAIL")
+    output.should contain("missing scenario S1")
     output.should contain("gate: FAIL")
     output.should_not contain("::warning::gate S1.wall_s")
+
+    # a3: 3.0x wall is above the hard threshold, hence REPORT-ONLY under
+    # task-23: exit stays 0 but the suspect line proves it was not silent.
+    suspect_report = inject.call("task729-gate-suspect", 3.0)
+    status, output, error = run_benchmark(["--evaluate", suspect_report, "--gate", baseline])
+    status.success?.should(be_true, error)
+    output.should contain("gate wall: REPORT-ONLY")
+    output.should contain("REGRESSION_SUSPECT")
+    output.should contain("gate: PASS")
+    output.should_not contain("gate: FAIL")
   end
 end
